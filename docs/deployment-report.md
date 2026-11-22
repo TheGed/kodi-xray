@@ -100,6 +100,39 @@ change. Recognized names and unknown results remained unchanged:
 The mean backend latency fell from 3161 ms to 1147 ms (64%). An exact cache
 hit measured 1 ms in the backend and 20 ms round-trip inside the container.
 
+## Series identification fix (2026-11-23)
+
+Backend `0.1.2` and client `0.1.11` fix Trapped / Ófærð resolution. The
+client sends the parent show's IDs separately from the episode's IDs and uses
+the series premiere year. TVmaze uses explicit series IDs first, following
+lookup redirects. Title fallback evaluates the year across all search results
+and validates alternative titles before selecting a differently named show.
+TMDb uses the show ID for episode credits, never the episode ID.
+
+The automated suite passes 45 tests. On CoreELEC the payload now contains
+show IDs `tvdb=300754`, `tmdb=64852` separately from episode `tmdb=1151773`.
+The provider resolves TVmaze show `10363` (Ófærð, 2015), replacing the incorrect
+selection of `9940` (Trapped, 2008). The live gallery contains 59 cast members
+including episode guests; 30 have reference embeddings. TMDb remains disabled
+until an operator configures its token.
+
+Retested timestamps in S01E01 that previously returned no identified people:
+
+| Timestamp | Result after fix | Similarity |
+| ---: | --- | ---: |
+| 188.680 s | 2 unknown faces | — |
+| 734.431 s | Ingvar Eggert Sigurðsson / Ásgeir | 0.6695 |
+| 1048.847 s | Ólafur Darri Ólafsson / Andri Olafsson | 0.5825 |
+| 1097.139 s | 1 unknown face | — |
+| 1106.288 s | Ingvar Eggert Sigurðsson / Ásgeir | 0.5515 |
+| 1109.741 s | Ólafur Darri Ólafsson / Andri Olafsson | 0.6605 |
+
+Each recognized sample also contains one unknown face. Cold backend latency
+was 0.82–1.45 seconds. Playback was not stopped; only the X-Ray service was
+reloaded. Code/config archives and an online SQLite backup (integrity check
+`ok`) are under `/var/lib/vz/xray-backups/20261123-trapped-fix/` on Proxmox.
+The client backup is `/storage/backup/kodi-xray-before-trapped-fix-20261123.tar.gz`.
+
 ## Rollback
 
 Application-only rollback keeps the CT and all media intact:

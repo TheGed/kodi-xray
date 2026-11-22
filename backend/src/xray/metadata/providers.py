@@ -63,6 +63,10 @@ def episode_identity(media: MediaPayload) -> EpisodeIdentity | None:
     candidates = [value for value in (media.show, media.title) if value]
     path_parts = [part for part in unquote(urlsplit(media.file).path).split("/") if part]
     filename = path_parts[-1].rsplit(".", 1)[0] if path_parts else ""
+    marker = EPISODE_MARKER_PATTERN.search(filename) or X_EPISODE_MARKER_PATTERN.search(filename)
+    if marker:
+        season = season if season is not None else int(marker.group(1))
+        episode = episode if episode is not None else int(marker.group(2))
     candidates.append(filename)
     title = None
     for value in candidates:
@@ -194,7 +198,12 @@ class TmdbMetadataProvider(MetadataProvider):
         if not self.token:
             return []
         identity = episode_identity(media)
-        tmdb_id = media.unique_ids.get("tmdb") or self._search_tv_id(identity)
+        # Kodi's episode uniqueid is the episode ID, not its parent show's ID.
+        # Keep the namespaces separate; old clients can still resolve by title.
+        if media.media_type == "episode" or identity is not None:
+            tmdb_id = media.show_unique_ids.get("tmdb") or self._search_tv_id(identity)
+        else:
+            tmdb_id = media.unique_ids.get("tmdb")
         if not tmdb_id:
             return []
         if identity and identity.season is not None and identity.episode is not None:
@@ -288,20 +297,45 @@ class TvmazeMetadataProvider(MetadataProvider):
         if not identity:
             return []
         title = identity.title
-        results = self._get("/search/shows", {"q": title})
+        identified_show = self._lookup_show(media.show_unique_ids)
+        results = (
+            [{"show": identified_show}]
+            if identified_show
+            else self._get("/search/shows", {"q": title})
+        )
         if not isinstance(results, list) or not results:
             return []
         normalized = self._normalize_title(title)
         exact = [item for item in results if self._normalize_title(item.get("show", {}).get("name", "")) == normalized]
         candidates = exact or results
         selected_episode = None
-        if identity.year:
+        if identity.year and not identified_show:
+            # Search also matches alternative titles. Filtering exact names
+            # first loses Ófærð (aka Trapped) in favour of Trapped (2008).
             same_year = [
                 item
-                for item in candidates
+                for item in results
                 if str(item.get("show", {}).get("premiered", "")).startswith(str(identity.year))
             ]
-            candidates = same_year or candidates
+            if same_year:
+                matching = []
+                for item in same_year:
+                    show = item.get("show", {})
+                    if self._normalize_title(show.get("name", "")) == normalized:
+                        matching.append(item)
+                        continue
+                    try:
+                        aliases = self._get(f"/shows/{show['id']}/akas")
+                    except (httpx.HTTPError, ValueError):
+                        continue
+                    if any(self._normalize_title(alias.get("name", "")) == normalized for alias in aliases):
+                        matching.append(item)
+                if not matching:
+                    return []
+                candidates = matching
+            elif any(item.get("show", {}).get("premiered") for item in results):
+                # Prefer no identity to confidently attaching the wrong cast.
+                return []
         elif len(exact) > 1 and identity.season is not None and identity.episode is not None:
             hint = _episode_title_hint(media)
             viable = []
@@ -349,6 +383,23 @@ class TvmazeMetadataProvider(MetadataProvider):
             (main_cast if isinstance(main_cast, list) else [])
             + (guest_cast if isinstance(guest_cast, list) else [])
         )
+
+    def _lookup_show(self, identifiers: dict[str, str]) -> dict[str, Any] | None:
+        for key, parameter in (("tvmaze", None), ("tvdb", "thetvdb"), ("imdb", "imdb")):
+            value = identifiers.get(key)
+            if not value:
+                continue
+            try:
+                show = (
+                    self._get(f"/shows/{value}")
+                    if parameter is None
+                    else self._get("/lookup/shows", {parameter: value})
+                )
+            except (httpx.HTTPError, ValueError):
+                continue
+            if isinstance(show, dict) and show.get("id"):
+                return show
+        return None
 
     def _people_from_cast(self, cast: list[dict[str, Any]]) -> list[PersonMetadata]:
         people: dict[int, PersonMetadata] = {}
@@ -401,7 +452,7 @@ class TvmazeMetadataProvider(MetadataProvider):
             base_url=self.settings.metadata.tvmaze_base_url,
             headers={"Accept": "application/json", "User-Agent": "Kodi-XRay/0.1 (+local metadata cache)"},
             timeout=8,
-            follow_redirects=False,
+            follow_redirects=True,
         ) as client:
             response = client.get(path, params=params)
             response.raise_for_status()

@@ -1,4 +1,5 @@
 from pydantic import SecretStr
+import httpx
 
 from xray.api.schemas import CastMember, MediaPayload
 from xray.config import Settings
@@ -316,3 +317,131 @@ def test_composite_prefers_tmdb_but_merges_missing_kodi_cast(tmp_path, monkeypat
     assert people[0].external_id == "tmdb:1"
     assert people[0].roles == ["Daenerys Targaryen", "Dany"]
     assert people[0].image_urls == ["https://tmdb/emilia.jpg", "https://kodi/emilia.jpg"]
+
+
+def test_tvmaze_matches_alternative_title_and_year_before_exact_wrong_year(tmp_path, monkeypatch):
+    provider = TvmazeMetadataProvider(settings(tmp_path))
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append(path)
+        return {
+            "/search/shows": [
+                {"show": {"id": 9940, "name": "Trapped", "premiered": "2008-11-30"}},
+                {"show": {"id": 10363, "name": "Ófærð", "premiered": "2015-12-27"}},
+            ],
+            "/shows/10363/akas": [{"name": "Trapped"}],
+            "/shows/10363/cast": [
+                {"person": {"id": 756, "name": "Ólafur Darri Ólafsson"},
+                 "character": {"name": "Andri Olafsson"}},
+            ],
+            "/shows/10363/episodebynumber": {"id": 537146},
+            "/episodes/537146/guestcast": [],
+        }[path]
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    people = provider.get_cast(MediaPayload(
+        file="nfs://nas/media/Trapped - S01E01.mkv", show="Trapped", year=2015,
+    ))
+
+    assert [person.name for person in people] == ["Ólafur Darri Ólafsson"]
+    assert "/shows/9940/cast" not in calls
+
+
+def test_tvmaze_does_not_attach_unrelated_same_year_search_result(tmp_path, monkeypatch):
+    provider = TvmazeMetadataProvider(settings(tmp_path))
+
+    def fake_get(path, params=None):
+        return {
+            "/search/shows": [
+                {"show": {"id": 9940, "name": "Trapped", "premiered": "2008-11-30"}},
+                {"show": {"id": 999, "name": "Unrelated", "premiered": "2015-01-01"}},
+            ],
+            "/shows/999/akas": [{"name": "Another Show"}],
+        }[path]
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    assert provider.get_cast(MediaPayload(
+        file="nfs://nas/media/Trapped - S01E01.mkv", show="Trapped", year=2015,
+    )) == []
+
+
+def test_tvmaze_uses_show_tvdb_id_instead_of_title_search(tmp_path, monkeypatch):
+    provider = TvmazeMetadataProvider(settings(tmp_path))
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append((path, params))
+        return {
+            "/lookup/shows": {"id": 10363, "name": "Ófærð", "premiered": "2015-12-27"},
+            "/shows/10363/cast": [],
+            "/shows/10363/episodebynumber": {"id": 537146},
+            "/episodes/537146/guestcast": [],
+        }[path]
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    provider.get_cast(MediaPayload(
+        file="nfs://nas/media/Trapped - S01E01.mkv", show="Trapped", year=2015,
+        media_type="episode", unique_ids={"tmdb": "1151773"},
+        show_unique_ids={"tvdb": "300754", "tmdb": "64852"},
+    ))
+
+    assert calls[0] == ("/lookup/shows", {"thetvdb": "300754"})
+    assert not any(path == "/search/shows" for path, _params in calls)
+
+
+def test_tvmaze_lookup_failure_falls_back_to_title_search(tmp_path, monkeypatch):
+    provider = TvmazeMetadataProvider(settings(tmp_path))
+
+    def fake_get(path, params=None):
+        if path == "/lookup/shows":
+            response = httpx.Response(404, request=httpx.Request("GET", "https://api.tvmaze.com/lookup/shows"))
+            response.raise_for_status()
+        return {
+            "/search/shows": [{"show": {"id": 10363, "name": "Trapped", "premiered": "2015-12-27"}}],
+            "/shows/10363/cast": [],
+            "/shows/10363/episodebynumber": {"id": 537146},
+            "/episodes/537146/guestcast": [],
+        }[path]
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    assert provider.get_cast(MediaPayload(
+        file="nfs://nas/media/Trapped - S01E01.mkv", show="Trapped", year=2015,
+        show_unique_ids={"tvdb": "missing"},
+    )) == []
+
+
+def test_tmdb_keeps_episode_and_show_ids_separate(tmp_path, monkeypatch):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append(path)
+        return {"cast": []}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    provider.get_cast(MediaPayload(
+        file="nfs://nas/media/Trapped - S01E01.mkv", media_type="episode",
+        unique_ids={"tmdb": "1151773"}, show_unique_ids={"tmdb": "64852"},
+    ))
+
+    assert calls == ["/tv/64852/season/1/episode/1/credits"]
+
+
+def test_tmdb_legacy_episode_id_is_not_used_as_show_id(tmp_path, monkeypatch):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append(path)
+        if path == "/search/tv":
+            return {"results": [{"id": 64852, "name": "Trapped", "first_air_date": "2015-12-27"}]}
+        return {"cast": []}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    provider.get_cast(MediaPayload(
+        file="nfs://nas/media/Trapped - S01E01.mkv", media_type="episode",
+        unique_ids={"tmdb": "1151773"}, show="Trapped", year=2015,
+    ))
+
+    assert calls == ["/search/tv", "/tv/64852/season/1/episode/1/credits"]

@@ -1,5 +1,6 @@
 import json
 import re
+from functools import lru_cache
 
 import xbmc
 import xbmcgui
@@ -23,6 +24,15 @@ def active_video_player_id():
     return None
 
 
+@lru_cache(maxsize=32)
+def show_details(tvshowid):
+    result = json_rpc(
+        "VideoLibrary.GetTVShowDetails",
+        {"tvshowid": tvshowid, "properties": ["uniqueid", "year"]},
+    )
+    return result.get("tvshowdetails", {})
+
+
 def current_media():
     player_id = active_video_player_id()
     if player_id is None:
@@ -34,6 +44,16 @@ def current_media():
         return None
     item_type = item.get("type")
     media_type = "episode" if item_type == "episode" else "movie" if item_type == "movie" else "video"
+    show = {}
+    if item_type == "episode":
+        # tvshowid is not a movie field, so request it only after discovering
+        # that the active item is an episode.
+        episode_item = json_rpc(
+            "Player.GetItem", {"playerid": player_id, "properties": ["tvshowid"]}
+        ).get("item", {})
+        tvshowid = episode_item.get("tvshowid")
+        if isinstance(tvshowid, int) and tvshowid >= 0:
+            show = show_details(tvshowid)
     cast = []
     for member in item.get("cast", [])[:50]:
         images = [member.get("thumbnail")] if member.get("thumbnail") else []
@@ -50,11 +70,12 @@ def current_media():
         "file": file_path,
         "media_type": media_type,
         "title": item.get("title") or item.get("label"),
-        "year": item.get("year") or None,
+        "year": show.get("year") or item.get("year") or None,
         "show": item.get("showtitle") or None,
         "season": season if isinstance(season, int) and season >= 0 else None,
         "episode": episode if isinstance(episode, int) and episode >= 0 else None,
         "unique_ids": item.get("uniqueid") or {},
+        "show_unique_ids": show.get("uniqueid") or {},
         "cast": cast,
     }
 

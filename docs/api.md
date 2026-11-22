@@ -33,6 +33,13 @@ accepted people, normalized boxes, similarity, top-two margin, unknown count,
 cache state and latency. Unknown faces are counted but are not assigned to the
 nearest actor.
 
+Episode media may also include `show_unique_ids` with the parent series'
+`tmdb`, `tvdb`, `imdb`, or `tvmaze` IDs. Keep episode IDs in `unique_ids`:
+they must not be used as show IDs. The client supplies the series premiere
+year rather than a later season's release year. TVmaze resolves explicit show
+IDs first; title search validates the year and alternative titles, including
+Trapped / Ófærð. Older clients without `show_unique_ids` retain title lookup.
+
 `GET /api/v1/people/{id}/portrait` returns a cached portrait for themes that
 use one. `GET /api/v1/metrics` returns counters and DB/cache sizes.
 

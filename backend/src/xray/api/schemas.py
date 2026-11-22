@@ -21,6 +21,7 @@ class MediaPayload(BaseModel):
     season: int | None = None
     episode: int | None = None
     unique_ids: dict[str, str] = Field(default_factory=dict)
+    show_unique_ids: dict[str, str] = Field(default_factory=dict)
     cast: list[CastMember] = Field(default_factory=list)
 
 
