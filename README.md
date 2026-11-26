@@ -18,8 +18,15 @@ Version `0.1.0` provides:
 
 The backend never uploads frames or embeddings. It has no OpenAI or cloud AI
 dependency. When `XRAY_TMDB_TOKEN` is configured, TMDb is the primary source
-for episode-specific credits and reference images; TVmaze is the metadata-only
-fallback for raw episode filenames.
+for episode-specific credits and reference images. TVmaze supplements missing
+cast and portraits, and remains the fallback when TMDb is unavailable. Provider
+IDs and verified alternative names are linked to one local person, preserving
+existing embeddings instead of creating competing identities. Additional
+portraits are fetched by the worker, not on the playback request path.
+
+Metadata and images are provided by [TMDB](https://www.themoviedb.org/) and
+[TVmaze](https://www.tvmaze.com/). This product uses the TMDB API but is not
+endorsed or certified by TMDB.
 
 ## Development
 

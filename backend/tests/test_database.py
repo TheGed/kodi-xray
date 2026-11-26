@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 from xray.db import Database
 
 
@@ -67,3 +70,45 @@ def test_changed_gallery_urls_requeue_completed_job(tmp_path):
     with database.connect() as connection:
         changed = connection.execute("SELECT state,attempts,error FROM gallery_jobs").fetchone()
     assert tuple(changed) == ("queued", 0, None)
+
+
+def test_provider_aliases_reuse_existing_person_and_embeddings(tmp_path):
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    original = database.upsert_person("tvmaze:107466", "Ingvar Eggert Sigurðsson")
+    database.add_embedding(original, np.asarray([1.0, 0.0]), "test", "1", "https://tvmaze/photo.jpg", 0.9)
+
+    linked = database.upsert_person("tmdb:55584", "Ingvar E. Sigurðsson", ["tvmaze:107466"])
+
+    assert linked == original
+    assert database.upsert_person("tmdb:55584", "Ingvar E. Sigurðsson") == original
+    assert database.upsert_person("tvmaze:107466", "Ingvar Eggert Sigurðsson") == original
+    assert database.person_external_ids(original) == ["tmdb:55584", "tvmaze:107466"]
+    assert database.count_embeddings(original, "test", "1") == 1
+    with database.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 1
+
+
+def test_conflicting_provider_aliases_do_not_silently_merge_people(tmp_path):
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    database.upsert_person("tvmaze:1", "Actor One")
+    database.upsert_person("tvmaze:2", "Actor Two")
+
+    with pytest.raises(ValueError, match="conflicting person identifiers"):
+        database.upsert_person("tmdb:1", "Actor One", ["tvmaze:1", "tvmaze:2"])
+
+    with database.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 2
+
+
+def test_initialize_backfills_provider_aliases_for_existing_people(tmp_path):
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    with database.connect() as connection:
+        connection.execute("INSERT INTO people(external_id,name,created_at,updated_at) VALUES('tvmaze:1','Actor',0,0)")
+
+    database.initialize()
+    linked = database.upsert_person("tmdb:1", "Actor", ["tvmaze:1"])
+
+    assert database.person_external_ids(linked) == ["tmdb:1", "tvmaze:1"]

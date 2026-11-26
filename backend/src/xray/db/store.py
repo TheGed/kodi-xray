@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS roles (
   role TEXT NOT NULL,
   UNIQUE(media_id, person_id, role)
 );
+CREATE TABLE IF NOT EXISTS person_aliases (
+  external_id TEXT PRIMARY KEY,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_person_aliases_person ON person_aliases(person_id);
 CREATE TABLE IF NOT EXISTS embeddings (
   id INTEGER PRIMARY KEY,
   person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -107,6 +112,9 @@ class Database:
     def initialize(self) -> None:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            connection.execute(
+                "INSERT OR IGNORE INTO person_aliases(external_id,person_id) SELECT external_id,id FROM people"
+            )
 
     def health(self) -> bool:
         try:
@@ -127,15 +135,40 @@ class Database:
             )
             return int(connection.execute("SELECT id FROM media WHERE media_key=?", (media_key,)).fetchone()[0])
 
-    def upsert_person(self, external_id: str, name: str) -> int:
+    def upsert_person(self, external_id: str, name: str, aliases: list[str] | None = None) -> int:
         now = time.time()
+        identifiers = list(dict.fromkeys([external_id] + (aliases or [])))
         with self.connect() as connection:
-            connection.execute(
-                """INSERT INTO people(external_id,name,created_at,updated_at) VALUES(?,?,?,?)
-                   ON CONFLICT(external_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at""",
-                (external_id, name, now, now),
+            connection.execute("BEGIN IMMEDIATE")
+            placeholders = ",".join("?" for _ in identifiers)
+            rows = connection.execute(
+                f"SELECT DISTINCT person_id FROM person_aliases WHERE external_id IN ({placeholders})",
+                identifiers,
+            ).fetchall()
+            if len(rows) > 1:
+                raise ValueError("conflicting person identifiers require explicit reconciliation")
+            if rows:
+                person_id = int(rows[0][0])
+                connection.execute(
+                    "UPDATE people SET name=?,updated_at=? WHERE id=?", (name, now, person_id)
+                )
+            else:
+                cursor = connection.execute(
+                    "INSERT INTO people(external_id,name,created_at,updated_at) VALUES(?,?,?,?)",
+                    (external_id, name, now, now),
+                )
+                person_id = int(cursor.lastrowid)
+            connection.executemany(
+                "INSERT OR IGNORE INTO person_aliases(external_id,person_id) VALUES(?,?)",
+                [(identifier, person_id) for identifier in identifiers],
             )
-            return int(connection.execute("SELECT id FROM people WHERE external_id=?", (external_id,)).fetchone()[0])
+            return person_id
+
+    def person_external_ids(self, person_id: int) -> list[str]:
+        with self.connect() as connection:
+            return [str(row[0]) for row in connection.execute(
+                "SELECT external_id FROM person_aliases WHERE person_id=? ORDER BY external_id", (person_id,)
+            )]
 
     def set_roles(self, media_id: int, person_id: int, roles: list[str]) -> None:
         with self.connect() as connection:

@@ -5,6 +5,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -20,6 +21,8 @@ class PersonMetadata:
     name: str
     roles: list[str] = field(default_factory=list)
     image_urls: list[str] = field(default_factory=list)
+    external_aliases: list[str] = field(default_factory=list)
+    name_aliases: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -213,6 +216,9 @@ class TmdbMetadataProvider(MetadataProvider):
             path = f"/{media_kind}/{tmdb_id}/credits"
         data = self._get(path)
         cast = data.get("cast", []) + data.get("guest_stars", [])
+        return self._people_from_cast(cast)
+
+    def _people_from_cast(self, cast: list[dict[str, Any]]) -> list[PersonMetadata]:
         people: list[PersonMetadata] = []
         seen: set[int] = set()
         for item in cast:
@@ -235,6 +241,16 @@ class TmdbMetadataProvider(MetadataProvider):
             if len(people) >= self.settings.metadata.max_cast:
                 break
         return people
+
+    @lru_cache(maxsize=64)
+    def reference_cast(self, show_id: str) -> list[PersonMetadata]:
+        """Series-wide identities supplement photos, not episode membership."""
+        return self._people_from_cast(self._get(f"/tv/{show_id}/aggregate_credits").get("cast", []))
+
+    @lru_cache(maxsize=512)
+    def person_aliases(self, person_id: str) -> tuple[str, ...]:
+        payload = self._get(f"/person/{person_id.split(':', 1)[1]}")
+        return tuple(payload.get("also_known_as", []))
 
     def _search_tv_id(self, identity: EpisodeIdentity | None) -> int | None:
         if identity is None or identity.season is None or identity.episode is None:
@@ -475,13 +491,41 @@ class CompositeMetadataProvider(MetadataProvider):
             tmdb_cast = self.tmdb.get_cast(media)
         except httpx.HTTPError:
             tmdb_cast = []
-        if tmdb_cast:
-            return _merge_cast(tmdb_cast, kodi_cast)[: self.max_cast]
         try:
             tvmaze_cast = self.tvmaze.get_cast(media)
         except (httpx.HTTPError, ValueError):
             tvmaze_cast = []
-        return _merge_cast(tvmaze_cast, kodi_cast)[: self.max_cast]
+        fallback_cast = _merge_cast(tvmaze_cast, kodi_cast)
+        if not tmdb_cast:
+            return fallback_cast[: self.max_cast]
+
+        references = []
+        show_id = media.show_unique_ids.get("tmdb")
+        if show_id and fallback_cast:
+            try:
+                references = self.tmdb.reference_cast(show_id)
+            except httpx.HTTPError:
+                pass
+
+        fallback_names = {_normalize_name(person.name) for person in fallback_cast}
+        for person in tmdb_cast + references:
+            if fallback_names and _normalize_name(person.name) not in fallback_names:
+                try:
+                    person.name_aliases = list(self.tmdb.person_aliases(person.external_id))
+                except httpx.HTTPError:
+                    pass
+
+        # Add reference metadata only for people already in the fallback cast;
+        # someone credited elsewhere in the series is not necessarily in this episode.
+        relevant_references = [
+            person for person in references
+            if fallback_names.intersection(
+                _normalize_name(name) for name in [person.name] + person.name_aliases
+            )
+        ]
+        return _merge_cast(
+            _merge_cast(tmdb_cast, relevant_references), fallback_cast
+        )[: self.max_cast]
 
     def get_person_images(self, person_id: str) -> list[str]:
         return self.tmdb.get_person_images(person_id)
@@ -493,17 +537,31 @@ def _normalize_name(value: str) -> str:
 
 def _merge_cast(primary: list[PersonMetadata], secondary: list[PersonMetadata]) -> list[PersonMetadata]:
     merged: dict[str, PersonMetadata] = {}
+    names: dict[str, str] = {}
     for person in primary + secondary:
-        key = _normalize_name(person.name)
+        person_names = [_normalize_name(name) for name in [person.name] + person.name_aliases]
+        matches = {names[name] for name in person_names if name in names}
+        key = next(iter(matches)) if len(matches) == 1 else _normalize_name(person.name)
         if key not in merged:
             merged[key] = PersonMetadata(
                 external_id=person.external_id,
                 name=person.name,
                 roles=list(person.roles),
                 image_urls=list(person.image_urls),
+                external_aliases=list(person.external_aliases),
+                name_aliases=list(person.name_aliases),
             )
-            continue
         current = merged[key]
         current.roles.extend(role for role in person.roles if role not in current.roles)
         current.image_urls.extend(url for url in person.image_urls if url not in current.image_urls)
+        current.external_aliases.extend(
+            value for value in [person.external_id] + person.external_aliases
+            if value != current.external_id and value not in current.external_aliases
+        )
+        current.name_aliases.extend(
+            value for value in [person.name] + person.name_aliases
+            if value != current.name and value not in current.name_aliases
+        )
+        for name in person_names:
+            names[name] = key
     return list(merged.values())

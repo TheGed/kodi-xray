@@ -47,7 +47,13 @@ class GalleryBuilder:
                 self.database.finish_gallery_job(int(job["id"]))
                 return True
             urls = list(dict.fromkeys(json.loads(job["urls_json"])))
-            urls.extend(url for url in self.metadata.get_person_images(person["external_id"]) if url not in urls)
+            identifiers = self.database.person_external_ids(int(job["person_id"]))
+            for identifier in identifiers:
+                try:
+                    images = self.metadata.get_person_images(identifier)
+                except httpx.HTTPError:
+                    continue
+                urls.extend(url for url in images if url not in urls)
             existing_sources = self.database.embedding_sources(
                 int(job["person_id"]), self.recognizer.model_id, self.recognizer.model_version
             )

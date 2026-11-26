@@ -145,15 +145,10 @@ def session_start(request: SessionStartRequest) -> dict:
     )
     cast = svc.metadata.get_cast(request.media)
     for person in cast:
-        person_id = svc.database.upsert_person(person.external_id, person.name)
+        person_id = svc.database.upsert_person(person.external_id, person.name, person.external_aliases)
         svc.database.set_roles(media_id, person_id, person.roles)
-        urls = list(person.image_urls)
-        if person.external_id.startswith("tmdb:"):
-            try:
-                urls.extend(svc.metadata.get_person_images(person.external_id))
-            except Exception:
-                pass
-        svc.database.enqueue_gallery(media_id, person_id, list(dict.fromkeys(urls)))
+        # The worker fetches additional portraits without delaying playback startup.
+        svc.database.enqueue_gallery(media_id, person_id, person.image_urls)
     gallery_ready, gallery_queued = svc.database.gallery_counts(
         media_id, svc.recognizer.model_id, svc.recognizer.model_version
     )

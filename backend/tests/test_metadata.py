@@ -310,6 +310,7 @@ def test_composite_prefers_tmdb_but_merges_missing_kodi_cast(tmp_path, monkeypat
             )
         ],
     )
+    monkeypatch.setattr(provider.tvmaze, "get_cast", lambda _media: [])
 
     people = provider.get_cast(media)
 
@@ -317,6 +318,47 @@ def test_composite_prefers_tmdb_but_merges_missing_kodi_cast(tmp_path, monkeypat
     assert people[0].external_id == "tmdb:1"
     assert people[0].roles == ["Daenerys Targaryen", "Dany"]
     assert people[0].image_urls == ["https://tmdb/emilia.jpg", "https://kodi/emilia.jpg"]
+
+
+def test_composite_preserves_tvmaze_cast_and_enriches_alternate_names(tmp_path, monkeypatch):
+    provider = CompositeMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    media = MediaPayload(
+        file="nfs://nas/media/Trapped.S02E01.mkv", show_unique_ids={"tmdb": "64852"},
+    )
+    monkeypatch.setattr(provider.tmdb, "get_cast", lambda _media: [
+        PersonMetadata("tmdb:55584", "Ingvar E. Sigurðsson", ["Ásgeir"], ["https://tmdb/ingvar.jpg"]),
+    ])
+    monkeypatch.setattr(provider.tvmaze, "get_cast", lambda _media: [
+        PersonMetadata("tvmaze:107466", "Ingvar Eggert Sigurðsson", ["Ásgeir"], ["https://tvmaze/ingvar.jpg"]),
+        PersonMetadata("tvmaze:231548", "Another Actor", ["Another Role"]),
+    ])
+    monkeypatch.setattr(provider.tmdb, "person_aliases", lambda person: (
+        ("Ingvar Eggert Sigurðsson",) if person == "tmdb:55584" else ()
+    ))
+    monkeypatch.setattr(provider.tmdb, "reference_cast", lambda _show: [
+        PersonMetadata("tmdb:123", "Another Actor", ["Another Role"], ["https://tmdb/another.jpg"]),
+        PersonMetadata("tmdb:999", "Unrelated Actor", ["Later Season"], ["https://tmdb/unrelated.jpg"]),
+    ])
+
+    people = provider.get_cast(media)
+
+    assert [person.external_id for person in people] == ["tmdb:55584", "tmdb:123"]
+    assert people[0].external_aliases == ["tvmaze:107466"]
+    assert people[0].image_urls == ["https://tmdb/ingvar.jpg", "https://tvmaze/ingvar.jpg"]
+    assert people[1].external_aliases == ["tvmaze:231548"]
+
+
+def test_composite_retains_tvmaze_if_tmdb_is_unavailable(tmp_path, monkeypatch):
+    provider = CompositeMetadataProvider(settings(tmp_path, tmdb_token="token"))
+
+    def unavailable(_media):
+        raise httpx.ConnectError("TMDb unavailable")
+
+    fallback = [PersonMetadata("tvmaze:1", "Actor", ["Role"], ["https://tvmaze/photo.jpg"])]
+    monkeypatch.setattr(provider.tmdb, "get_cast", unavailable)
+    monkeypatch.setattr(provider.tvmaze, "get_cast", lambda _media: fallback)
+
+    assert provider.get_cast(MediaPayload(file="nfs://nas/media/Show.S01E01.mkv")) == fallback
 
 
 def test_tvmaze_matches_alternative_title_and_year_before_exact_wrong_year(tmp_path, monkeypatch):

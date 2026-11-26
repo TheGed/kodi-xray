@@ -187,13 +187,13 @@ class SceneAnalyzer:
         provider = KodiMetadataProvider()
         for item in cast:
             person = provider._person(item)
-            person_id = self.database.upsert_person(person.external_id, person.name)
+            person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
             self.database.set_roles(media_id, person_id, person.roles)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
 
     def _sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         for person in cast:
-            person_id = self.database.upsert_person(person.external_id, person.name)
+            person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
             self.database.set_roles(media_id, person_id, person.roles)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
 

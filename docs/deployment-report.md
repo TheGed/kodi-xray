@@ -133,6 +133,40 @@ reloaded. Code/config archives and an online SQLite backup (integrity check
 `ok`) are under `/var/lib/vz/xray-backups/20261123-trapped-fix/` on Proxmox.
 The client backup is `/storage/backup/kodi-xray-before-trapped-fix-20261123.tar.gz`.
 
+## TMDb portrait enrichment (2026-11-26)
+
+Backend `0.1.3` enables TMDb episode credits and supplements them with the
+existing TVmaze/Kodi cast. Series-wide credits supply photos only for people
+already present in that cast. Verified TMDb name aliases reconcile differences
+such as Ingvar E. / Ingvar Eggert Sigurðsson. Provider IDs map to the existing
+person record, preserving reference embeddings and preventing duplicate
+identities from competing in recognition.
+
+Additional portrait downloads run in the gallery worker rather than blocking
+session startup. Credentials remain in the service environment and are excluded
+from source packages and Git. All 50 automated tests pass.
+
+Live Trapped S02E01 validation: 51 cast members remain; usable reference coverage
+increased from 22 to 28 people, and reference embeddings from 30 to 64. All 28
+gallery jobs completed. The deployed similarity threshold remains `0.42` and
+the margin `0.10`.
+
+| Timestamp | Before | After | Similarity |
+| ---: | --- | --- | ---: |
+| 378.326 s | unknown | Aron Már Ólafsson / Víkingur | 0.6763 |
+| 428.569 s | Ebo + unknown | Ebo + Víkingur | 0.6326 / 0.4772 |
+| 538.311 s | Agnes + 2 unknown | unchanged | 0.5084 |
+| 613.474 s | unknown | unchanged | — |
+| 640.032 s | 5 unknown | unchanged | — |
+| 642.388 s | unknown | Stormur Jón Kormákur Baltasarsson / Aron | 0.6308 |
+
+These are recognition outputs, not a manually labeled accuracy benchmark.
+Uncached backend latency for these samples was 244–941 ms. Playback was not
+interrupted. Before deployment, code/config and a consistent SQLite database
+backup were saved under `/root/xray-before-tmdb-20261126/` in CT 113 and copied
+to `/var/lib/vz/xray-backups/20261126-tmdb/` on Proxmox. SQLite integrity check
+returned `ok`.
+
 ## Rollback
 
 Application-only rollback keeps the CT and all media intact:
