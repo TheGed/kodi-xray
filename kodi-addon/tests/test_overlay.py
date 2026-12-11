@@ -21,6 +21,7 @@ class Control:
     def __init__(self, x, y, w, h, *args, **kwargs):
         self.x, self.y, self.w, self.h = x, y, w, h
         self.text = args[0] if args and isinstance(args[0], str) and not args[0].endswith((".png", ".jpg")) else None
+        self.source = args[0] if args and isinstance(args[0], str) and args[0].endswith((".png", ".jpg")) else None
         self.font = kwargs.get("font")
         self.align = kwargs.get("alignment", 0)
         self.color = kwargs.get("colorDiffuse") or kwargs.get("textColor")
@@ -43,6 +44,9 @@ class Control:
 
     def setVisibleCondition(self, condition, *_):
         self.visible = condition
+
+    def setLabel(self, text):
+        self.text = text
 
 
 class Label(Control):
@@ -1324,9 +1328,9 @@ def test_info_card_shows_bio_age_known_for_and_focuses_the_open_button(overlay):
     age = overlay.OverlayWindow._age(overlay.datetime.date(1977, 7, 10), overlay.datetime.date.today())
     assert "Born 10 July 1977 \u00b7 Age {}".format(age) in texts
     assert "Vincent Kapoor" in texts and "The Martian (2015)" in texts
-    bio = [t for t in labels(window) if t.x == window.I_BIO_X and t.y > window.I_PHOTO[1]]
-    assert len(bio) == window.I_BIO_LINES and bio[-1].text.endswith(("\u2026", "."))
-    assert [e["kind"] for e in window.selectables] == ["open"] + ["title"] * 4
+    bio = [t for t in labels(window) if t.x == window.I_BIO_X and window.I_PHOTO[1] < t.y < window.I_BIO_HINT[1]]
+    assert len(bio) == window.I_BIO_LINES  # a long biography: the first five lines, the rest by scrolling
+    assert [e["kind"] for e in window.selectables] == ["open"] + ["title"] * 4 + ["bio"]
     assert window.selected == 0 and "Open in POV" in texts
     assert "2011 \u00b7 Series" in texts and "2013 \u00b7 Film" in texts
     # everything inside the card, nothing overlapping
@@ -1377,7 +1381,8 @@ def test_info_without_data_or_add_on_never_breaks(overlay):
 def test_info_titles_not_clickable_and_no_button_for_nothing(overlay):
     window, _ = info_panel(overlay, info_open=None, info_titles=False)
     open_on(window, "Chiwetel Ejiofor")
-    assert not window.selectables and "Open in POV" not in [t.text for t in labels(window)]
+    assert "Open in POV" not in [t.text for t in labels(window)]
+    assert [e["kind"] for e in window.selectables] == ["bio"]  # only the long biography to read
 
 
 def test_info_from_all_cast_returns_to_the_same_tile(overlay):
@@ -1423,3 +1428,90 @@ def test_style_key_says_why_faces_does_not_fit(overlay):
     BUILTINS.clear()
     window._cycle_style()
     assert window.style == "bottom" and any("Faces Style" in command for command, _ in BUILTINS)
+
+
+def arrows(window):
+    """(side, x) of the page arrows on screen."""
+    return sorted((c.source.rsplit("arrow-", 1)[1][:-4], c.x) for c in window.window.controls
+                  if isinstance(c, Image) and c.source and "arrow-" in c.source)
+
+
+def test_page_arrows_show_only_where_a_page_is(overlay):
+    """Owner, 2026-12-11: more than three actors, an arrow on the right; after a page also one on the
+    left; the right one goes on the last page. Crew the same; nothing that fits on one page."""
+    window = bottom(overlay, MORE_CAST, MORE_CREW)
+    cast_l, cast_r = (x + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2 for x in window.CAST_ARROWS)
+    crew_left = window._crew_left(4)
+    crew_l = crew_left + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2
+    crew_r = window.CREW_RIGHT_ARROW + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2
+    assert arrows(window) == [("right", cast_r), ("right", crew_r)]
+    crew_title = next(t for t in labels(window) if t.text == "Crew")
+    assert crew_title.x == crew_left + window.CREW_TITLE_SHIFT  # room for the left arrow on every page
+    press(window, overlay, "R", "R", "R")  # cast page 2 of 2
+    assert ("left", cast_l) in arrows(window) and ("right", cast_r) not in arrows(window)
+    press(window, overlay, "L")  # back to page 1
+    assert ("left", cast_l) not in arrows(window) and ("right", cast_r) in arrows(window)
+    window._pages["crew"] = 1
+    window._clear()
+    window._draw_strip(None)
+    assert ("left", window._crew_left(2) + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2) in arrows(window)
+    assert ("right", crew_r) not in arrows(window)
+    assert crew_l  # (page 1 position checked above through the title shift)
+
+
+def test_no_page_arrows_when_everything_fits(overlay):
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    assert arrows(window) == []
+    assert next(t for t in labels(window) if t.text == "Crew").x == window._crew_left(len(C1_CREW))
+
+
+def bio_texts(window):
+    return [t.text for t in labels(window)
+            if t.x == window.I_BIO_X and window.I_PHOTO[1] < t.y < window.I_BIO_HINT[1]]
+
+
+def hint(window):
+    return window._bio_hint.text
+
+
+LONG_BIO = dict(INFO, biography=" ".join("Sentence number {} of a long life story.".format(i) for i in range(1, 25)))
+
+
+def test_long_biography_scrolls_with_up_and_down(overlay):
+    window, calls = info_panel(overlay, data=LONG_BIO)
+    open_on(window, "Chiwetel Ejiofor")
+    every = window._info["bio_lines"]
+    assert len(every) > 9 and bio_texts(window) == every[:5]
+    assert hint(window) == "Right: Read Biography"
+    assert press(window, overlay, "R")["kind"] == "bio"
+    assert hint(window) == "Up / Down: Scroll \u00b7 Left: Return"
+    press(window, overlay, "D")
+    assert bio_texts(window) == every[4:9]  # four lines on, one line of the last view kept
+    for _ in range(20):
+        press(window, overlay, "D")
+    assert bio_texts(window) == every[-5:]  # stops at the end
+    window._on_action(window.ACTION_SELECT)  # OK reads on too, never opens a page
+    assert bio_texts(window) == every[-5:] and calls["select"] == []
+    for _ in range(20):
+        press(window, overlay, "U")
+    assert bio_texts(window) == every[:5]  # and at the top
+    assert press(window, overlay, "L")["kind"] == "open" and hint(window) == "Right: Read Biography"
+    assert press(window, overlay, "D")["kind"] == "title"  # Down from Open: Known For, as before
+    assert hint(window) == " "
+    window._on_action(window.ACTION_BACK[0])
+    assert window.view == "strip"
+
+
+def test_short_biography_does_not_scroll(overlay):
+    window, _ = info_panel(overlay, data=dict(INFO, biography="A short life. Two sentences."))
+    open_on(window, "Chiwetel Ejiofor")
+    assert [e["kind"] for e in window.selectables] == ["open"] + ["title"] * 4
+    assert window._bio_hint is None and bio_texts(window) == ["A short life. Two sentences."]
+    assert press(window, overlay, "R")["kind"] == "open"  # nothing to the right
+
+
+def test_biography_reached_from_the_titles_without_an_open_button(overlay):
+    window, _ = info_panel(overlay, data=LONG_BIO, info_open=None)
+    open_on(window, "Chiwetel Ejiofor")
+    assert window.selectables[window.selected]["kind"] == "title" and hint(window) == "Up: Read Biography"
+    assert press(window, overlay, "U")["kind"] == "bio"

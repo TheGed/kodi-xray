@@ -459,8 +459,8 @@ class OverlayWindow:
             block(cx - 17, y + 43 * h // 102, 34, 24 * h // 102, c["silhouette"])
 
         def selectable(kind, row, col, x, y, w, h, person_id=None, name=None, fill=None, focus_fill=None,
-                       section=None, slot=None, item=None):
-            base = block(x, y, w, h, fill or c["card"])
+                       section=None, slot=None, item=None, base=True):
+            base = block(x, y, w, h, fill or c["card"]) if base else None  # None: only the focus frame
             entry = {"kind": kind, "row": row, "col": col, "id": person_id, "fill": fill,
                      "name": name, "base": base, "x": x, "y": y, "w": w, "h": h}
             if item is not None:
@@ -775,6 +775,7 @@ class OverlayWindow:
         cast_end = self.B_LEFT + (slots * self.B_CAST_W + (slots - 1) * self.B_GAP if slots else full)
         self._section_title(label, self.B_LEFT, 852, 30, "On Screen", cast_page, cast_pages,
                             total=len(self._people), per=self.B_CAST_N)
+        self._page_arrows(X, Y, block, 852, cast_page, cast_pages, *self.CAST_ARROWS)
         if cast:
             for col, person in enumerate(cast):
                 x = self.B_LEFT + col * (self.B_CAST_W + self.B_GAP)
@@ -921,6 +922,27 @@ class OverlayWindow:
                     self._key_hints(label, block, [pair], x, y if dock_y is None else dock_y)
                 return
         self._key_hints(label, block, pairs, 1848 - self._pairs_width(pairs), y)
+
+    # Page arrows (owner, 2026-12-11; sol): a slate box with a triangle beside a paged section's
+    # title, only where a page exists that way. Pure indicators: Right/Left past the row end turn
+    # the page as before. A PNG, not a glyph: the skin fonts have no \u25c0 \u25b6.
+    ARROW_BOX, ARROW_TRI = (40, 30), (14, 20)
+    CAST_ARROWS = (24, 888)           # cast row: left margin, and ending on the third card's edge
+    CREW_RIGHT_ARROW, CREW_TITLE_SHIFT = 1864, 52  # crew: right margin; left arrow takes the title's place
+
+    def _page_arrows(self, X, Y, block, y, page, pages, left_x, right_x):
+        if pages <= 1 or self._recording is not None:
+            return
+        b = self.BOTTOM
+        bw, bh = self.ARROW_BOX
+        tw, th = self.ARROW_TRI
+        for x, shown, name in ((left_x, page > 0, "arrow-left"), (right_x, page + 1 < pages, "arrow-right")):
+            if not shown:
+                continue
+            block(x, y, bw, bh, b["card"])
+            source = os.path.join(os.path.dirname(self.white_texture), name + ".png")
+            self._add(xbmcgui.ControlImage(X(x + (bw - tw) // 2), Y(y + (bh - th) // 2), X(tw), Y(th) - Y(0),
+                                           source, colorDiffuse=b["primary"]))
 
     def _section_title(self, label, x, y, h, text, page, pages, below=False, total=None, per=None):
         """Section title; when the section pages, which of how many are shown beside it (or below):
@@ -1140,8 +1162,10 @@ class OverlayWindow:
         pad = self.C_DOCK_PAD  # an edge-anchored corner (sol): 12 px left of and above the title and
         ty, th = tint or (852 - pad, 1080 - (852 - pad))  # tiles, then to the right and bottom (top
         block(left - pad, ty, 1920 - (left - pad), th, b["dock_tint"])  # when docked up) screen edges
-        self._section_title(label, left, 852 + dy, 30, "Crew", page, pages,
+        title_x = left + self.CREW_TITLE_SHIFT if pages > 1 else left  # same place on every page
+        self._section_title(label, title_x, 852 + dy, 30, "Crew", page, pages,
                             total=len(self.merged_crew(self.result.get("crew"))), per=self.B_CREW_N)
+        self._page_arrows(X, Y, block, 852 + dy, page, pages, left, self.CREW_RIGHT_ARROW)
         for slot, member in enumerate(crew):
             x = left + slot * (self.C_W + self.B_GAP)
             selectable("person", row, first_col + slot, x, 884 + dy, self.C_W, self.C_H, member.get("id"),
@@ -1655,6 +1679,9 @@ class OverlayWindow:
     I_TEXT_X, I_TEXT_W = 552, 368            # name, role, dates and the Open button
     I_BUTTON = (552, 488, 368, 48)          # bottom on the photo's bottom (sol)
     I_BIO_X, I_BIO_W, I_BIO_LINES = 944, 592, 5
+    I_BIO_FOCUS = (936, 350, 608, 200)  # the focus frame round the text when it scrolls
+    I_BIO_HINT = (944, 516, 592, 28)
+    I_BIO_STEP = 4                      # lines per Up/Down: one line of the last view stays
     I_TILE_Y, I_TILE_W, I_TILE_H, I_TILE_STEP = 600, 280, 174, 292
     I_POSTER = (12, 12, 100, 150)           # inside a tile
     MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -1796,15 +1823,27 @@ class OverlayWindow:
             label(bx, by, bw, bh, open_button[0], "font12", b["primary"], self.CENTER, exact=True)
         elif open_button:
             label(bx, by, bw, bh, open_button[0], "font12", b["secondary"], self.CENTER, exact=True)
-        # Biography
+        # Biography: the opening; a long one scrolls (Right from Open, then Up/Down)
         label(self.I_BIO_X, py - 4, self.I_BIO_W, 36, "Biography", "font25_title", b["primary"], exact=True)
-        bio = data.get("biography")
-        lines = self._bio_lines(bio, self.I_BIO_W, "font12", self.I_BIO_LINES) if bio else []
+        bio = re.sub(r"\s+", " ", data.get("biography") or "").strip()
+        every = self._wrap(bio, self.I_BIO_W, "font12") if bio else []
+        scrolls = len(every) > self.I_BIO_LINES
+        info["bio_lines"] = every if scrolls else []
+        if scrolls:
+            info["bio_pos"] = max(0, min(info.get("bio_pos", 0), len(every) - self.I_BIO_LINES))
+            lines = every[info["bio_pos"]:info["bio_pos"] + self.I_BIO_LINES]
+        else:
+            lines = every
+        self._bio_labels = []
         y = py + 36
         for line in lines or ["Biography Unavailable"]:
-            label(self.I_BIO_X, y, self.I_BIO_W, 32, line, "font12", b["primary"] if lines else b["secondary"],
-                  exact=True)
+            self._bio_labels.append(label(self.I_BIO_X, y, self.I_BIO_W, 32, line, "font12",
+                                          b["primary"] if lines else b["secondary"], exact=True))
             y += 32
+        self._bio_hint = None
+        if scrolls:
+            hx, hy, hw, hh = self.I_BIO_HINT
+            self._bio_hint = label(hx, hy, hw, hh, " ", self.B_SMALL, b["secondary"], self.CENTER, exact=True)
         # Known For: films and series, posters; OK opens the title in the chosen person page
         label(left, self.I_TILE_Y - 44, 600, 36, "Known For", "font25_title", b["primary"], exact=True)
         known = (data.get("known_for") or [])[:4]
@@ -1837,8 +1876,39 @@ class OverlayWindow:
                 label(text_x, y, text_w, 32, line, font, b["primary"], self.CENTER, exact=True)
                 y += 32
             label(text_x, y + 4, text_w, 30, sub, "font10", b["secondary"], self.CENTER, exact=True)
+        if scrolls:  # after Open and the titles, so it is never the first focus
+            selectable("bio", 0, 1, *self.I_BIO_FOCUS, base=False)
         if len(self.selectables) > selectables_before:
             finish(min(focus, len(self.selectables) - 1))
+
+    def _bio_hint_for(self, entry):
+        """The line under a long biography says how to read it from where the focus is."""
+        hint = getattr(self, "_bio_hint", None)
+        if hint is None:
+            return
+        if entry["kind"] == "bio":
+            text = "Up / Down: Scroll \u00b7 Left: Return"
+        elif entry["kind"] == "open":
+            text = "Right: Read Biography"
+        elif not any(e["kind"] == "open" for e in self.selectables):
+            text = "Up: Read Biography"
+        else:
+            text = " "
+        hint.setLabel(text)
+
+    def _scroll_bio(self, direction):
+        """Up/Down on the biography: four lines at a time, stopping at the first and last views.
+        The five labels change their text in place: nothing is redrawn, nothing flickers."""
+        info = self._info or {}
+        every = info.get("bio_lines") or []
+        last = max(0, len(every) - self.I_BIO_LINES)
+        pos = max(0, min(info.get("bio_pos", 0) + direction * self.I_BIO_STEP, last))
+        if pos == info.get("bio_pos", 0):
+            return
+        info["bio_pos"] = pos
+        for control, line in zip(self._bio_labels, every[pos:pos + self.I_BIO_LINES]):
+            if control is not None:
+                control.setLabel(line)
 
     def _show_view(self, view, focus=0, page=0):
         self._clear()
@@ -1927,9 +1997,10 @@ class OverlayWindow:
         index = max(0, min(index, len(self.selectables) - 1))
         previous = self.selectables[self.selected] if self.selected < len(self.selectables) else None
         entry = self.selectables[index]
-        if previous is not None:
+        if previous is not None and previous.get("base") is not None:
             previous["base"].setColorDiffuse(previous.get("fill") or self.PANEL["card"])
-        entry["base"].setColorDiffuse(entry.get("focus_fill") or self.PANEL["card_focus"])
+        if entry.get("base") is not None:
+            entry["base"].setColorDiffuse(entry.get("focus_fill") or self.PANEL["card_focus"])
         # A face card's edge on the face frame takes the card's fill: one outline there, not two.
         joined = self.JOINED_EDGE.get(entry.get("attach"))
         for i, (control, (x, y, w, h)) in enumerate(zip(self.frame, self._frame_geometry(entry))):
@@ -1939,6 +2010,8 @@ class OverlayWindow:
             control.setColorDiffuse(entry.get("focus_fill") if i == joined and entry.get("focus_fill")
                                     else getattr(self, "_frame_color", None) or self.PANEL["focus"])
         self.selected = index
+        if self.view == "info":
+            self._bio_hint_for(entry)
         if self.view == "cast" and not self._drawing_cast:
             mode = "tab" if entry["kind"] == "tab" else "grid"
             if mode != getattr(self, "_hint_mode", mode):
@@ -1952,6 +2025,9 @@ class OverlayWindow:
         if not self.selectables:
             return
         current = self.selectables[self.selected]
+        if self.view == "info" and current["kind"] == "bio" and d_row:
+            self._scroll_bio(d_row)
+            return
         if self.view == "strip" and current.get("section") and d_col:
             if self._section_move(current, d_col):
                 return
@@ -2152,6 +2228,8 @@ class OverlayWindow:
                 self._resume()
             elif entry["kind"] == "score":
                 self._cycle_score()
+            elif entry["kind"] == "bio":
+                self._scroll_bio(1)  # OK reads on, like Down
             elif entry["kind"] == "open":
                 if self.on_select:
                     self.on_select(entry["id"], entry["name"])
