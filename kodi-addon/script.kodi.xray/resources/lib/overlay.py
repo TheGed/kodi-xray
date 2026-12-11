@@ -2161,8 +2161,11 @@ class OverlayWindow:
                     self.on_title(title.get("media_type"), title.get("tmdb_id"), title.get("title"),
                                   title.get("year"))
             elif entry["kind"] == "person" and self.settings.get("info_first") and self.info_loader:
+                xbmc.log("Kodi X-Ray: OK on a person: X-Ray Info", xbmc.LOGINFO)
                 self._open_info(entry)
             elif self.on_select:
+                xbmc.log("Kodi X-Ray: OK on a {}: person page (X-Ray Info first: {})".format(
+                    entry["kind"], bool(self.settings.get("info_first"))), xbmc.LOGINFO)
                 self.on_select(entry["id"], entry["name"])
         elif action_id in self.ACTION_BACK:
             if self.view == "info":

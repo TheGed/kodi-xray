@@ -754,3 +754,27 @@ def test_highest_engine_number_wins_over_list_order(kodi, monkeypatch):
 
     monkeypatch.setattr(engine.urllib.request, "urlopen", lambda *_a, **_k: Response(json.dumps(releases).encode()))
     assert engine.latest_release(asset)[0] == "engine-v10"
+
+
+def test_settings_saved_after_kodi_started_reach_the_panel(service, kodi, monkeypatch):
+    """Kodi's Addon object keeps the values it was made with (seen on CB1, 2026-12-11): the
+    service made its own at start, so "Show X-Ray Info first: Always" chosen later never reached
+    the panel and OK still opened POV. settings() must read a fresh one."""
+    xbmcaddon = sys.modules["xbmcaddon"]
+    live = xbmcaddon.Addon
+
+    class Snapshot(live):
+        def __init__(self, *_):
+            self.values = dict(kodi.settings)
+
+        def getSetting(self, name):
+            return self.values.get(name, "")
+
+    monkeypatch.setattr(xbmcaddon, "Addon", Snapshot)
+    c = service
+    c.addon = Snapshot()  # made at service start, before the choice
+    kodi.settings["info_first"] = "always"  # saved in Settings afterwards
+    kodi.settings["person_page"] = "library"
+    settings = c.settings()
+    assert settings["info_first"] is True
+    assert settings["person_page"] == "library"

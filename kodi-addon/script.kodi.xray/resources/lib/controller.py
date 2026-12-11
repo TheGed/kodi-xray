@@ -78,6 +78,9 @@ class Controller:
         return "{}-{}".format(label.replace(" ", "-").lower(), uuid.getnode())[:128]
 
     def settings(self):
+        # A fresh Addon each time: an Addon object keeps the values it was made with, so the
+        # service's own (made when Kodi started) never saw choices saved in Settings since.
+        self.addon = xbmcaddon.Addon()
         api_token = self.addon.getSetting("api_token")
         if api_token == "__not_configured__":
             api_token = ""
