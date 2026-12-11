@@ -2,17 +2,13 @@ msgid ""
 msgstr ""
 "Language: ru_RU\n"
 
-msgctxt "#32001"
-msgid "Backend"
-msgstr "Backend"
-
 msgctxt "#32002"
 msgid "Server address"
-msgstr "URL backend"
+msgstr ""
 
 msgctxt "#32003"
 msgid "Include the port, e.g. http://192.168.1.10:8787."
-msgstr "LAN-адрес Kodi X-Ray backend"
+msgstr ""
 
 msgctxt "#32004"
 msgid "Server access token"
@@ -21,10 +17,6 @@ msgstr "API-токен"
 msgctxt "#32005"
 msgid "Connection timeout (seconds)"
 msgstr "Таймаут (секунды)"
-
-msgctxt "#32010"
-msgid "Behavior"
-msgstr "Поведение"
 
 msgctxt "#32011"
 msgid "Show X-Ray when I pause"
@@ -40,43 +32,19 @@ msgstr "Источник кадра"
 
 msgctxt "#32014"
 msgid "Screen"
-msgstr "Снимок экрана Kodi (потоки, файл не передаётся)"
+msgstr ""
 
 msgctxt "#32015"
 msgid "Video file on the server"
-msgstr "Медиафайл (NFS)"
-
-msgctxt "#32020"
-msgid "Display"
-msgstr "Отображение"
-
-msgctxt "#32021"
-msgid "Panel theme"
-msgstr "Тема"
-
-msgctxt "#32022"
-msgid "Automatic"
-msgstr "Авто"
-
-msgctxt "#32023"
-msgid "Generic"
-msgstr "Обычная"
-
-msgctxt "#32024"
-msgid "Pellucid"
-msgstr "Pellucid"
-
-msgctxt "#32025"
-msgid "Panel layout"
-msgstr "Режим"
+msgstr ""
 
 msgctxt "#32026"
-msgid "Next to faces"
-msgstr "У лиц"
+msgid "Faces (cards next to each face)"
+msgstr ""
 
 msgctxt "#32027"
-msgid "Bottom panel"
-msgstr "Боковая панель"
+msgid "Bottom"
+msgstr ""
 
 msgctxt "#32028"
 msgid "Actor names"
@@ -92,11 +60,11 @@ msgstr "Показывать портрет"
 
 msgctxt "#32031"
 msgid "Count unmatched faces"
-msgstr "Показывать неизвестные лица"
+msgstr ""
 
 msgctxt "#32032"
 msgid "Face outlines"
-msgstr "Отладочный overlay"
+msgstr ""
 
 msgctxt "#32033"
 msgid "Detailed logging"
@@ -106,45 +74,37 @@ msgctxt "#32034"
 msgid "Director and writers"
 msgstr "Показывать режиссёра и сценариста"
 
-msgctxt "#32040"
-msgid "Director"
-msgstr "Режиссёр"
-
-msgctxt "#32041"
-msgid "Writer"
-msgstr "Сценарист"
-
 msgctxt "#32050"
 msgid "Choose X-Ray button"
 msgstr "Назначить клавишу X-Ray"
 
 msgctxt "#32051"
 msgid "Choose what opens X-Ray while watching."
-msgstr "Выберите или нажмите клавишу, открывающую X-Ray во время видео (по умолчанию F5)."
+msgstr ""
 
 msgctxt "#32052"
 msgid "Photo cache limit"
-msgstr "Портреты на этом устройстве"
+msgstr ""
 
 msgctxt "#32053"
 msgid "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
-msgstr "Старые портреты удаляются, если их больше этого числа."
+msgstr ""
 
 msgctxt "#32060"
-msgid "Check faces"
-msgstr "Распознавание"
+msgid "Where faces are checked"
+msgstr ""
 
 msgctxt "#32061"
-msgid "Use this device or an X-Ray server on your home network."
-msgstr "Внутренний: на этом устройстве. Внешний: сервер в вашей сети (нужен на Android)."
+msgid "On this device uses the downloaded engine (Linux x86-64 such as LibreELEC on a PC). On other devices use an X-Ray server on your home network."
+msgstr ""
 
 msgctxt "#32062"
 msgid "On this device"
-msgstr "Внутренний"
+msgstr ""
 
 msgctxt "#32063"
 msgid "On my home network"
-msgstr "Внешний сервер"
+msgstr ""
 
 msgctxt "#32064"
 msgid "Custom engine file"
@@ -152,15 +112,15 @@ msgstr "Файл движка"
 
 msgctxt "#32065"
 msgid "Leave blank to use the downloaded engine."
-msgstr "Программа xray-engine. Пусто = папка addon_data."
+msgstr ""
 
 msgctxt "#32066"
-msgid "TMDb API key"
-msgstr "Ключ TMDb API"
+msgid "TMDb API key or token"
+msgstr ""
 
 msgctxt "#32067"
-msgid "Get your free key at themoviedb.org under Settings → API."
-msgstr "Ваш бесплатный ключ с themoviedb.org (API Key или API Read Access Token)."
+msgid "Your free TMDb API key or Read Access Token (themoviedb.org → Settings → API). Needed for the cast and their photos."
+msgstr ""
 
 msgctxt "#32068"
 msgid "Local engine port"
@@ -168,19 +128,19 @@ msgstr "Порт движка"
 
 msgctxt "#32069"
 msgid "Download or update face engine"
-msgstr "Скачать / обновить движок"
+msgstr ""
 
 msgctxt "#32070"
 msgid "Installs the face engine (about 135 MB) or updates it when a newer one is published."
-msgstr "Скачивает движок с GitHub (около 135 МБ) и проверяет SHA-256."
+msgstr ""
 
 msgctxt "#32071"
 msgid "When I select a person"
-msgstr "Страница человека (OK)"
+msgstr ""
 
 msgctxt "#32072"
 msgid "Choose what OK opens. Auto opens the add-on the video came from."
-msgstr "Choose what OK opens. Auto opens the add-on the video came from."
+msgstr ""
 
 msgctxt "#32073"
 msgid "Kodi library"
@@ -196,19 +156,11 @@ msgstr "Ничего"
 
 msgctxt "#32076"
 msgid "Fen"
-msgstr "Fen add-on"
+msgstr ""
 
 msgctxt "#32077"
 msgid "Umbrella"
-msgstr "Umbrella add-on"
-
-msgctxt "#32080"
-msgid "General"
-msgstr "Общие"
-
-msgctxt "#32081"
-msgid "Engine"
-msgstr "Движок"
+msgstr ""
 
 msgctxt "#32082"
 msgid "Advanced"
@@ -290,18 +242,6 @@ msgctxt "#32101"
 msgid "Show director and writers in the panel."
 msgstr ""
 
-msgctxt "#32102"
-msgid "Choose where names appear."
-msgstr ""
-
-msgctxt "#32103"
-msgid "Change the panel’s appearance."
-msgstr ""
-
-msgctxt "#32104"
-msgid "Draw a box and the score around each recognised face (for testing)."
-msgstr ""
-
 msgctxt "#32105"
 msgid "Write every recognition result to the Kodi log (for testing)."
 msgstr ""
@@ -320,76 +260,76 @@ msgstr "TMDb Helper"
 
 msgctxt "#32109"
 msgid "Panel style"
-msgstr "Panel style"
+msgstr ""
 
 msgctxt "#32110"
 msgid "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Style button switches style."
-msgstr "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Style button switches style."
+msgstr ""
 
 msgctxt "#32112"
 msgid "Match score"
-msgstr "Match score"
+msgstr ""
 
 msgctxt "#32113"
 msgid "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, the Score button switches."
-msgstr "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, the Score button switches."
+msgstr ""
 
 msgctxt "#32114"
-msgid "Percentage"
-msgstr "Percentage"
+msgid "Percent"
+msgstr ""
 
 msgctxt "#32115"
 msgid "Statistics"
-msgstr "Statistics"
+msgstr ""
 
 msgctxt "#32116"
 msgid "Hidden"
-msgstr "Hidden"
+msgstr ""
 
 msgctxt "#32117"
 msgid "Mark the corners of matched faces on the paused picture."
-msgstr "Mark the corners of matched faces on the paused picture."
+msgstr ""
 
 msgctxt "#32118"
 msgid "Auto (where the video came from)"
-msgstr "Auto (where the video came from)"
+msgstr ""
 
 msgctxt "#32119"
 msgid "Person page for local videos"
-msgstr "Person page for local videos"
+msgstr ""
 
 msgctxt "#32120"
 msgid "Used by Auto for your own files and library (not add-on streams)."
-msgstr "Used by Auto for your own files and library (not add-on streams)."
+msgstr ""
 
 msgctxt "#32121"
 msgid "Panel style button"
-msgstr "Panel style button"
+msgstr ""
 
 msgctxt "#32122"
 msgid "Changes the panel style while X-Ray is open. Menu (C) and the Style button on the panel always work too."
-msgstr "Changes the panel style while X-Ray is open. Menu (C) and the Style button on the panel always work too."
+msgstr ""
 
 msgctxt "#32123"
 msgid "Choose panel style button"
-msgstr "Choose panel style button"
+msgstr ""
 
 msgctxt "#32124"
 msgid "Match score button"
-msgstr "Match score button"
+msgstr ""
 
 msgctxt "#32125"
 msgid "Changes the match score while X-Ray is open. The Score button on the panel always works too."
-msgstr "Changes the match score while X-Ray is open. The Score button on the panel always works too."
+msgstr ""
 
 msgctxt "#32126"
 msgid "Choose match score button"
-msgstr "Choose match score button"
+msgstr ""
 
 msgctxt "#32127"
 msgid "Panel opacity"
-msgstr "Panel opacity"
+msgstr ""
 
 msgctxt "#32128"
 msgid "How solid the panel background is. At 100% nothing behind it (such as subtitles) shows through."
-msgstr "How solid the panel background is. At 100% nothing behind it (such as subtitles) shows through."
+msgstr ""

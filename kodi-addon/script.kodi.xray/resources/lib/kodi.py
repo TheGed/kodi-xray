@@ -1,6 +1,5 @@
 import json
 import re
-from functools import lru_cache
 
 import xbmc
 import xbmcgui
@@ -24,13 +23,24 @@ def active_video_player_id():
     return None
 
 
-@lru_cache(maxsize=32)
+_SHOW_CACHE = {}
+
+
 def show_details(tvshowid):
+    """The show's ids and year, cached per show; a failed lookup is not cached (asked again next time)."""
+    if tvshowid in _SHOW_CACHE:
+        return _SHOW_CACHE[tvshowid]
     result = json_rpc(
         "VideoLibrary.GetTVShowDetails",
         {"tvshowid": tvshowid, "properties": ["uniqueid", "year"]},
     )
-    return result.get("tvshowdetails", {})
+    details = result.get("tvshowdetails") if isinstance(result, dict) else None
+    if not details:
+        return {}
+    if len(_SHOW_CACHE) >= 32:
+        _SHOW_CACHE.clear()
+    _SHOW_CACHE[tvshowid] = details
+    return details
 
 
 def current_media(include_file=True):
@@ -49,7 +59,12 @@ def current_media(include_file=True):
     item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": properties}).get("item", {})
     file_path = ""
     if include_file:
-        file_path = item.get("file") or xbmc.Player().getPlayingFile()
+        file_path = item.get("file")
+        if not file_path:
+            try:
+                file_path = xbmc.Player().getPlayingFile()
+            except RuntimeError:  # playback ended meanwhile
+                file_path = ""
         if not file_path:
             return None
     item_type = item.get("type")

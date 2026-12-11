@@ -2,10 +2,6 @@ msgid ""
 msgstr ""
 "Language: en_GB\n"
 
-msgctxt "#32001"
-msgid "Backend"
-msgstr "Backend"
-
 msgctxt "#32002"
 msgid "Server address"
 msgstr "Server address"
@@ -21,10 +17,6 @@ msgstr "Server access token"
 msgctxt "#32005"
 msgid "Connection timeout (seconds)"
 msgstr "Connection timeout (seconds)"
-
-msgctxt "#32010"
-msgid "Behavior"
-msgstr "Behavior"
 
 msgctxt "#32011"
 msgid "Show X-Ray when I pause"
@@ -46,37 +38,13 @@ msgctxt "#32015"
 msgid "Video file on the server"
 msgstr "Video file on the server"
 
-msgctxt "#32020"
-msgid "Display"
-msgstr "Display"
-
-msgctxt "#32021"
-msgid "Panel theme"
-msgstr "Panel theme"
-
-msgctxt "#32022"
-msgid "Automatic"
-msgstr "Automatic"
-
-msgctxt "#32023"
-msgid "Generic"
-msgstr "Generic"
-
-msgctxt "#32024"
-msgid "Pellucid"
-msgstr "Pellucid"
-
-msgctxt "#32025"
-msgid "Panel layout"
-msgstr "Panel layout"
-
 msgctxt "#32026"
-msgid "Next to faces"
-msgstr "Next to faces"
+msgid "Faces (cards next to each face)"
+msgstr "Faces (cards next to each face)"
 
 msgctxt "#32027"
-msgid "Bottom panel"
-msgstr "Bottom panel"
+msgid "Bottom"
+msgstr "Bottom"
 
 msgctxt "#32028"
 msgid "Actor names"
@@ -106,14 +74,6 @@ msgctxt "#32034"
 msgid "Director and writers"
 msgstr "Director and writers"
 
-msgctxt "#32040"
-msgid "Director"
-msgstr "Director"
-
-msgctxt "#32041"
-msgid "Writer"
-msgstr "Writer"
-
 msgctxt "#32050"
 msgid "Choose X-Ray button"
 msgstr "Choose X-Ray button"
@@ -131,12 +91,12 @@ msgid "Most actor photos kept on this device (about 15 KB each). Older ones are 
 msgstr "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
 
 msgctxt "#32060"
-msgid "Check faces"
-msgstr "Check faces"
+msgid "Where faces are checked"
+msgstr "Where faces are checked"
 
 msgctxt "#32061"
-msgid "Use this device or an X-Ray server on your home network."
-msgstr "Use this device or an X-Ray server on your home network."
+msgid "On this device uses the downloaded engine (Linux x86-64 such as LibreELEC on a PC). On other devices use an X-Ray server on your home network."
+msgstr "On this device uses the downloaded engine (Linux x86-64 such as LibreELEC on a PC). On other devices use an X-Ray server on your home network."
 
 msgctxt "#32062"
 msgid "On this device"
@@ -155,12 +115,12 @@ msgid "Leave blank to use the downloaded engine."
 msgstr "Leave blank to use the downloaded engine."
 
 msgctxt "#32066"
-msgid "TMDb API key"
-msgstr "TMDb API key"
+msgid "TMDb API key or token"
+msgstr "TMDb API key or token"
 
 msgctxt "#32067"
-msgid "Get your free key at themoviedb.org under Settings → API."
-msgstr "Get your free key at themoviedb.org under Settings → API."
+msgid "Your free TMDb API key or Read Access Token (themoviedb.org → Settings → API). Needed for the cast and their photos."
+msgstr "Your free TMDb API key or Read Access Token (themoviedb.org → Settings → API). Needed for the cast and their photos."
 
 msgctxt "#32068"
 msgid "Local engine port"
@@ -201,14 +161,6 @@ msgstr "Fen"
 msgctxt "#32077"
 msgid "Umbrella"
 msgstr "Umbrella"
-
-msgctxt "#32080"
-msgid "General"
-msgstr "General"
-
-msgctxt "#32081"
-msgid "Engine"
-msgstr "Engine"
 
 msgctxt "#32082"
 msgid "Advanced"
@@ -290,18 +242,6 @@ msgctxt "#32101"
 msgid "Show director and writers in the panel."
 msgstr "Show director and writers in the panel."
 
-msgctxt "#32102"
-msgid "Choose where names appear."
-msgstr "Choose where names appear."
-
-msgctxt "#32103"
-msgid "Change the panel’s appearance."
-msgstr "Change the panel’s appearance."
-
-msgctxt "#32104"
-msgid "Draw a box and the score around each recognised face (for testing)."
-msgstr "Draw a box and the score around each recognised face (for testing)."
-
 msgctxt "#32105"
 msgid "Write every recognition result to the Kodi log (for testing)."
 msgstr "Write every recognition result to the Kodi log (for testing)."
@@ -335,8 +275,8 @@ msgid "Face similarity as a percentage, as statistics (similarity and gap to the
 msgstr "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, the Score button switches."
 
 msgctxt "#32114"
-msgid "Percentage"
-msgstr "Percentage"
+msgid "Percent"
+msgstr "Percent"
 
 msgctxt "#32115"
 msgid "Statistics"

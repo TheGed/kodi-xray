@@ -1,15 +1,20 @@
 import http.client
 import json
+import os
 import socket
 import threading
 import urllib.parse
 
 
 class ApiError(RuntimeError):
-    def __init__(self, message, status=None, refused=False):
+    def __init__(self, message, status=None, refused=False, kind=None):
         super().__init__(message)
         self.status = status    # HTTP status when the server answered with an error
         self.refused = refused  # nothing listens at the address (connection refused)
+        # What went wrong, for the toast: "refused", "unreachable" (no route, DNS,
+        # bad address), "timeout", "http" (status is set), "token" (none set),
+        # "stopping" or "invalid" (an answer that is not ours).
+        self.kind = kind or ("refused" if refused else "http" if status else "invalid")
 
 
 _OPEN = set()  # connections in flight, closed by close_all() when the service stops
@@ -47,7 +52,7 @@ def _split(url):
     except ValueError:
         parts = port = None
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ApiError("backend unavailable: invalid server address")
+        raise ApiError("backend unavailable: invalid server address", kind="unreachable")
     return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
 
 
@@ -83,7 +88,7 @@ class XRayApi:
                 return status, content_type, data
             target = urllib.parse.urljoin(url, location)
             if not _same_server(url, target):
-                raise ApiError("backend unavailable: redirected to another server")
+                raise ApiError("backend unavailable: redirected to another server", kind="unreachable")
             if status == 303:
                 method, body = "GET", None
             url = target
@@ -93,7 +98,7 @@ class XRayApi:
         """One request; the connection can be closed from another thread."""
         scheme, host, port = _split(url)
         if _CLOSED.is_set():
-            raise ApiError("backend unavailable: Kodi is stopping")
+            raise ApiError("backend unavailable: Kodi is stopping", kind="stopping")
         parts = urllib.parse.urlsplit(url)
         cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         connection = cls(host, port, timeout=min(self.timeout, CONNECT_TIMEOUT))
@@ -101,13 +106,16 @@ class XRayApi:
         with _OPEN_LOCK:
             _OPEN.add(connection)
         try:
-            connection.connect()
+            try:
+                connection.connect()
+            except (socket.timeout, TimeoutError) as exc:  # nothing answered: not a slow server
+                raise ApiError("backend unavailable: no answer ({})".format(exc), kind="unreachable")
             connection.auto_open = 0  # closed by close_all(): fail, don't connect again
             if _CLOSED.is_set():
-                raise ApiError("backend unavailable: Kodi is stopping")
+                raise ApiError("backend unavailable: Kodi is stopping", kind="stopping")
             sock = connection.sock
             if sock is None:
-                raise ApiError("backend unavailable: connection closed")
+                raise ApiError("backend unavailable: connection closed", kind="stopping")
             sock.settimeout(self.timeout)
             connection.request(method, target, body=body, headers=headers or {})
             response = connection.getresponse()
@@ -117,8 +125,13 @@ class XRayApi:
             raise
         except ConnectionRefusedError as exc:
             raise ApiError("backend unavailable: {}".format(exc), refused=True)
-        except (OSError, http.client.HTTPException, ValueError) as exc:
-            raise ApiError("backend unavailable: {}".format(exc))
+        except (socket.timeout, TimeoutError) as exc:
+            raise ApiError("backend unavailable: timed out ({})".format(exc), kind="timeout")
+        except (http.client.HTTPException, ConnectionResetError, ConnectionAbortedError, ValueError) as exc:
+            raise ApiError("backend unavailable: {}".format(exc), kind="invalid")
+        except OSError as exc:  # no route, DNS failure, network down
+            raise ApiError("backend unavailable: {}".format(exc),
+                           kind="stopping" if _CLOSED.is_set() else "unreachable")
         finally:
             with _OPEN_LOCK:
                 _OPEN.discard(connection)
@@ -143,7 +156,7 @@ class XRayApi:
             raise ApiError("backend unavailable: {}".format(exc))
 
     def download_portrait(self, actor_id, target):
-        path = "/api/v1/people/{}/portrait".format(urllib.parse.quote(actor_id, safe=""))
+        path = "/api/v1/people/{}/portrait".format(urllib.parse.quote(str(actor_id), safe=""))
         status, content_type, data = self._request(
             "GET", path, headers={"Authorization": "Bearer " + self.token, "User-Agent": "Kodi-XRay/0.1"},
             limit=3 * 1024 * 1024 + 1,
@@ -152,8 +165,14 @@ class XRayApi:
             raise ApiError("portrait unavailable: {}".format(status), status=status)
         if not content_type.startswith("image/") or len(data) > 3 * 1024 * 1024:
             raise ApiError("portrait response is invalid")
+        partial = target + ".tmp"  # a half-written file must never pass as a portrait
         try:
-            with open(target, "wb") as handle:
+            with open(partial, "wb") as handle:
                 handle.write(data)
+            os.replace(partial, target)
         except OSError as exc:
+            try:
+                os.unlink(partial)
+            except OSError:
+                pass
             raise ApiError("portrait unavailable: {}".format(exc))

@@ -133,3 +133,27 @@ def test_capture_video_reports_empty_capture(kodi):
 def test_video_color(kodi, label, expected):
     kodi.xbmc.getInfoLabel = lambda _name: label
     assert kodi.video_color() == expected
+
+
+def test_failed_show_lookup_is_not_cached(kodi, monkeypatch):
+    answers = [{}, {"tvshowdetails": {"year": 2015}}]
+    calls = []
+
+    def rpc(method, params=None):
+        calls.append(method)
+        return answers.pop(0)
+
+    monkeypatch.setattr(kodi, "json_rpc", rpc)
+    assert kodi.show_details(7) == {}
+    assert kodi.show_details(7) == {"year": 2015}
+    assert kodi.show_details(7) == {"year": 2015} and len(calls) == 2  # cached once it worked
+
+
+def test_playing_file_that_just_ended_is_no_media(kodi, monkeypatch):
+    class Player:
+        def getPlayingFile(self):
+            raise RuntimeError("not playing")
+
+    kodi.xbmc.Player = Player
+    monkeypatch.setattr(kodi, "json_rpc", pov_rpc({"type": "movie"}))
+    assert kodi.current_media(include_file=True) is None

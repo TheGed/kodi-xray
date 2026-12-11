@@ -37,6 +37,19 @@ def internal_supported():
     return platform_key() in ("linux", "windows", "macos")
 
 
+def internal_usable(engine_path=""):
+    """The internal engine can run here: one is installed, a path is set by hand,
+    or a build exists for this device to download (only Linux x86-64 so far)."""
+    if not internal_supported():
+        return False
+    if engine_path or engine_asset():
+        return True
+    try:
+        return os.path.isfile(default_engine_path())
+    except Exception:
+        return False
+
+
 def default_engine_path():
     name = "xray-engine.exe" if platform_key() == "windows" else "xray-engine"
     return os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine", "xray-engine", name)
@@ -103,6 +116,8 @@ class Engine:
                 self.error = "The internal engine isn't available on this platform; use an external server."
                 return self.error
             version = engine_version_number(path)
+            if not path:
+                recover_engine()
             path = path or default_engine_path()
             if not os.path.isfile(path):
                 self.error = "X-Ray engine not found: {}".format(path)
@@ -337,6 +352,48 @@ def wait_port_free(port, timeout):
             return False
 
 
+class _Cancelled(Exception):
+    """The user cancelled the download, or Kodi is stopping."""
+
+
+def recover_engine():
+    """An update that stopped between its two renames left only .old: that is the live engine."""
+    live, old = os.path.join(engine_dir(), "xray-engine"), os.path.join(engine_dir(), ".old")
+    try:
+        import xbmcgui
+        if xbmcgui.Window(10000).getProperty("XRay.Downloading") == "true":
+            return  # a download is between its two renames right now
+    except Exception:
+        pass
+    try:
+        if not os.path.isdir(live) and os.path.isdir(old):
+            os.rename(old, live)
+    except OSError:
+        pass
+
+
+def _swap_in(new, live, old):
+    """Replace the live engine folder with `new`; on any failure the old engine is put back."""
+    import shutil
+
+    shutil.rmtree(old, ignore_errors=True)
+    had_live = os.path.isdir(live)
+    if had_live:
+        os.rename(live, old)
+    try:
+        os.rename(new, live)
+    except BaseException:
+        if had_live:
+            try:
+                if os.path.isdir(live):
+                    shutil.rmtree(live, ignore_errors=True)
+                os.rename(old, live)
+            except OSError:
+                pass
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
 RELEASES_API = "https://api.github.com/repos/TheGed/kodi-xray/releases?per_page=20"
 
 
@@ -369,7 +426,8 @@ def latest_release(asset):
     with urllib.request.urlopen(request, timeout=30) as response:
         releases = json.loads(response.read().decode("utf-8"))
     for release in releases:
-        if release.get("draft") or not str(release.get("tag_name", "")).startswith("engine-"):
+        if release.get("draft") or release.get("prerelease") \
+                or not str(release.get("tag_name", "")).startswith("engine-"):
             continue
         urls = {item["name"]: item["browser_download_url"] for item in release.get("assets", [])}
         if asset in urls and asset + ".sha256" in urls:
@@ -378,7 +436,8 @@ def latest_release(asset):
 
 
 def download_engine(progress=None, force=False):
-    """Install or update the engine. Returns (state, message): state is "installed", "current" or "error".
+    """Install or update the engine. Returns (state, message): state is "installed", "current",
+    "cancelled" (the user cancelled or Kodi is stopping: show nothing) or "error".
 
     The new build is unpacked next to the old one and swapped in at the end,
     so there is never a moment without an engine (the old one keeps running
@@ -395,6 +454,7 @@ def download_engine(progress=None, force=False):
         return "error", "No engine build for this device yet. Use an X-Ray server on your home network."
     target = engine_dir()
     os.makedirs(target, exist_ok=True)
+    recover_engine()
     tmp = None
     staging = os.path.join(target, ".staging")
     try:
@@ -419,10 +479,11 @@ def download_engine(progress=None, force=False):
                     tmp.write(chunk)
                     digest.update(chunk)
                     done += len(chunk)
-                    if progress and total and progress(done * 100 // total):
-                        raise RuntimeError("cancelled")
+                    # Asked on every chunk, also when the size is unknown (no Content-Length).
+                    if progress and progress(done * 100 // total if total else 0):
+                        raise _Cancelled()
                     if STOP.is_set() or monitor.abortRequested():
-                        raise RuntimeError("cancelled: Kodi is stopping")
+                        raise _Cancelled()
         if digest.hexdigest() != expected:
             raise RuntimeError("checksum mismatch")
         shutil.rmtree(staging, ignore_errors=True)
@@ -431,16 +492,18 @@ def download_engine(progress=None, force=False):
             for member in archive.getmembers():
                 if member.name.startswith(("/", "..")) or ".." in member.name.split("/"):
                     raise RuntimeError("unsafe archive")
+                if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+                    raise RuntimeError("unsafe archive (links or special files)")
             archive.extractall(staging)
-        live, old = os.path.join(target, "xray-engine"), os.path.join(target, ".old")
-        shutil.rmtree(old, ignore_errors=True)
-        if os.path.isdir(live):
-            os.rename(live, old)
-        os.rename(os.path.join(staging, "xray-engine"), live)
-        shutil.rmtree(old, ignore_errors=True)
+        new = os.path.join(staging, "xray-engine")
+        if not os.path.isdir(new):
+            raise RuntimeError("the archive has no xray-engine folder")
+        _swap_in(new, os.path.join(target, "xray-engine"), os.path.join(target, ".old"))
         with open(os.path.join(target, "version.txt"), "w", encoding="utf-8") as handle:
             handle.write(tag)
         return "installed", "Face engine {} installed.".format(tag)
+    except _Cancelled:
+        return "cancelled", "Engine download cancelled."
     except urllib.error.HTTPError as exc:
         return "error", "Engine download failed (HTTP {}).".format(exc.code)
     except urllib.error.URLError:

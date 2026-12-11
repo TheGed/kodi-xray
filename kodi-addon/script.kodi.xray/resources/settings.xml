@@ -163,7 +163,7 @@
         <setting id="show_crew" type="boolean" label="32034" help="32101"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_unknown" type="boolean" label="32031" help="32089"><level>1</level><default>false</default><control type="toggle"/></setting>
         <setting id="portrait_cache_max" type="integer" label="32052" help="32053">
-          <level>0</level>
+          <level>2</level>
           <default>100</default>
           <constraints><minimum>10</minimum><step>10</step><maximum>2000</maximum></constraints>
           <control type="slider" format="integer"><popup>false</popup></control>
@@ -176,6 +176,7 @@
           <level>2</level>
           <default>screen</default>
           <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="list" format="string"/>
         </setting>
         <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>2</level><default>false</default><control type="toggle"/></setting>

@@ -1,5 +1,6 @@
 import itertools
 import os
+import time
 
 import xbmc
 import xbmcaddon
@@ -18,6 +19,27 @@ def _stopping():
         return bool(stopping())
     except Exception:
         return False
+
+
+PANEL_PROPERTY = "XRay.Panel"  # Home property: the token of the panel that may be seen
+_ABANDONED = []                 # key dialogs Kodi could not close in time (see OverlayWindow.abort)
+_TOKENS = itertools.count(1)
+
+
+def _new_token():
+    """Unique across add-on restarts: controls of an aborted panel stay hidden for good."""
+    return "{:x}{}".format(int(time.time() * 1000), next(_TOKENS))
+
+
+def _keep_forever(obj):
+    """Never deallocate `obj`: freeing a still-open WindowDialog calls close(), which waits for
+    Kodi's GUI thread while holding the Python lock (the add-on stop freeze)."""
+    _ABANDONED.append(obj)
+    try:
+        import ctypes
+        ctypes.pythonapi.Py_IncRef(ctypes.py_object(obj))
+    except Exception:
+        pass
 
 
 class PanelInput(xbmcgui.WindowDialog):
@@ -49,6 +71,9 @@ class OverlayWindow:
         self.cast = None
         self.cast_page = 0
         self.view = "strip"
+        self.token = _new_token()
+        self.dialog_id = None
+        self._visible = "String.IsEqual(Window(Home).Property({}),{})".format(PANEL_PROPERTY, self.token)
 
     def configure(self, result, adapter, settings):
         self.result = result
@@ -58,6 +83,10 @@ class OverlayWindow:
         self.dark_texture = os.path.join(addon_path, "resources", "media", "dark.png")
         self.accent_texture = os.path.join(addon_path, "resources", "media", "accent.png")
         self.white_texture = os.path.join(addon_path, "resources", "media", "white.png")
+        try:
+            xbmcgui.Window(10000).setProperty(PANEL_PROPERTY, self.token)  # before any control exists
+        except Exception:
+            pass
         self._render()
 
     _recording = None
@@ -76,6 +105,7 @@ class OverlayWindow:
         """Attach every control of this draw in one call, then place the focus frame."""
         pending, self._pending = self._pending or [], []
         if pending:
+            start = len(self.dynamic_controls)
             try:
                 self.window.addControls(pending)
                 self.dynamic_controls.extend(pending)
@@ -88,6 +118,13 @@ class OverlayWindow:
                         self.dynamic_controls.append(control)
                     except RuntimeError:
                         pass
+            # Shown only while the Home property holds this panel's token, so an abort can hide
+            # everything with one posted ClearProperty (about 40 ms for 120 controls on CB1).
+            for control in self.dynamic_controls[start:]:
+                try:
+                    control.setVisibleCondition(self._visible)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
         focus, self._pending_focus = self._pending_focus, None
         if focus is not None:
             self._select(focus)
@@ -100,6 +137,9 @@ class OverlayWindow:
     def close(self):
         if self.closed:
             return
+        if _stopping():
+            self.abort()
+            return
         self.closed = True
         dialog, self.input = self.input, None  # first, so nothing below can leave it set
         if dialog is not None:
@@ -111,9 +151,49 @@ class OverlayWindow:
             self._clear()
         except BaseException:
             self.dynamic_controls, self.selectables, self.frame = [], [], []
+        try:
+            if xbmcgui.Window(10000).getProperty(PANEL_PROPERTY) == self.token:
+                xbmcgui.Window(10000).clearProperty(PANEL_PROPERTY)
+        except Exception:
+            pass
+        self._closed_callback()
+
+    def _closed_callback(self):
         on_closed, self.on_closed = self.on_closed, None
         if on_closed:
-            on_closed(self)
+            try:
+                on_closed(self)
+            except Exception:
+                pass
+
+    def abort(self):
+        """Close while Kodi stops the add-on. close() and removeControls wait for the GUI thread,
+        and Kodi's stopper needs the Python lock first: that is the freeze. Here nothing waits on
+        the GUI thread: two posted builtins hide the controls and close the key dialog; the
+        controls stay on the video window, hidden for good (their token never comes back)."""
+        if self.closed:
+            return
+        self.closed = True
+        dialog, self.input = self.input, None
+        dialog_id, self.dialog_id = self.dialog_id, None
+        try:
+            xbmc.executebuiltin("ClearProperty({},home)".format(PANEL_PROPERTY), False)
+        except Exception:
+            pass
+        if dialog is not None:
+            if dialog_id is not None:
+                try:
+                    xbmc.executebuiltin("Dialog.Close({},true)".format(dialog_id), False)
+                except Exception:
+                    pass
+            # Never waited for, never freed: even asking whether it is gone takes the GUI lock.
+            _keep_forever(dialog)
+        _keep_forever(self.window)  # its Python side is never torn down either
+        for control in self.dynamic_controls:  # the window owns them now; nothing is removed
+            _ABANDONED.append(control)
+        self.dynamic_controls, self.selectables, self.frame = [], [], []
+        self._pending, self._pending_focus = [], None
+        self.on_closed = None  # its Home properties: _shutdown sets them once, at the end
 
     def _render(self):
         width, height = gui_size()
@@ -187,7 +267,7 @@ class OverlayWindow:
             text = "sim {} · gap {}".format(self._short(similarity), self._short(person.get("top2_margin", 0) or 0))
         else:
             # Similarity floored, so a rejected face never shows the threshold value.
-            text = "{}%".format(int(similarity * 100))
+            text = "{}%".format(int(similarity * 100 + 1e-6))  # 0.58 * 100 is 57.999...: still 58
         if possible:
             return "Possible · " + text, c["possible"]
         return text, c["brand"] if similarity >= 0.50 else c["secondary"]
@@ -322,6 +402,7 @@ class OverlayWindow:
             # flashed for a frame when they were added). It is positioned by
             # _commit once the controls of this draw are on the window.
             t = frame
+            self._frame_color = frame_color
             self.frame = [block(0, 0, t, t, frame_color) for _ in range(4)]
             self._frame_geometry = lambda e: [
                 (X(e["x"]), Y(e["y"]), X(e["w"]), Y(t) - Y(0)),
@@ -349,12 +430,6 @@ class OverlayWindow:
         self.frame = []
         self._pending, self._pending_focus = [], None
 
-    def _backdrop(self, block, body_h):
-        c = self.PANEL
-        block(0, 540, 1920, 8, c["edge"])
-        block(0, 548, 1920, 12, c["fade"])
-        block(0, 560, 1920, body_h, c["body"])
-
     # -- strip view ------------------------------------------------------
     OPEN_LABELS = {"library": "OK: your films", "pov": "OK: open in POV", "fen": "OK: open in Fen",
                    "umbrella": "OK: open in Umbrella",
@@ -366,7 +441,7 @@ class OverlayWindow:
         items = list(parts)
         if opener:
             items.insert(0, opener)
-        items.append("Back: close")
+        items.append("Back: return to X-Ray" if self.view == "cast" else "Back: close")
         if self.view == "strip":
             items.append("{}: style".format(self._key_label("style", "Menu")))
         items.append("{}: play".format(self.settings.get("key_name") or "Play"))
@@ -416,7 +491,8 @@ class OverlayWindow:
         if self.settings.get("face_outlines"):
             block = self._helpers(0)[3]
             top = self.B_TOP + self._bottom_shift
-            self._draw_markers(block, [], (top, top + 1080 - self.B_TOP))  # never inside the panel
+            band = (0, top + 1080 - self.B_TOP) if self._bottom_shift < 0 else (top, 1080)
+            self._draw_frames(block, band)  # never inside the panel
         self._draw_bottom(focus)
 
     HEAD = 3  # header buttons come first among the selectables: All cast, Style, Score
@@ -434,6 +510,7 @@ class OverlayWindow:
         "portrait": "FF5A6B74", "silhouette": "FF111B24", "dark": "FF111B24",
     }
     B_TOP, B_ROW_Y, B_ROW_H = 796, 884, 184
+    B_TOP_PAD = 16                    # content inset when the panel docks at the top
     B_LEFT = 72
     B_CAST_W, B_CREW_W, B_GAP = 280, 216, 8
     B_SEP, B_CREW_X = 16, 32          # separator and Crew start, after the cast area used
@@ -471,14 +548,19 @@ class OverlayWindow:
                        for fx, fy, fw, fh in faces)
 
         low = covered(self.B_TOP)
-        return -self.B_TOP if low > 0 and covered(0) < low else 0
+        return self.B_TOP_PAD - self.B_TOP if low > 0 and covered(0) < low else 0
 
     def _draw_bottom(self, focus):
         b = self.BOTTOM
         cast, cast_page, cast_pages = self._page("cast", list(self._people), self.B_CAST_N)
         crew, crew_page, crew_pages = self._page("crew", self.merged_crew(self.result.get("crew")), self.B_CREW_N)
         X, Y, label, block, photo, selectable, finish = self._helpers(self._bottom_shift, self.B_FRAME, b["focus"])
-        block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
+        if self._bottom_shift < 0:  # docked at the top: the backdrop meets the screen edge, the content
+            pad = self.B_TOP_PAD    # sits 16 px lower, a rule marks the edge facing the picture
+            block(0, self.B_TOP - pad, 1920, 1080 - self.B_TOP + pad, self._backdrop_colour())
+            block(0, 1078, 1920, 2, b["rule"])
+        else:
+            block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
         self._bottom_header(label, selectable, block)
         y = self.B_ROW_Y
         slots = min(len(self._people), self.B_CAST_N)
@@ -504,7 +586,7 @@ class OverlayWindow:
                 self._crew_tile(X, Y, label, block, x, y, self.B_CREW_W, self.B_ROW_H, member, (64, 96), 32, 8,
                                 portrait_h)
         if focus is None:
-            focus = self.HEAD if cast or crew else 0
+            focus = self.HEAD if cast else 0  # nobody matched: All cast is the next step
         finish(focus)
 
     def _buttons(self, label, selectable, row, y, xs):
@@ -719,12 +801,11 @@ class OverlayWindow:
 
     # -- faces style: design F2 "Arctic Slate / Split dock" -----------------
     F_CARD_W, F_CARD_MAX, F_CARD_H, F_WIDEN = 254, 334, 128, 16
-    F_AWAY = 48                        # card distance from the face edge
     F_PAD, F_MARGIN = 12, 48           # around faces; screen margin
-    F_SLIDES = (0, -40, 40, -80, 80, -120, 120, -160, 160)
+    F_SLIDES = (0, -24, 24, -48, 48, -72, 72, -96, 96, -120, 120)
     F_MAX_CARDS = 3
-    F_DOCK_H, F_DOCK_H_NO_CREW = 176, 144
-    F_TILE_W, F_TILE_H, F_TILE_GAP, F_TILE_X = 263, 160, 12, 760
+    F_DOCK_H, F_DOCK_H_NO_CREW = 192, 144  # crew tiles 176 high: portraits stay 48x72 with two-line names
+    F_TILE_W, F_TILE_H, F_TILE_GAP, F_TILE_X = 263, 176, 12, 760
     F_HINT_W = 580
 
     def _faces_dock_top(self):
@@ -782,19 +863,18 @@ class OverlayWindow:
         layouts = [self._face_layout(p) for p in people]
         pad = self.F_PAD
         guards = [(x - pad, y - pad, w + 2 * pad, h + 2 * pad) for x, y, w, h in self._all_faces()]
-        own = [(x - pad, y - pad, w + 2 * pad, h + 2 * pad) for x, y, w, h in faces]
         bottom = self._faces_dock_top() - 16
         ids = [str(p.get("actor", {}).get("id") or p.get("actor", {}).get("name") or "") for p in people]
         sorted_faces = sorted(range(len(people)), key=lambda i: (faces[i][0], faces[i][1], ids[i]))
         for order in itertools.permutations(sorted_faces):
-            spots, taken_cards, taken_lines = {}, [], []
+            spots, taken = {}, []
             for i in order:
-                spot = self._card_spot(faces[i], layouts[i][:2], guards, own[i], taken_cards, taken_lines, bottom)
+                others = guards[:i] + guards[i + 1:]  # _all_faces() lists the people first, in order
+                spot = self._card_spot(faces[i], layouts[i][:2], others, taken, bottom)
                 if spot is None:
                     break
                 spots[i] = spot
-                taken_cards.append(spot[1])
-                taken_lines.extend(spot[2])
+                taken.append(spot[1])
             else:
                 placed = [(people[i], faces[i]) + spots[i] + (layouts[i],) for i in sorted_faces]
                 return sorted(placed, key=lambda p: (p[3][0] + p[3][2] / 2.0, p[3][1]))
@@ -804,156 +884,103 @@ class OverlayWindow:
     def _hit(a, b):
         return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
-    def _card_spot(self, face, size, guards, own_guard, cards, lines, bottom):
-        """First free spot: outward side first, then the other side, above, below; each slid
-        along the face edge in 40 px steps up to +-160."""
-        fx, fy, fw, fh = face
-        (cw, ch), away = size, self.F_AWAY
-        sides = ("left", "right") if fx + fw / 2.0 < 960 else ("right", "left")
-        for side in sides + ("above", "below"):
+    # -- face marker M2 "Fine Frame" -------------------------------------
+    FRAME_GAP, FRAME_T, FRAME_EDGE = 4, 7, 2   # clear picture, whole frame, each dark rail (colour: 3)
+    MARK = {"accepted": "FF8AD6DA", "possible": "FFFFD498"}
+
+    def _frame_box(self, face):
+        """Outer edge of the frame around a face (design units, whole pixels)."""
+        x, y, w, h = (int(round(v)) for v in face)
+        o = self.FRAME_GAP + self.FRAME_T
+        return (x - o, y - o, w + 2 * o, h + 2 * o)
+
+    def _card_spot(self, face, size, others, cards, bottom):
+        """The card meets the frame flush, like a label: right, left, below, above. Centred on that
+        side first, then slid in 24 px steps while its middle stays on the frame side."""
+        fx, fy, fw, fh = self._frame_box(face)
+        cw, ch = size
+        t = self.FRAME_T
+        for side in ("right", "left", "below", "above"):
+            if side in ("left", "right"):
+                span = (fh - 2 * t) // 2
+            else:
+                span = (fw - 2 * t) // 2
             for d in self.F_SLIDES:
+                if abs(d) > span:
+                    continue
                 if side in ("left", "right"):
-                    x = fx + fw + away if side == "right" else fx - away - cw
+                    x = fx + fw if side == "right" else fx - cw
                     y = fy + fh / 2.0 - ch / 2.0 + d
                 else:
                     x = fx + fw / 2.0 - cw / 2.0 + d
-                    y = fy - away - ch if side == "above" else fy + fh + away
+                    y = fy + fh if side == "below" else fy - ch
                 card = (int(round(x)), int(round(y)), cw, ch)
                 if card[0] < self.F_MARGIN or card[1] < self.F_MARGIN or card[0] + cw > 1920 - self.F_MARGIN \
                         or card[1] + ch > bottom:
                     continue
-                if any(self._hit(card, r) for r in guards + cards + lines):
+                if any(self._hit(card, r) for r in others + cards):
                     continue
-                segments = self._connector(face, side, card)
-                others = [g for g in guards if g != own_guard]
-                if any(self._hit(s, r) for s in segments for r in others + cards):
-                    continue
-                return side, card, segments
+                return side, card
         return None
 
-    @staticmethod
-    def _arm(w, h):
-        """Coloured arm length of a face marker: 40, at most a third of the smaller side, >= 16."""
-        return max(16, min(40, int(min(w, h)) // 3))
+    def _frame_rects(self, face):
+        """(dark rects, colour rects) of the M2 frame: a 7 px ring 4 px off the face, its middle
+        3 px in colour between two 2 px dark rails. Each ring is four sides, no overlap."""
 
-    def _marker_rects(self, face):
-        """The dark rectangles of a face marker (the coloured arms lie inside them)."""
-        x, y, w, h = (int(round(v)) for v in face)
-        return self._corner_rects((x - 14, y - 14, w + 28, h + 28), self._arm(w, h) + 8, 16)
+        def ring(box, t):
+            x, y, w, h = box
+            return [(x, y, w, t), (x, y + h - t, w, t), (x, y + t, t, h - 2 * t), (x + w - t, y + t, t, h - 2 * t)]
 
-    def _connector(self, face, side, card):
-        """Dark 12 px base rects of the line from the card to the face. Straight, between the two
-        corner markers of the facing side, whenever the card spans that stretch; otherwise a square
-        elbow whose vertical part runs 8+ px clear of the marker arms."""
-        fx, fy, fw, fh = (int(round(v)) for v in face)
-        x, y, w, h = card
-        t = 6  # half the base width
-        segs = []
-
-        def seg(x0, y0, x1, y1):  # a line from (x0,y0) to (x1,y1), horizontal or vertical
-            if y0 == y1:
-                segs.append((min(x0, x1), y0 - t, abs(x1 - x0), 2 * t))
-            else:
-                segs.append((x0 - t, min(y0, y1) - t, 2 * t, abs(y1 - y0) + 2 * t))
-
-        reach = self._arm(fw, fh) + 2  # the line's edge stays 2 px off the dark corner arms
-        if side in ("left", "right"):
-            lo, hi = fy + reach, fy + fh - reach
-            a_lo, a_hi = y + 12, y + h - 12
-            edge, face_edge, outer = (x, fx + fw, fx + fw + 14) if side == "right" else (x + w, fx, fx - 14)
-            if max(lo, a_lo) <= min(hi, a_hi):
-                level = min(max(y + h // 2, max(lo, a_lo)), min(hi, a_hi))
-                seg(edge, level, face_edge, level)
-            else:
-                attach, level = (a_hi, lo) if a_hi < lo else (a_lo, hi)
-                elbow = (outer + edge) // 2
-                seg(edge, attach, elbow, attach)
-                seg(elbow, attach, elbow, level)
-                seg(elbow, level, face_edge, level)
-        else:
-            lo, hi = fx + reach, fx + fw - reach
-            a_lo, a_hi = x + 12, x + w - 12
-            edge, face_edge, outer = (y + h, fy, fy - 14) if side == "above" else (y, fy + fh, fy + fh + 14)
-            if max(lo, a_lo) <= min(hi, a_hi):
-                level = min(max(x + w // 2, max(lo, a_lo)), min(hi, a_hi))
-                segs.append((level - t, min(edge, face_edge), 2 * t, abs(face_edge - edge)))
-            else:
-                attach, level = (a_hi, lo) if a_hi < lo else (a_lo, hi)
-                elbow = (outer + edge) // 2
-                segs.append((attach - t, min(edge, elbow), 2 * t, abs(elbow - edge) + t))
-                segs.append((min(attach, level) - t, elbow - t, abs(level - attach) + 2 * t, 2 * t))
-                segs.append((level - t, min(elbow, face_edge) - t, 2 * t, abs(face_edge - elbow) + t))
-        return segs
-
-    MARK = {"accepted": "FF8AD6DA", "possible": "FFFFD498"}
-
-    @staticmethod
-    def _corner_rects(box, arm, t):
-        bx, by, bw, bh = box
-        return [(bx, by, arm, t), (bx, by, t, arm),
-                (bx + bw - arm, by, arm, t), (bx + bw - t, by, t, arm),
-                (bx, by + bh - t, arm, t), (bx, by + bh - arm, t, arm),
-                (bx + bw - arm, by + bh - t, arm, t), (bx + bw - t, by + bh - arm, t, arm)]
+        outer = self._frame_box(face)
+        e = self.FRAME_EDGE
+        x, y, w, h = outer
+        return ring(outer, self.FRAME_T), ring((x + e, y + e, w - 2 * e, h - 2 * e), self.FRAME_T - 2 * e)
 
     @staticmethod
     def _clip(rect, band):
-        """The parts of `rect` above and below the full-width band (top, bottom)."""
+        """The parts of `rect` on the picture (0..1920 x 0..1080) and outside the full-width
+        band (top, bottom): off-picture rails are cut, never moved onto the face."""
         x, y, w, h = rect
+        x0, y0, x1, y1 = max(0, x), max(0, y), min(1920, x + w), min(1080, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return []
         top, bottom = band
         pieces = []
-        if y < top:
-            pieces.append((x, y, w, min(y + h, top) - y))
-        if y + h > bottom:
-            start = max(y, bottom)
-            pieces.append((x, start, w, y + h - start))
+        if y0 < top:
+            pieces.append((x0, y0, x1 - x0, min(y1, top) - y0))
+        if y1 > bottom:
+            start = max(y0, bottom)
+            pieces.append((x0, start, x1 - x0, y1 - start))
         return [p for p in pieces if p[2] > 0 and p[3] > 0]
 
-    def _draw_markers(self, block, links, band):
-        """Four corner Ls per recognised face (dark 48x16 arms under coloured 40x8 arms),
-        plus the connectors in `links` = [(segments, colour)]: dark parts first, colour on top.
-        Nothing is drawn inside `band` = (top, bottom), the panel or dock."""
+    def _draw_frames(self, block, band):
+        """An M2 frame around every recognised face: dark rails first, the colour rail on top
+        (cyan accepted, amber Possible). Nothing is drawn inside `band` = (top, bottom)."""
         if self._recording is not None:
             return
         dark = self.BOTTOM["dark"]
-        plain = block
-
-        def block(x, y, w, h, color):  # noqa: F811 - clipped to outside the panel
-            for piece in self._clip((x, y, w, h), band):
-                plain(*piece, color=color)
-
-        marks = []
+        frames = []
         for person in self._people:
             rect = self._face_rect(person)
             if not rect:
                 continue
-            x, y, w, h = (int(round(v)) for v in self._units(rect))
-            arm = self._arm(w, h)
             colour = self.MARK["possible" if person.get("accepted") is False else "accepted"]
-            marks.append(((x - 14, y - 14, w + 28, h + 28), arm + 8, (x - 10, y - 10, w + 20, h + 20), arm, colour))
-        for segments, _ in links:
-            for r in segments:
-                block(*r, color=dark)
-        for outer, dark_arm, _, _, _ in marks:
-            for r in self._corner_rects(outer, dark_arm, 16):
-                block(*r, color=dark)
-        for segments, colour in links:
-            for sx, sy, sw, sh in segments:
-                if sw > sh:  # horizontal: the core runs the full length (it meets the card and face)
-                    block(sx, sy + 3, sw, sh - 6, colour)
-                else:
-                    block(sx + 3, sy, sw - 6, sh, colour)
-        for _, _, inner, arm, colour in marks:
-            for r in self._corner_rects(inner, arm, 8):
-                block(*r, color=colour)
+            frames.append(self._frame_rects(self._units(rect)) + (colour,))
+        for rails, _, _ in frames:
+            for r in rails:
+                for piece in self._clip(r, band):
+                    block(*piece, color=dark)
+        for _, core, colour in frames:
+            for r in core:
+                for piece in self._clip(r, band):
+                    block(*piece, color=colour)
 
     def _draw_faces(self, focus):
         """Cards beside their faces, never on one; buttons, hints and crew in a dock below."""
         b = self.BOTTOM
         X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
         placed = self._face_cards or []
-        links = [(segments, self.MARK["possible" if person.get("accepted") is False else "accepted"])
-                 for person, face, side, card, segments, layout in placed]
-        self._draw_markers(block, links, (self._faces_dock_top(), 1080))
+        self._draw_frames(block, (self._faces_dock_top(), 1080))
         crew, page, pages = self._page("crew", self.merged_crew(self.result.get("crew")), self.B_CREW_N)
         top = self._faces_dock_top()
         block(0, top, 1920, 1080 - top, self._backdrop_colour())
@@ -963,7 +990,7 @@ class OverlayWindow:
         for i, line in enumerate(self._two_lines(self._hint_items(), hint_w)):
             label(72, top + 74 + 30 * i, hint_w, 30, line, self.B_SMALL, b["secondary"])
         if crew:
-            block(663, top + 8, 2, 160, b["rule"])
+            block(663, top + 8, 2, self.F_TILE_H, b["rule"])
             self._section_title(label, 676, top + 25, 36, "Crew", page, pages, below=True)
             rows = max(self._crew_names(crew, self.F_TILE_W - 16))
             portrait_h = self._crew_portrait_h(rows, self.F_TILE_H, 30, 72)
@@ -973,8 +1000,9 @@ class OverlayWindow:
                            member["name"], fill=b["crew"], focus_fill=b["crew_focus"], section="crew", slot=slot)
                 self._crew_tile(X, Y, label, block, x, top + 8, self.F_TILE_W, self.F_TILE_H, member, (48, 72), 30, 16,
                                 portrait_h)
-        for col, (person, face, side, card, segments, layout) in enumerate(placed):
+        for col, (person, face, side, card, layout) in enumerate(placed):
             self._face_card(X, Y, label, block, selectable, col, card, person, layout)
+            self.selectables[-1]["attach"] = side
         if focus is None:
             focus = self.HEAD + len(crew) if placed else 0
         finish(focus)
@@ -1008,37 +1036,93 @@ class OverlayWindow:
                          roles, 26, score, 26, gaps=self.F_GAPS)
 
     # -- all cast view ---------------------------------------------------
+    # -- all cast view: design C1 (sol), 12 per page in a 6 x 2 grid ---------
+    A_TOP, A_TILE_W, A_TILE_H, A_COL, A_ROW, A_GRID_Y = 484, 276, 240, 300, 252, 580
+    A_NAME = ("font30_title", "font25_title", "font12", "font10")  # bold first; regular only for a giant word
+    A_ROLE = ("font12", "font10")
+
+    def _two_line_fit(self, options, width, fonts):
+        """(font, lines) of the first option that fits on one or two lines, largest font first;
+        never cut: the last resort is the shortest option wrapped by fit_text."""
+        for text in options:
+            for font in fonts:
+                lines = self._lines(text, width, font)
+                if len(lines) <= 2:
+                    return font, lines
+        for text in options:  # three short lines of the smallest font, word by word
+            lines = self._wrap(text, width, fonts[-1])
+            if len(lines) <= 3:
+                return fonts[-1], lines
+        return fonts[-1], self._wrap(options[-1], width, fonts[-1])
+
+    def _wrap(self, text, width, font):
+        """Greedy word wrap; a single word wider than `width` keeps a line of its own."""
+        lines = []
+        for word in text.split():
+            if lines and self._text_width(lines[-1] + " " + word, font) <= width:
+                lines[-1] += " " + word
+            else:
+                lines.append(word)
+        return lines or [text]
+
+    def _cast_role_options(self, person):
+        roles = [role for role in person.get("roles", []) if role]
+        if not roles:
+            return ["\u2014"]
+        options = [" / ".join(roles)]
+        if len(roles) > 1:
+            options.append("{} +{}".format(roles[0], len(roles) - 1))
+        parts = [part.strip() for part in roles[0].split(" / ") if part.strip()]
+        if len(parts) > 1:
+            options.append("{} +{}".format(parts[0], len(roles) - 1 + len(parts) - 1))
+        return options
+
     def _draw_cast(self, page, focus):
-        c = self.PANEL
-        X, Y, label, block, photo, selectable, finish = self._helpers(0)
-        self._backdrop(block, 520)
+        b = self.BOTTOM
+        X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
+        top = self.A_TOP
+        block(0, top, 1920, 1080 - top, self._backdrop_colour())
         cast = self.cast or []
         pages = max(1, (len(cast) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
         page = max(0, min(page, pages - 1))
         self.cast_page = page
-        label(72, 568, 920, 32, "ALL CAST", "font25_title", c["brand"])
-        hint = self._hint("Back: X-Ray")
+        label(72, top + 12, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
+        block(184, top + 12, 128, 36, b["crew"])  # not a button here: a label of where you are
+        label(184, top + 12, 128, 36, "All cast", self.B_SCORE, b["primary"], self.CENTER, exact=True)
+        hint = self._hint()
         if pages > 1:
-            hint = "Left/Right: more · " + hint
-        label(1112, 568, 736, 32, hint, "font12", c["secondary"], self.RIGHT)
-        block(72, 604, 1776, 2, c["rule"])
+            hint = "Left/Right: more \u00b7 " + hint
+        label(330, top + 12, 1518, 36, hint, self.B_SMALL, b["secondary"], self.RIGHT)
+        block(72, top + 56, 1776, 1, b["rule"])
         if not cast:
-            label(72, 644, 1776, 30, "Cast unavailable", "font14", c["secondary"])
+            label(72, top + 80, 1776, 36, "Cast unavailable for this title", self.B_SCORE, b["secondary"])
             self.selected = 0
             return
         first = page * self.PAGE_SIZE
         shown = cast[first:first + self.PAGE_SIZE]
-        label(72, 610, 900, 26, "Billing order", "font12", c["secondary"])
-        label(1296, 610, 552, 26, "Page {} of {} · {}–{} of {}".format(
-            page + 1, pages, first + 1, first + len(shown), len(cast)), "font12", c["secondary"], self.RIGHT)
+        label(72, top + 62, 600, 30, "Billing order", "font25_title", b["primary"])
+        label(1248, top + 62, 600, 30, "Page {} of {} \u00b7 {}\u2013{} of {}".format(
+            page + 1, pages, first + 1, first + len(shown), len(cast)), self.B_SCORE, b["secondary"], self.RIGHT)
+        column = self.A_TILE_W - 24
         for i, person in enumerate(shown):
             row, col = divmod(i, 6)
-            x, y = 72 + 300 * col, 644 + 200 * row
-            selectable("person", row, col, x, y, 276, 184, person.get("id"), person.get("name", ""))
-            photo(x + 104, y + 10, 68, 102, person.get("image"))
-            label(x + 12, y + 118, 252, 34, person.get("name", ""), "font30_title", c["primary"], self.CENTER)
-            roles = " / ".join(person.get("roles", [])) or "—"
-            label(x + 12, y + 152, 252, 24, roles, "font12", c["secondary"], self.CENTER)
+            x, y = 72 + self.A_COL * col, self.A_GRID_Y + self.A_ROW * row
+            selectable("person", row, col, x, y, self.A_TILE_W, self.A_TILE_H, person.get("id"),
+                       person.get("name", ""), fill=b["card"], focus_fill=b["card_focus"])
+            self._portrait(X, Y, block, x + 110, y + 8, 56, 84, person.get("image"))
+            if self._recording is not None:
+                continue
+            fit = column - 24  # bold text renders wider than measured: wrap before Kodi cuts it
+            font, names = self._two_line_fit([person.get("name", "")], fit, self.A_NAME)
+            step = 36 if len(names) <= 2 else 24
+            band = y + 96 + max(0, (72 - step * len(names)) // 2)
+            for k, line in enumerate(names[:3]):
+                label(x + 12, band + step * k, column, step, line, font, b["primary"], self.CENTER, exact=True)
+            font, roles = self._two_line_fit(self._cast_role_options(person), fit, self.A_ROLE)
+            step = 32 if len(roles) <= 2 else 22  # three lines only in the smallest font
+            band = y + 170 + max(0, (66 - step * len(roles)) // 2)
+            for k, line in enumerate(roles[:3]):
+                label(x + 12, band + step * k, column, step, line, font, b["secondary"], self.CENTER, exact=True)
         finish(min(focus, len(shown) - 1))
 
     def _show_view(self, view, focus=0, page=0):
@@ -1113,11 +1197,18 @@ class OverlayWindow:
         if previous is not None:
             previous["base"].setColorDiffuse(previous.get("fill") or self.PANEL["card"])
         entry["base"].setColorDiffuse(entry.get("focus_fill") or self.PANEL["card_focus"])
-        for control, (x, y, w, h) in zip(self.frame, self._frame_geometry(entry)):
+        # A face card's edge on the face frame takes the card's fill: one outline there, not two.
+        joined = self.JOINED_EDGE.get(entry.get("attach"))
+        for i, (control, (x, y, w, h)) in enumerate(zip(self.frame, self._frame_geometry(entry))):
             control.setPosition(x, y)
             control.setWidth(max(1, w))
             control.setHeight(max(1, h))
+            control.setColorDiffuse(entry.get("focus_fill") if i == joined and entry.get("focus_fill")
+                                    else getattr(self, "_frame_color", None) or self.PANEL["focus"])
         self.selected = index
+
+    # card side of the face -> the focus frame edge (top, bottom, left, right) that lies on the frame
+    JOINED_EDGE = {"right": 2, "left": 3, "below": 0, "above": 1}
 
     def _move(self, d_col, d_row):
         if not self.selectables:
@@ -1195,6 +1286,11 @@ class OverlayWindow:
         self.cast_loader = cast_loader
         self.input = PanelInput(self._on_action)
         self.input.show()
+        try:
+            dialog_id = int(xbmcgui.getCurrentWindowDialogId())
+            self.dialog_id = dialog_id if 13000 <= dialog_id < 13100 else None  # Python dialogs
+        except Exception:
+            self.dialog_id = None
         return True
 
     def _key_label(self, which, default):

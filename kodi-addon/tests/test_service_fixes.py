@@ -1,0 +1,439 @@
+"""Engine start/update edge cases, actionable error toasts, session warnings and
+the quiet paths that must never open a modal dialog (Kodi modules are stubbed)."""
+import importlib
+import io
+import json
+import os
+import sys
+import tarfile
+
+import pytest
+
+from test_service import cool_down_over, feed, kodi, ready, service  # noqa: F401  (fixtures)
+
+
+@pytest.fixture
+def controller(service):
+    return sys.modules["resources.lib.controller"]
+
+
+# -- 1. a failed start after a settings change never leaves "Engine starting…" --
+
+def test_failed_restart_after_settings_change_clears_engine_starting(service, kodi):
+    c = service
+    assert c.start_engine() is True and c.engine_starting
+    kodi.settings["engine_port"] = "8790"
+    c.engine.error = "X-Ray engine failed to start: port"
+    assert c.start_engine() is False
+    assert not c.engine_starting
+
+
+# -- 4. internal mode only where an engine can run ------------------------------
+
+def test_internal_usable_needs_an_engine_a_path_or_a_build(kodi, monkeypatch, tmp_path):
+    engine = importlib.import_module("resources.lib.engine")
+    monkeypatch.setattr(engine, "platform_key", lambda: "windows")
+    monkeypatch.setattr(engine, "engine_asset", lambda: None)
+    assert not engine.internal_usable("")
+    assert engine.internal_usable("C:/engine/xray-engine.exe")
+    binary = tmp_path / "engine" / "xray-engine" / "xray-engine.exe"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    assert engine.internal_usable("")
+    monkeypatch.setattr(engine, "platform_key", lambda: "android")
+    assert not engine.internal_usable("/x")
+
+
+def test_no_engine_for_this_device_is_external_with_one_toast_per_session(service, kodi, controller,
+                                                                           monkeypatch):
+    monkeypatch.setattr(controller, "internal_usable", lambda *_: False)
+    kodi.settings["backend_url"] = "http://server:8000/"
+    c = service
+    assert c.engine_mode() == "external"
+    assert c.settings()["backend_url"] == "http://server:8000"
+    assert c.start_engine() is False and c.engine.starts == 0
+    assert len(kodi.toasts) == 1 and "No face engine for this device" in kodi.toasts[0]
+    again = controller.Controller()  # the service restarted in the same Kodi session
+    again.start_engine()
+    kodi.settings["engine_port"] = "8790"
+    c.start_engine()
+    assert len(kodi.toasts) == 1
+
+
+# -- 5. actionable error toasts (external server) -------------------------------
+
+@pytest.mark.parametrize("error, message", [
+    (dict(message="x", refused=True), "Can\u2019t reach your X-Ray server. Check the server address."),
+    (dict(message="x", kind="unreachable"), "Can\u2019t reach your X-Ray server. Check the server address."),
+    (dict(message="x", status=401), "Your X-Ray server rejected the access token."),
+    (dict(message="x", kind="timeout"), "The X-Ray server took too long. Try a longer timeout."),
+    (dict(message="x", status=422), "The server can\u2019t read this picture source. Set Picture source to Screen."),
+    (dict(message="x", kind="token"), "Enter your server\u2019s access token in Settings."),
+    (dict(message="x", status=500), "Face analysis failed"),
+])
+def test_external_request_errors_say_what_to_do(service, kodi, error, message):
+    c, api = service, service.api
+    kodi.settings["engine_mode"] = "external"
+    c.generation = 1
+    feed(c, ("xray", 1, None, api.ApiError(**error)))
+    assert c.toasts[-1] == message
+
+
+def test_internal_engine_timeouts_keep_the_engine_message(service):
+    c, api = service, service.api
+    c.generation = 1
+    feed(c, ("xray", 1, None, api.ApiError("x", kind="timeout")))
+    assert c.toasts[-1] == "Face analysis failed"
+
+
+def test_api_error_kinds_from_the_network(kodi):
+    api = importlib.import_module("resources.lib.api")
+    with pytest.raises(api.ApiError) as refused:
+        api.XRayApi("http://127.0.0.1:9", "t", 1).get("/x")  # discard port: nothing listens
+    assert refused.value.kind in ("refused", "unreachable", "timeout")
+    with pytest.raises(api.ApiError) as bad:
+        api.XRayApi("nonsense", "t", 1).get("/x")
+    assert bad.value.kind == "unreachable"
+    assert api.ApiError("x", status=404).kind == "http"
+
+
+def test_missing_token_in_external_mode_is_a_token_error(service, kodi, controller):
+    kodi.settings.update(engine_mode="external", backend_url="http://server:8000")
+    c = service
+    jobs = []
+    c._thread = lambda target, name: jobs.append(target)
+    c._spawn("xray", 1, "/api/v1/xray", {})
+    jobs[0]()
+    error = c.results.get_nowait()[3]
+    assert error.kind == "token"
+
+
+# -- 6. session start: skipped when it cannot work, warned once per outage --------
+
+@pytest.fixture
+def session(service, kodi, controller, monkeypatch):
+    kodi.settings.update(engine_mode="external", backend_url="http://server:8000", api_token="tok")
+    monkeypatch.setattr(controller, "current_media", lambda **_: {"title": "Film"})
+    spawned = []
+    service._spawn = lambda kind, generation, path, payload: spawned.append(generation)
+    service.spawned = spawned
+    return service
+
+
+def test_session_is_not_started_without_a_server_or_for_live_tv(session, kodi, controller, monkeypatch):
+    c = session
+    kodi.settings["api_token"] = ""
+    c.session_start()
+    kodi.settings.update(api_token="tok", backend_url="")
+    c.session_start()
+    assert c.spawned == []
+    kodi.settings["backend_url"] = "http://server:8000"
+    labels = {"Player.FilenameAndPath": "pvr://channels/tv/All/1.pvr"}
+    monkeypatch.setattr(controller.xbmc, "getInfoLabel", lambda name: labels.get(name, ""))
+    c.session_start()
+    labels.clear()
+    labels["VideoPlayer.ChannelName"] = "BBC One"
+    c.session_start()
+    assert c.spawned == []
+    labels.clear()
+    c.session_start()
+    assert c.spawned == [c.playback_generation]
+
+
+def test_session_unavailable_toast_once_per_outage(session, kodi):
+    c, api = session, session.api
+    error = api.ApiError("x", refused=True)
+    feed(c, ("session", c.playback_generation, None, error))
+    feed(c, ("session", c.playback_generation, None, error))
+    assert c.toasts == ["Can\u2019t reach your X-Ray server. Check the server address."]
+    feed(c, ("session", c.playback_generation, {}, None))  # back again
+    feed(c, ("session", c.playback_generation, None, error))
+    assert len(c.toasts) == 2
+
+
+def test_session_result_of_an_earlier_playback_is_ignored(session, kodi):
+    c, api = session, session.api
+    old = c.playback_generation
+    c.stop()
+    feed(c, ("session", old, None, api.ApiError("x", refused=True)))
+    assert c.toasts == []
+    c.pause(manual=True)  # pausing does not start a new playback
+    feed(c, ("session", c.playback_generation, {}, None))
+    assert c.home.getProperty("XRay.Ready") == "true"
+
+
+# -- 7. All cast is capped well below the request timeout --------------------------
+
+def test_all_cast_uses_a_short_timeout(service, kodi, controller, monkeypatch):
+    kodi.settings["timeout"] = "10"
+    seen = {}
+
+    class Api:
+        def __init__(self, _url, _token, timeout):
+            seen["timeout"] = timeout
+
+        def get(self, _path):
+            return {"cast": [1]}
+
+    monkeypatch.setattr(controller, "XRayApi", Api)
+    assert service._load_cast("movie:1") == [1]
+    assert seen["timeout"] <= 3
+
+
+# -- 9. one toast per press ------------------------------------------------------
+
+def test_press_shows_only_analysing(service, kodi, controller, monkeypatch):
+    c = service
+    kodi.true |= {"VideoPlayer.IsFullscreen"}
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(controller, "capture_video", lambda: (b"\0" * 16, 2, 2))
+    monkeypatch.setattr(controller, "current_media", lambda **_: {"title": "Film"})
+    monkeypatch.setattr(controller, "playback_position", lambda: 1.0)
+    monkeypatch.setattr(controller, "video_color", lambda: "sdr")
+    c._spawn = lambda *_: None
+    c.manual_trigger()
+    assert c.toasts == ["Analysing faces\u2026"]
+
+
+# -- 10. the panel is never activated once the service stops ----------------------
+
+def test_show_closes_instead_of_activating_when_stopping(service, controller, monkeypatch):
+    calls = []
+
+    class Overlay:
+        def show(self):
+            calls.append("show")
+            stop["now"] = True  # the stop arrives while the panel is being built
+
+        def activate(self, *_):
+            calls.append("activate")
+
+        def close(self):
+            calls.append("close")
+
+    stop = {"now": False}
+    monkeypatch.setattr(controller, "stopping", lambda: stop["now"])
+    monkeypatch.setattr(controller, "create_overlay", lambda *_: Overlay())
+    monkeypatch.setattr(controller, "load_adapter", lambda: None)
+    service._show({"people": [], "media_key": "m"})
+    assert calls == ["show", "close"] and service.overlay is None
+
+
+# -- 11. portraits: atomic write, numeric ids --------------------------------------
+
+def test_portrait_is_written_atomically_and_accepts_numeric_ids(kodi, tmp_path):
+    api = importlib.import_module("resources.lib.api")
+    client = api.XRayApi("http://server", "t")
+    paths = []
+
+    def request(_method, path, **_):
+        paths.append(path)
+        return 200, "image/jpeg", b"jpeg"
+
+    client._request = request
+    target = str(tmp_path / "p.jpg")
+    client.download_portrait(42, target)
+    assert paths == ["/api/v1/people/42/portrait"]
+    assert open(target, "rb").read() == b"jpeg" and not os.path.exists(target + ".tmp")
+
+
+def test_add_portraits_hashes_numeric_ids(service, controller, tmp_path):
+    class Api:
+        def download_portrait(self, actor_id, target):
+            open(target, "wb").write(b"x")
+
+    result = {"people": [{"actor": {"id": 7}}]}
+    controller.Controller._add_portraits(Api(), result)
+    assert result["people"][0]["portrait"].endswith(".jpg")
+
+
+# -- 12. timeout setting is at least 1 s -------------------------------------------
+
+@pytest.mark.parametrize("value, expected", [("0", 1.0), ("-3", 1.0), ("", 10.0), ("abc", 10.0), ("12", 12.0)])
+def test_timeout_setting_is_clamped(service, kodi, value, expected):
+    kodi.settings["timeout"] = value
+    assert service.settings()["timeout"] == expected
+
+
+# -- 13. manual run without the service ---------------------------------------------
+
+def test_manual_run_without_service_only_says_so(service, kodi, controller, monkeypatch):
+    monkeypatch.setattr(controller, "Controller", lambda: pytest.fail("no second controller"))
+    controller.run_manual()
+    assert kodi.toasts == ["X-Ray service isn\u2019t running. Restart Kodi or re-enable the add-on."]
+    controller.HOME.setProperty("XRay.Service", "true")
+    controller.run_manual()
+    assert controller.HOME.getProperty("XRay.Manual") == "true" and len(kodi.toasts) == 1
+
+
+# -- 14. setting name in the person-page toasts -------------------------------------
+
+def test_missing_app_toast_names_the_setting(service):
+    assert service._missing("plugin.video.fen", "Fen") is True
+    assert service.toasts == ["Fen isn\u2019t installed: change \u201cWhen I select a person\u201d in the settings"]
+
+
+# -- 8. engine download: cancel is quiet, never a modal on abort ---------------------
+
+@pytest.fixture
+def dialogs(service, kodi, controller, monkeypatch):
+    shown = []
+
+    class Progress:
+        def create(self, *_):
+            pass
+
+        def update(self, *_):
+            pass
+
+        def iscanceled(self):
+            return False
+
+        def close(self):
+            pass
+
+    controller.xbmcgui.DialogProgress = Progress
+    controller.xbmcgui.Dialog.ok = lambda self, _heading, message: shown.append(message)
+    return shown
+
+
+@pytest.mark.parametrize("state, aborting", [("cancelled", False), ("error", True), ("current", True)])
+def test_install_engine_is_quiet_when_cancelled_or_aborting(dialogs, kodi, controller, monkeypatch,
+                                                            state, aborting):
+    kodi.aborting = aborting
+    monkeypatch.setattr(controller, "download_engine", lambda *_a, **_k: (state, "msg"))
+    controller.install_engine()
+    assert dialogs == [] and kodi.toasts == []
+
+
+def test_install_engine_reports_a_real_error(dialogs, controller, monkeypatch):
+    monkeypatch.setattr(controller, "download_engine", lambda *_a, **_k: ("error", "Engine download failed: x"))
+    assert controller.install_engine() == "Engine download failed: x"
+    assert dialogs == ["Engine download failed: x"]
+
+
+# -- 2/3/8. download_engine: rollback, unsafe members, cancel without a size ---------
+
+def make_tar(members):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for info, data in members:
+            archive.addfile(info, io.BytesIO(data) if data is not None else None)
+    return buffer.getvalue()
+
+
+def file_member(name, data=b"bin"):
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    return info, data
+
+
+@pytest.fixture
+def download(kodi, monkeypatch, tmp_path):
+    engine = importlib.import_module("resources.lib.engine")
+    import hashlib
+
+    state = {"archive": b"", "length": True}
+
+    class Response:
+        def __init__(self, data):
+            self.body = io.BytesIO(data)
+            self.headers = {"Content-Length": str(len(data))} if state["length"] else {}
+
+        def read(self, size=-1):
+            return self.body.read(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def urlopen(url, timeout=None):
+        if url == "sha":
+            return Response(hashlib.sha256(state["archive"]).hexdigest().encode())
+        return Response(state["archive"])
+
+    monkeypatch.setattr(engine, "engine_asset", lambda: "xray-engine-linux-x86_64.tar.gz")
+    monkeypatch.setattr(engine, "latest_release", lambda _asset: ("engine-v9", "url", "sha"))
+    monkeypatch.setattr(engine.urllib.request, "urlopen", urlopen)
+    live = tmp_path / "engine" / "xray-engine"
+    live.mkdir(parents=True)
+    (live / "xray-engine").write_text("old")
+    state["engine"], state["live"] = engine, live
+    return state
+
+
+def test_update_installs_and_swaps(download):
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert download["engine"].download_engine(force=True)[0] == "installed"
+    assert (download["live"] / "xray-engine").read_text() == "new"
+    assert not (download["live"].parent / ".old").exists()
+
+
+def test_archive_without_the_engine_folder_keeps_the_old_engine(download):
+    download["archive"] = make_tar([file_member("other/xray-engine")])
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "error" and "no xray-engine folder" in message
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+@pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE])
+def test_archive_with_links_is_refused(download, kind):
+    link = tarfile.TarInfo("xray-engine/lib.so")
+    link.type, link.linkname = kind, "/etc/passwd"
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine"), (link, None)])
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "error" and "unsafe archive" in message
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+def test_failed_rename_rolls_the_old_engine_back(download, monkeypatch):
+    engine = download["engine"]
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    real = os.rename
+
+    def rename(src, dst):
+        if src.endswith(os.path.join(".staging", "xray-engine")):
+            raise OSError("busy")
+        return real(src, dst)
+
+    monkeypatch.setattr(engine.os, "rename", rename)
+    assert engine.download_engine(force=True)[0] == "error"
+    assert (download["live"] / "xray-engine").read_text() == "old"
+    assert not (download["live"].parent / ".old").exists()
+
+
+def test_half_done_update_is_recovered(download):
+    live = download["live"]
+    os.rename(live, live.parent / ".old")  # an older add-on stopped between the two renames
+    download["archive"] = make_tar([file_member("other/x")])
+    download["engine"].download_engine(force=True)
+    assert (live / "xray-engine").read_text() == "old"
+
+
+def test_cancel_without_content_length_is_quiet(download):
+    download["length"] = False
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    asked = []
+    state, _ = download["engine"].download_engine(lambda percent: asked.append(percent) or True, force=True)
+    assert state == "cancelled" and asked
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+def test_prereleases_are_skipped(kodi, monkeypatch):
+    engine = importlib.import_module("resources.lib.engine")
+    asset = "xray-engine-linux-x86_64.tar.gz"
+    assets = [{"name": asset, "browser_download_url": "a"}, {"name": asset + ".sha256", "browser_download_url": "s"}]
+    releases = [{"tag_name": "engine-v10", "prerelease": True, "assets": assets},
+                {"tag_name": "engine-v9", "assets": assets}]
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(engine.urllib.request, "urlopen", lambda *_a, **_k: Response(json.dumps(releases).encode()))
+    assert engine.latest_release(asset)[0] == "engine-v9"

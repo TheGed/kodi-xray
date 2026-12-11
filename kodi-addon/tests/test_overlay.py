@@ -40,6 +40,9 @@ class Control:
     def setHeight(self, h):
         self.h = h
 
+    def setVisibleCondition(self, condition, *_):
+        self.visible = condition
+
 
 class Label(Control):
     pass
@@ -49,11 +52,24 @@ class Image(Control):
     pass
 
 
+PROPERTIES = {}  # Window(10000) properties, shared by every Window stub
+BUILTINS = []
+
+
 class Window:
     def __init__(self, *_):
         self.controls = []
         self.batches = 0
         self.singles = 0
+
+    def setProperty(self, key, value):
+        PROPERTIES[key] = value
+
+    def getProperty(self, key):
+        return PROPERTIES.get(key, "")
+
+    def clearProperty(self, key):
+        PROPERTIES.pop(key, None)
 
     def addControl(self, control):
         self.singles += 1
@@ -85,10 +101,12 @@ def overlay(monkeypatch):
     xbmc.getInfoLabel = lambda *_: ""
     xbmc.executeJSONRPC = lambda *_: "{}"
     xbmc.sleep = lambda *_: None
+    xbmc.executebuiltin = lambda command, wait=False: BUILTINS.append((command, wait))
     xbmc.Monitor = type("Monitor", (), {"abortRequested": lambda self: False})
     xbmcgui = ModuleType("xbmcgui")
     xbmcgui.ControlLabel, xbmcgui.ControlImage, xbmcgui.Window = Label, Image, Window
     xbmcgui.WindowDialog = Dialog
+    xbmcgui.getCurrentWindowDialogId = lambda: 13001
     xbmcaddon = ModuleType("xbmcaddon")
 
     class Addon:
@@ -111,6 +129,8 @@ def overlay(monkeypatch):
     module.view_mode = lambda: {}
     module.OverlayWindow._font_file = None
     CREATED.clear()
+    PROPERTIES.clear()
+    BUILTINS.clear()
     CURRENT[0] = None
     return module
 
@@ -314,7 +334,7 @@ def test_bottom_empty_state_is_not_selectable(overlay):
     assert "No one recognised" in texts
     assert "2 faces found, none matched \u00b7 Open All cast to browse credits" in texts
     assert all(e.get("section") != "cast" for e in window.selectables)
-    assert window.selectables[window.selected]["name"] == "Ridley Scott"
+    assert window.selected == 0 and window.selectables[0]["kind"] != "person"  # All cast first
     alone = bottom(overlay, [], [])
     assert alone.selectables[alone.selected]["kind"] == "cast"
     assert "Crew" not in [t.text for t in labels(alone)]
@@ -510,8 +530,9 @@ def test_faces_cards_clear_every_face_card_and_the_dock(overlay, people):
         assert 48 <= card[0] and card[0] + card[2] <= 1872 and 48 <= card[1]
         assert card[1] + card[3] <= window._faces_dock_top()
         assert 254 <= card[2] <= 334 and card[3] == 128
-        for b in boxes:
-            assert not hit(card, padded(b)), (card, b)
+        own = next(j for j, p in enumerate(people) if p["actor"]["name"] == cards[i]["name"])
+        for j, b in enumerate(boxes):  # its own face: the card only meets the frame (4 + 7 px)
+            assert not hit(card, padded(b, 11 if j == own else 12)), (card, b)
         for other in rects[i + 1:]:
             assert not hit(card, other)
     texts = labels(window)
@@ -559,25 +580,76 @@ def test_faces_falls_back_to_bottom(overlay, case):
     assert window.style == "bottom"  # faces is skipped when it cannot be drawn
 
 
-def test_faces_markers_and_connectors_use_the_match_colour(overlay):
+def frame_parts(window):
+    """Images of the face frames: everything drawn before the dock or panel backdrop."""
+    controls = window.window.controls
+    backdrop = next(i for i, c in enumerate(controls) if isinstance(c, Image) and c.w == 1920)
+    return [c for c in controls[:backdrop] if isinstance(c, Image)]
+
+
+def ring(box, t):
+    x, y, w, h = box
+    return {(x, y, w, t), (x, y + h - t, w, t), (x, y + t, t, h - 2 * t), (x + w - t, y + t, t, h - 2 * t)}
+
+
+def frame_of(box):
+    """Expected M2 frame of a face box: (dark 7 px ring, colour 3 px ring 2 px inside it)."""
+    x, y, w, h = box
+    outer = (x - 11, y - 11, w + 22, h + 22)
+    return ring(outer, 7), ring((x - 9, y - 9, w + 18, h + 18), 3)
+
+
+def test_faces_frame_is_m2_in_the_match_colour(overlay):
     window = faces(overlay, F2)
-    images = [c for c in window.window.controls if isinstance(c, Image)]
-    arms = [(c.w, c.h, c.color) for c in images if {c.w, c.h} == {40, 8}]
-    assert arms.count((40, 8, "FF8AD6DA")) == 4 and arms.count((40, 8, "FFFFD498")) == 4
-    dark = [c for c in images if {c.w, c.h} == {48, 16}]
-    assert len(dark) == 16 and {c.color for c in dark} == {"FF111B24"}
-    small = faces(overlay, [face_person("Jessica Chastain", (560, 210, 36, 45))])
-    arms = [c for c in small.window.controls if isinstance(c, Image) and c.color == "FF8AD6DA" and 8 in (c.w, c.h)]
-    assert {max(c.w, c.h) for c in arms} >= {16}
-    assert all(max(c.w, c.h) == 16 for c in arms if min(c.w, c.h) == 8 and max(c.w, c.h) < 40)
+    parts = frame_parts(window)
+    got = {(c.x, c.y, c.w, c.h, c.color) for c in parts}
+    expected = set()
+    for p, box in zip(F2, [(560, 210, 230, 290), (1180, 250, 210, 270)]):
+        dark, core = frame_of(box)
+        colour = "FFFFD498" if p["accepted"] is False else "FF8AD6DA"
+        expected |= {r + ("FF111B24",) for r in dark} | {r + (colour,) for r in core}
+    assert got == expected  # 8 rects a face: no corner brackets, no connector line
+    dark = [i for i, c in enumerate(parts) if c.color == "FF111B24"]
+    assert max(dark) < min(i for i, c in enumerate(parts) if c.color != "FF111B24")  # colour on top
 
 
-def test_bottom_outlines_use_the_same_marker(overlay):
+def test_faces_card_is_attached_flush_to_the_frame(overlay):
+    for people in (F2, THREE, MARTIAN):
+        window = faces(overlay, people)
+        for person, face, side, card, layout in window._face_cards:
+            fx, fy, fw, fh = window._frame_box(face)
+            x, y, w, h = card
+            if side in ("left", "right"):
+                assert (x == fx + fw) if side == "right" else (x + w == fx)
+                assert fy + 7 <= y + h / 2.0 <= fy + fh - 7
+            else:
+                assert (y == fy + fh) if side == "below" else (y + h == fy)
+                assert fx + 7 <= x + w / 2.0 <= fx + fw - 7
+    window = faces(overlay, MARTIAN[:1])
+    (_, face, side, card, _), = window._face_cards
+    fx, fy, fw, fh = window._frame_box(face)
+    assert side == "right" and card[1] + card[3] / 2.0 == fy + fh / 2.0  # centred when free
+
+
+def test_frame_near_the_edge_is_clipped_not_moved(overlay):
+    window = bottom(overlay, [face_person("Matt Damon", (4, 300, 160, 200))], C1_CREW, face_outlines=True)
+    parts = frame_parts(window)
+    assert parts and all(c.x >= 0 and c.y >= 0 and c.x + c.w <= 1920 for c in parts)
+    inner_left = [c for c in parts if c.color == "FF8AD6DA" and c.h > c.w and c.x < 160]
+    assert inner_left == []  # the off-picture left rail is cut away, not drawn on the face
+    right = [c for c in parts if c.color == "FF8AD6DA" and c.h > c.w]
+    assert [(c.x, c.w) for c in right] == [(4 + 160 + 6, 3)]
+
+
+def test_bottom_outlines_use_the_same_frame(overlay):
     window = bottom(overlay, F2, C1_CREW, face_outlines=True)
-    images = [c for c in window.window.controls if isinstance(c, Image)]
-    assert sum(1 for c in images if {c.w, c.h} == {40, 8} and c.color == "FFFFD498") == 8  # 4 Ls
-    assert window.window.controls.index(images[0]) < window.window.controls.index(
-        next(c for c in images if c.color == "E6111B24"))  # markers under the panel
+    parts = frame_parts(window)
+    assert sum(1 for c in parts if c.color == "FFFFD498" and min(c.w, c.h) == 3) == 4
+    assert sum(1 for c in parts if c.color == "FF8AD6DA" and min(c.w, c.h) == 3) == 4
+    assert len(parts) == 16
+    assert not [e for e in window.selectables if e["kind"] == "person" and e["row"] == 0 and e["y"] < 700]
+    off = bottom(overlay, F2, C1_CREW, face_outlines=False)
+    assert frame_parts(off) == []
 
 
 def test_faces_dock_capacity_paging_and_no_crew(overlay):
@@ -722,3 +794,141 @@ def test_panel_opacity_setting(overlay, style, value, alpha):
     window = bottom(overlay, F2, C1_CREW, **extra) if style == "bottom" else faces(overlay, F2, **extra)
     backdrops = [c.color for c in window.window.controls if isinstance(c, Image) and c.w == 1920]
     assert backdrops == [alpha + "111B24"]
+
+
+@pytest.mark.parametrize("similarity, text", [(0.58, "58%"), (0.29, "29%"), (0.57, "57%"), (0.5999, "59%"), (1.0, "100%")])
+def test_percent_is_floored_without_float_error(overlay, similarity, text):
+    window = faces(overlay, F2)
+    assert window.score(dict(F2[0], similarity=similarity))[0] == text
+
+
+# -- the add-on stop never waits on Kodi's GUI thread (the freeze) ----------
+def test_every_control_is_shown_only_under_this_panels_token(overlay):
+    window = faces(overlay, F2)
+    assert PROPERTIES["XRay.Panel"] == window.token
+    condition = "String.IsEqual(Window(Home).Property(XRay.Panel),{})".format(window.token)
+    assert window.window.controls and all(c.visible == condition for c in window.window.controls)
+    window._on_action(window.ACTION_RIGHT)  # a redraw: new controls get it too
+    assert all(getattr(c, "visible", None) == condition for c in window.window.controls)
+    other = faces(overlay, F2)
+    assert other.token != window.token and PROPERTIES["XRay.Panel"] == other.token
+
+
+def test_normal_close_removes_everything_and_clears_its_token(overlay):
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    assert window.activate(None, None) and window.dialog_id == 13001
+    closed = []
+    window.on_closed = closed.append
+    window.close()
+    assert window.window.controls == [] and "XRay.Panel" not in PROPERTIES and closed == [window]
+    assert BUILTINS == []
+
+
+def test_close_while_stopping_waits_on_nothing(overlay, monkeypatch):
+    events = []
+
+    class Input:
+        def close(self):
+            events.append("dialog.close")
+
+    class Watched(Window):
+        def removeControls(self, controls):
+            events.append("removeControls")
+
+        def removeControl(self, control):
+            events.append("removeControl")
+
+    window = bottom(overlay, C1_CAST, C1_CREW, window_class=Watched)
+    assert window.activate(None, None)
+    window.input = Input()
+    controls = list(window.window.controls)
+    closed = []
+    window.on_closed = closed.append
+    monkeypatch.setattr(overlay, "stopping", lambda: True)
+    window.close()
+    assert events == []  # both wait for the GUI thread
+    assert BUILTINS == [("ClearProperty(XRay.Panel,home)", False), ("Dialog.Close(13001,true)", False)]
+    assert window.closed and window.input is None and closed == []  # no GUI calls from the callback
+    assert window.window.controls == controls  # left in place, hidden by the cleared property
+    assert any(isinstance(o, Input) for o in overlay._ABANDONED)  # never freed while open
+    window.close()
+    assert len(BUILTINS) == 2
+
+
+def test_dialog_id_only_from_the_python_dialog_range(overlay, monkeypatch):
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    monkeypatch.setattr(sys.modules["xbmcgui"], "getCurrentWindowDialogId", lambda: 10138)
+    assert window.activate(None, None) and window.dialog_id is None
+    monkeypatch.setattr(overlay, "stopping", lambda: True)
+    window.close()
+    assert BUILTINS == [("ClearProperty(XRay.Panel,home)", False)]
+
+
+def test_top_dock_backdrop_meets_the_edge_with_content_inset(overlay):
+    low = [face_person("Matt Damon", (800, 820, 200, 240))]
+    window = bottom(overlay, low, C1_CREW, face_outlines=True)
+    assert window._bottom_shift == 16 - 796
+    images = [c for c in window.window.controls if isinstance(c, Image)]
+    backdrop = next(c for c in images if c.w == 1920 and c.h > 100)
+    assert (backdrop.y, backdrop.h) == (0, 300)
+    rule = next(c for c in images if c.w == 1920 and c.h == 2)
+    assert rule.y == 298
+    buttons = [e for e in window.selectables if e["kind"] != "person"]
+    assert min(e["y"] for e in buttons) >= 16 + 4
+    assert all(c.y >= 300 or c.y + c.h <= 0 for c in frame_parts_any(window))
+
+
+def frame_parts_any(window):
+    return [c for c in window.window.controls if isinstance(c, Image) and c.color in ("FF8AD6DA", "FFFFD498")
+            and min(c.w, c.h) == 3]
+
+
+def test_faces_dock_crew_portraits_keep_full_size_with_two_line_names(overlay):
+    crew = [dict(c) for c in C1_CREW]
+    window = faces(overlay, F2, crew=crew)
+    tops = [e for e in window.selectables if e.get("section") == "crew"]
+    assert tops and all(e["h"] == 176 for e in tops)
+    assert window._faces_dock_top() == 1080 - 192
+    assert window._crew_portrait_h(2, 176, 30, 72) == 72
+
+
+def test_focused_face_card_has_one_outline_where_it_meets_the_frame(overlay):
+    window = faces(overlay, MARTIAN[:1])
+    entry = window.selectables[window.selected]
+    assert entry.get("attach") == "right"
+    top, bottom_, left, right = window.frame
+    assert left.color == "FF294656" and left.x == entry["x"]  # the edge on the frame: card fill
+    assert {top.color, bottom_.color, right.color} == {"FF8AD6DA"}
+    window._move(0, 1)  # to the dock: every edge in the focus colour again
+    assert {c.color for c in window.frame} == {"FF8AD6DA"}
+
+
+# -- All cast view (C1) -------------------------------------------------------
+LONG_CAST = [{"id": "tmdb:{}".format(i), "name": n, "roles": r, "image": None} for i, (n, r) in enumerate([
+    ("Matt Damon", ["Mark Watney"]), ("Jeff Daniels", ['Theodore "Teddy" Sanders']),
+    ("Mackenzie Davis", ["Mindy Park"]), ("Chiwetel Ejiofor", ["Vincent Kapoor"]),
+    ("Christopher Mintz-Plasse", ["Rich Purnell / Himself", "Narrator"]),
+    ("Somebody Withaverylongsurname", ["A Character With A Remarkably Long Descriptive Title"]),
+] * 3)]
+
+
+def test_all_cast_never_cuts_names_or_characters(overlay):
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    window.cast_loader = lambda: LONG_CAST
+    window._open_cast()
+    assert window.view == "cast"
+    texts = labels(window)
+    assert not any("\u2026" in t.text or t.text.endswith("...") for t in texts)
+    for t in texts:
+        assert window._text_width(t.text, t.font) <= t.w + 1, t.text
+    joined = " ".join(t.text for t in texts)
+    for person in LONG_CAST[:12]:
+        assert all(word in joined for word in person["name"].split())
+    assert "Teddy\"" in joined and "Sanders" in joined
+    hint = next(t.text for t in texts if "Back:" in t.text)
+    assert "Back: return to X-Ray" in hint and "Back: close" not in hint and hint.startswith("Left/Right: more")
+    tiles = [e for e in window.selectables if e["kind"] == "person"]
+    assert len(tiles) == 12 and all(e["y"] + e["h"] <= 1080 for e in tiles)
+    for i, a in enumerate(texts):
+        for b in texts[i + 1:]:
+            assert not overlaps(a, b), (a.text, b.text)

@@ -23,7 +23,7 @@ free RAM. Builds for ARM, Windows and macOS are not published yet.
 ## Android, Fire TV, Apple TV and ARM boxes: a server on your network
 
 Android does not let apps run downloaded programs, so these devices use
-**Settings → Setup → Check faces → On my home network**: the engine runs
+**Settings → Setup → Where faces are checked → On my home network**: the engine runs
 on another machine (a Linux server, NAS, Proxmox VM or a Windows PC) and the
 add-on only sends the paused frame to it. Pick one of the options below.
 
@@ -79,7 +79,7 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
    curl http://localhost:8787/api/v1/health
    ```
 
-5. **Connect Kodi.** In the add-on: *Settings → Setup → Check faces →
+5. **Connect Kodi.** In the add-on: *Settings → Setup → Where faces are checked →
    On my home network*. Enter `http://<server IP>:8787` as **Server address**
    and the `XRAY_API_TOKEN` from step 2 as **Server access token**. The start
    page should show **Ready**.
@@ -176,7 +176,7 @@ Scheduler. Use `--host 127.0.0.1` when Kodi runs on the same PC and
 
 In Kodi: open **Kodi X-Ray → Settings → Setup**:
 
-- **Check faces**: *On my home network*
+- **Where faces are checked**: *On my home network*
 - **Server address**: `http://<server>:8787`
 - **Server access token**: the `XRAY_API_TOKEN` value
 

@@ -43,6 +43,19 @@ project. This fork adds a way to use it with **any** video source.
 - **Housekeeping.** Small portraits, a configurable portrait cache on the
   Kodi device (100 by default), and daily pruning on the engine side.
 
+## The panel
+
+- **Two styles.** *Bottom*: a strip at the bottom of the screen with cast and
+  crew cards. *Faces*: a card beside each recognised face, with a thin frame
+  around the face; the crew sits in a dock. Switch with the **Style** button
+  on the panel or the Menu key (**C** on a keyboard); the default is set in
+  *Settings → Panel → Panel style*.
+- **Match score.** *Percent*, *Statistics* (similarity and the gap to the next
+  actor) or *Hidden*; the **Score** button on the panel switches it.
+- **Possible.** An uncertain match: the closest cast member, shown in amber.
+- **Panel opacity.** 50–100 %, default 90 %. At 100 % nothing behind the
+  panel (such as subtitles) shows through.
+
 ## Where it runs
 
 | Kodi platform | On this device (engine inside Kodi's device) | On my home network (engine on a server) |

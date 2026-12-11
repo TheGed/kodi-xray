@@ -131,7 +131,7 @@ def service(kodi, monkeypatch):
     controller = importlib.import_module("resources.lib.controller")
     engine = FakeEngine()
     monkeypatch.setattr(controller, "ENGINE", engine)
-    monkeypatch.setattr(controller, "internal_supported", lambda: True)
+    monkeypatch.setattr(controller, "internal_usable", lambda *_: True)
     monkeypatch.setattr(controller, "active_video_player_id", lambda: None)
     c = controller.Controller()
     c._thread = lambda target, name: None  # engine readiness is fed by hand below
@@ -252,7 +252,7 @@ def test_press_while_starting_ends_with_the_real_failure(service):
     feed(c, ("xray", 1, None, api.ApiError("refused", refused=True)))
     feed(c, ready(c, False))
     assert c.requests == 0
-    assert c.toasts[-1] == "Engine failed to start (engine.log)"
+    assert c.toasts[-1] == "Face engine didn\u2019t start. Details: engine.log in the add-on data folder."
     assert c.home.getProperty("XRay.State") == "unavailable"
 
 

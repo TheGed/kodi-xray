@@ -6,6 +6,7 @@ engine, server) and walks the user through the next step; otherwise it is
 """
 import json
 import os
+import urllib.error
 import urllib.request
 
 import xbmc
@@ -17,11 +18,15 @@ from .keymap import assign_key, current_key
 
 HELP = (
     "Play a film or episode. Press your X-Ray button ({key}) to see who\u2019s on screen. "
-    "Press Play to continue.\n\n"
-    "Use the arrow keys to pick a person and press OK. What opens is set in Settings \u2192 Playback.\n\n"
+    "Press it again, or Play, to continue.\n\n"
+    "Use the arrow keys to pick a person and press OK. What opens is set in Settings \u2192 Playback. "
+    "All cast shows the whole cast in billing order.\n\n"
+    "The panel has two styles: Bottom (a strip of cards at the bottom) and Faces (a card next to each face). "
+    "The Style button or Menu (C on a keyboard) switches between them. The Score button shows the match "
+    "score as a percentage, as statistics, or hides it.\n\n"
     "The first time you open a title, X-Ray fetches the cast and their photos. The main actors are "
     "ready after a few seconds; a whole film cast takes about a minute.\n\n"
-    "The percentage shows how similar the face is to the actor\u2019s photos. \u201cPossible\u201d means "
+    "The score shows how similar the face is to the actor\u2019s photos. \u201cPossible\u201d (in amber) means "
     "it looks most like that cast member, but not enough to be sure.\n\n"
     "Frames are checked on this device or on your own server. Nothing is sent to a cloud service."
 )
@@ -35,6 +40,23 @@ def _healthy(url):
         return False
 
 
+def _token_rejected(url, token):
+    """True when the server refuses the token (/api/v1/ping needs it; /health does not)."""
+    request = urllib.request.Request(url.rstrip("/") + "/api/v1/ping",
+                                     headers={"Authorization": "Bearer " + token, "User-Agent": "Kodi-XRay/0.1"})
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            return None  # the token never follows a redirect to another host
+
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=2):
+            return False
+    except urllib.error.HTTPError as exc:
+        return exc.code in (401, 403)  # 404: an older server without /ping, so the token can't be checked
+    except Exception:
+        return False
+
+
 def check(addon):
     """Return (step, text): step is None when ready, else what to do next."""
     mode = addon.getSetting("engine_mode") or "internal"
@@ -43,27 +65,37 @@ def check(addon):
     if mode == "internal" and not internal_supported():
         return "server", "Android needs an X-Ray server on your home network."
     if mode == "internal":
-        if not addon.getSetting("tmdb_token"):
-            return "key", "Add your free TMDb API key."
         path = addon.getSetting("engine_path") or default_engine_path()
+        if not os.path.isfile(path) and not engine_asset():
+            return "server", "No engine for this device yet: use an X-Ray server."
+        if not addon.getSetting("tmdb_token"):
+            return "key", "Add your free TMDb API key or token."
         if not os.path.isfile(path):
             return ("engine", "Download the face engine (about 135 MB).") if engine_asset() else (
                 "server", "No engine for this device yet: use an X-Ray server.")
         if _healthy("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789)):
             return None, "Ready \u00b7 Faces checked on this device."
         return "starting", "Starting the face engine\u2026"
-    if _healthy(addon.getSetting("backend_url") or ""):
-        return None, "Ready \u00b7 Faces checked on your server."
-    return "server", "Can\u2019t reach your X-Ray server."
+    url = (addon.getSetting("backend_url") or "").strip()
+    if not url:
+        return "server", "Enter your server address."
+    if not _healthy(url):
+        return "server", "Can\u2019t reach your X-Ray server. Check the server address."
+    token = addon.getSetting("api_token")
+    if not token or token == "__not_configured__":
+        return "server", "Enter your server\u2019s access token in Settings."
+    if _token_rejected(url, token):
+        return "server", "Server found, but the access token is wrong."
+    return None, "Ready \u00b7 Faces checked on your server."
 
 
 def ask_key(addon):
     xbmcgui.Dialog().ok(
-        "TMDb API key",
+        "TMDb API key or token",
         "On your phone or computer, open themoviedb.org \u2192 Settings \u2192 API. "
         "Enter your API key or Read Access Token on the next screen.",
     )
-    value = xbmcgui.Dialog().input("TMDb API key", option=xbmcgui.ALPHANUM_HIDE_INPUT).strip()
+    value = xbmcgui.Dialog().input("TMDb API key or token", option=xbmcgui.ALPHANUM_HIDE_INPUT).strip()
     if value:
         addon.setSetting("tmdb_token", value)  # the service restarts the engine with it
     return bool(value)

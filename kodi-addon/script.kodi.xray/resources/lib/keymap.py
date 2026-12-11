@@ -1,4 +1,4 @@
-"""Assign the X-Ray key from the add-on settings (no keymap editing needed).
+"""Choose the X-Ray button from the add-on settings (no keymap editing needed).
 
 Writes userdata/keymaps/xray.xml with one global mapping that sets the
 XRay.Manual home property, which the running service polls.
@@ -57,7 +57,7 @@ def keymap_path():
 
 def keymap_xml(section, open_tag, close_tag):
     return (
-        "<!-- Written by Kodi X-Ray (Settings > Assign X-Ray key). -->\n"
+        "<!-- Written by Kodi X-Ray (Settings > Playback > Choose X-Ray button). -->\n"
         "<keymap>\n  <global>\n    <{0}>\n      {1}{2}{3}\n    </{0}>\n  </global>\n</keymap>\n"
     ).format(section, open_tag, ACTION, close_tag)
 
@@ -153,7 +153,7 @@ def assign_panel_key(which):
 
     addon = xbmcaddon.Addon("script.kodi.xray")
     what = PANEL_KEYS[which][0]
-    index = xbmcgui.Dialog().select("Button for {}".format(what),
+    index = xbmcgui.Dialog().select("Choose {} button".format(what),
                                     ["Press a key now\u2026", panel_key_reset_choice(which)])
     if index < 0:
         return
@@ -166,18 +166,18 @@ def assign_panel_key(which):
         return
     problem = panel_key_problem(which, code, action_id)
     if problem:
-        xbmcgui.Dialog().ok("X-Ray", problem)
+        xbmcgui.Dialog().ok("Kodi X-Ray", problem)
         return
     name = key_name(code)[1] or "Button {}".format(code)
     addon.setSetting(which + "_button", str(code))
     addon.setSetting(which + "_button_name", panel_key_label(which, name))
-    xbmcgui.Dialog().notification("X-RAY", "{}: {}".format(what.capitalize(), name), xbmcgui.NOTIFICATION_INFO,
+    xbmcgui.Dialog().notification("Kodi X-Ray", "{}: {}".format(what.capitalize(), name), xbmcgui.NOTIFICATION_INFO,
                                   3000, False)
 
 
 def assign_key():
     labels = ["Press a key now\u2026"] + [preset[0] for preset in PRESETS]
-    index = xbmcgui.Dialog().select("Assign X-Ray key", labels)
+    index = xbmcgui.Dialog().select("Choose X-Ray button", labels)
     if index < 0:
         return
     if index == 0:
@@ -186,7 +186,7 @@ def assign_key():
             return
         if not code & KEY_VKEY:
             xbmcgui.Dialog().ok(
-                "X-Ray", "That button can't be captured here. Pick a remote colour button from the list instead."
+                "Kodi X-Ray", "That button can't be captured here. Pick a remote colour button from the list instead."
             )
             return
         tag, name = key_name(code)
@@ -199,7 +199,7 @@ def assign_key():
         name, section, open_tag, close_tag = PRESETS[index - 1]
         write_keymap(section, open_tag, close_tag)
     remember_name(name)
-    xbmcgui.Dialog().notification("X-RAY", "X-Ray button: {}".format(name), xbmcgui.NOTIFICATION_INFO, 3000, False)
+    xbmcgui.Dialog().notification("Kodi X-Ray", "X-Ray button: {}".format(name), xbmcgui.NOTIFICATION_INFO, 3000, False)
 
 
 def current_key():

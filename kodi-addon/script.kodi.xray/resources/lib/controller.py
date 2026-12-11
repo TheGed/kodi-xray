@@ -16,7 +16,7 @@ import xbmcvfs
 
 from .api import ApiError, XRayApi, close_all
 from .keymap import current_key, install_default_key, sync_key_name
-from .engine import STOP, Engine, download_engine, engine_asset, internal_supported, stopping
+from .engine import STOP, Engine, download_engine, engine_asset, internal_usable, stopping
 from .kodi import (
     CaptureError,
     active_video_player_id,
@@ -34,6 +34,8 @@ from .theme import load_adapter
 
 HOME = xbmcgui.Window(10000)
 ENGINE = Engine()
+CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
+NO_ENGINE_TOAST = "XRay.NoEngineNotified"  # Home property: once per Kodi session, not per service run
 
 
 class Controller:
@@ -41,6 +43,8 @@ class Controller:
         self.addon = xbmcaddon.Addon()
         self.client_id = self._client_id()
         self.generation = 0
+        self.playback_generation = 0  # one per playback: session results of an earlier one are ignored
+        self.session_warned = False   # one "unavailable" toast per outage (reset by a success)
         self.due_at = None
         self.results = queue.Queue()
         self.overlay = None
@@ -80,7 +84,7 @@ class Controller:
         return {
             "backend_url": backend_url,
             "api_token": api_token,
-            "timeout": float(self.addon.getSetting("timeout") or 5),
+            "timeout": self._timeout(),
             "panel_style": self.addon.getSetting("panel_style") or "bottom",
             "match_score": self.addon.getSetting("match_score") or "percentage",
             "panel_opacity": self._int_setting("panel_opacity", 90, 50, 100),
@@ -93,15 +97,27 @@ class Controller:
             "score_button": self.addon.getSetting("score_button"),
             # "screen": frames come from Kodi screenshots and no file/URL is sent
             # (works for add-on streams); "file": upstream NFS mode.
-            "frame_source": self.addon.getSetting("frame_source") or "screen",
+            # Only a server can read a video file; the setting is hidden in internal mode.
+            "frame_source": (self.addon.getSetting("frame_source") or "screen")
+            if self.engine_mode() == "external" else "screen",
             "person_page": self.person_target(),
             "key_name": current_key(),
             "portrait_cache_max": int(self.addon.getSetting("portrait_cache_max") or 100),
         }
 
+    def _timeout(self):
+        try:
+            return max(1.0, float(self.addon.getSetting("timeout") or 10))
+        except (TypeError, ValueError):
+            return 10.0
+
     def engine_mode(self):
+        """"internal" only when an engine can run here (installed, set by hand, or a
+        build to download exists for this device); otherwise behave as external."""
         mode = self.addon.getSetting("engine_mode") or "internal"
-        return "external" if mode == "external" or not internal_supported() else "internal"
+        if mode == "external" or not internal_usable(self.addon.getSetting("engine_path")):
+            return "external"
+        return "internal"
 
     def _engine_settings(self):
         return (self.engine_mode(), self.addon.getSetting("engine_path"),
@@ -133,11 +149,13 @@ class Controller:
         if signature != self.engine_signature:
             self._engine_reset()  # new engine settings: automatic restarts may try again
         self.engine_signature = signature
-        self.engine_live = False
+        # Any start in flight is replaced (its result is ignored by serial): every
+        # return below without a new start must not leave "Engine starting…" behind.
+        self.engine_live = self.engine_starting = False
         if self.engine_mode() != "internal":
             ENGINE.stop()
             if (self.addon.getSetting("engine_mode") or "internal") == "internal":
-                self._notify("Internal engine isn't available here; set an external server", warning=True)
+                self._no_engine_notice()
             return False
         self.engine_restarted_at = time.monotonic()
         try:
@@ -170,6 +188,14 @@ class Controller:
         self._thread(ready, "kodi-xray-engine")
         return True
 
+    def _no_engine_notice(self):
+        """Internal is selected but there is no engine for this device: one toast per Kodi session."""
+        if stopping() or HOME is None or HOME.getProperty(NO_ENGINE_TOAST) == "true":
+            return
+        HOME.setProperty(NO_ENGINE_TOAST, "true")
+        self._notify("No face engine for this device. Use an X-Ray server on your network "
+                     "(Settings \u2192 Setup).", warning=True, duration=8000)
+
     def _engine_reset(self):
         self.engine_failures = 0
         self.engine_notified = False
@@ -187,13 +213,13 @@ class Controller:
         if quiet or self.engine_notified or not (message or self.engine_failures >= 2):
             return
         self.engine_notified = True
-        self._notify(message or "Engine keeps stopping (engine.log)", warning=True)
+        self._notify(message or "Face engine keeps stopping. Details: engine.log in the add-on data folder.", warning=True)
 
     def _engine_ready(self, ok):
         self.engine_starting = False
         retry, self.retry_pending = self.retry_pending and self.retry_generation == self.generation, False
         if not ok:
-            message = "Engine failed to start (engine.log)"
+            message = "Face engine didn\u2019t start. Details: engine.log in the add-on data folder."
             if not stopping():
                 # A waiting X-Ray request always ends with this message, even
                 # when the failure toast was already shown earlier in this run.
@@ -265,8 +291,18 @@ class Controller:
     def screen_mode(self):
         return self.settings()["frame_source"] != "file"
 
+    @staticmethod
+    def _live_tv():
+        path = xbmc.getInfoLabel("Player.FilenameAndPath") or ""
+        return path.lower().startswith("pvr://") or bool(xbmc.getInfoLabel("VideoPlayer.ChannelName"))
+
     def session_start(self):
-        media = current_media(include_file=not self.screen_mode())
+        settings = self.settings()
+        if self.engine_mode() == "external" and not (settings["backend_url"] and settings["api_token"]):
+            return  # no server set up yet: nothing to warn about at every playback
+        if self._live_tv():
+            return  # Live TV has no cast to prepare
+        media = current_media(include_file=settings["frame_source"] == "file")
         if not media:
             return
         payload = {
@@ -275,7 +311,7 @@ class Controller:
             "platform": platform_name(),
             "media": media,
         }
-        self._spawn("session", self.generation, "/api/v1/session/start", payload)
+        self._spawn("session", self.playback_generation, "/api/v1/session/start", payload)
 
     def pause(self, manual=False):
         if self._suppress_pause and not manual:
@@ -302,6 +338,7 @@ class Controller:
             self.pause()
 
     def stop(self):
+        self.playback_generation += 1
         self.resume()
 
     # -- where the video came from, for the Auto person page --------------
@@ -355,6 +392,7 @@ class Controller:
         return self.last_plugin or "addon"
 
     def playback_started(self):
+        self.playback_generation += 1
         self.source = self.detect_source()
         self.return_watch = None
         xbmc.log("Kodi X-Ray: playing from {}".format(self.source), xbmc.LOGINFO)
@@ -445,10 +483,15 @@ class Controller:
                     self._restart_engine("not answering ({})".format(result))
                 continue
             if kind == "session":
+                if generation != self.playback_generation:
+                    continue  # about an earlier playback
                 if error:
                     xbmc.log("Kodi X-Ray: session start failed: {}".format(error), xbmc.LOGWARNING)
-                    self._notify("Face recognition unavailable", warning=True)
+                    if not self.session_warned and not stopping():
+                        self.session_warned = True  # once per outage
+                        self._notify(self._error_message(error, "Face recognition unavailable"), warning=True)
                 else:
+                    self.session_warned = False
                     HOME.setProperty("XRay.Ready", "true")
                     queued = (result or {}).get("gallery_queued", 0)
                     if queued:
@@ -480,17 +523,37 @@ class Controller:
                     continue
                 self._set_state("unavailable", active=False, count=0)
                 if restarted is None:
-                    self._notify("Face analysis failed", warning=True)
+                    self._notify(self._error_message(error, "Face analysis failed"), warning=True)
                 else:
                     self._notify(self.engine_message or "Engine not available: see Settings", warning=True)
                 continue
             # The panel itself says who was found: no toast on top of it.
+            self.session_warned = False
             self._show(result)
+
+    def _error_message(self, error, default):
+        """An actionable toast for a failed request; `default` when there is nothing better to say.
+        Server texts only in external mode: the internal engine has its own messages."""
+        if not isinstance(error, ApiError):
+            return default
+        if error.status == 422:
+            return "The server can\u2019t read this picture source. Set Picture source to Screen."
+        if self.engine_mode() != "external":
+            return default
+        if error.kind == "token":
+            return "Enter your server\u2019s access token in Settings."
+        if error.kind in ("refused", "unreachable"):
+            return "Can\u2019t reach your X-Ray server. Check the server address."
+        if error.status == 401:
+            return "Your X-Ray server rejected the access token."
+        if error.kind == "timeout":
+            return "The X-Ray server took too long. Try a longer timeout."
+        return default
 
     def _notify(self, message, warning=False, duration=None):
         icon = xbmcgui.NOTIFICATION_WARNING if warning else xbmcgui.NOTIFICATION_INFO
         duration = duration or (3000 if warning else 1800)
-        xbmcgui.Dialog().notification("X-RAY", message, icon, duration, False)
+        xbmcgui.Dialog().notification("Kodi X-Ray", message, icon, duration, False)
 
     def manual_trigger(self):
         """X-Ray key: first press pauses and shows who is on screen; a second
@@ -521,7 +584,7 @@ class Controller:
             return
         self.generation += 1
         self.due_at = None
-        self._notify("Capturing frame…", duration=800)
+        # No "Capturing frame…" toast: "Analysing faces…" follows at once (one toast per press).
         self._capture_and_send()
 
     def _request_scene(self):
@@ -564,30 +627,6 @@ class Controller:
         self._set_state("analyzing", active=False, count=0)
         self._spawn("xray", self.generation, "/api/v1/xray/frame", payload)
 
-    def open_person_page(self):
-        """Second X-Ray key press: pick someone on screen or the director/writer
-        and open their page in POV (TMDb id when known, otherwise by name)."""
-        entries = []
-        for person in self.last_people:
-            actor = person.get("actor", {})
-            roles = " / ".join(person.get("roles", [])) or "Actor"
-            entries.append(("{} — {}".format(actor.get("name", ""), roles), actor.get("id"), actor.get("name", "")))
-        crew = sorted(self.last_crew, key=lambda m: m.get("job") != "Director")
-        for member in crew:
-            job = "Director" if member.get("job") == "Director" else "Writer"
-            entries.append(("{} — {}".format(member.get("name", ""), job), member.get("id"), member.get("name", "")))
-        if not entries:
-            return
-        if len(entries) == 1:
-            chosen = entries[0]
-        else:
-            index = xbmcgui.Dialog().select("X-RAY", [entry[0] for entry in entries])
-            if index < 0:
-                return
-            chosen = entries[index]
-        _label, person_id, name = chosen
-        self.open_person(person_id, name)
-
     def open_person(self, person_id, name):
         target = self.person_target()
         if target == "library" and not self._open_in_library(name):
@@ -612,7 +651,7 @@ class Controller:
             params = {"mode": "person_data_dialog", "query": name}
         # The panel stays up underneath POV's page so Back returns to it.
         if not xbmc.getCondVisibility("System.HasAddon(plugin.video.pov)"):
-            self._notify("POV isn’t installed: change “Person page” in the settings", warning=True)
+            self._notify("POV isn’t installed: change “When I select a person” in the settings", warning=True)
             return
         xbmc.executebuiltin(
             "RunPlugin(plugin://plugin.video.pov/?{})".format(urllib.parse.urlencode(params))
@@ -621,7 +660,8 @@ class Controller:
     def _missing(self, addon_id, label):
         if xbmc.getCondVisibility("System.HasAddon({})".format(addon_id)):
             return False
-        self._notify("{} isn’t installed: change “Person page” in the settings".format(label), warning=True)
+        self._notify("{} isn’t installed: change “When I select a person” in the settings".format(label),
+                     warning=True)
         return True
 
     def _open_in_fen(self, person_id, name):
@@ -699,7 +739,7 @@ class Controller:
         def work():
             try:
                 if not settings["api_token"]:
-                    raise ApiError("API token is not configured")
+                    raise ApiError("API token is not configured", kind="token")
                 # Session start looks up TMDb credits and aliases (several
                 # seconds on a new title); the pause request itself is fast.
                 timeout = max(settings["timeout"], 30) if kind == "session" else settings["timeout"]
@@ -726,7 +766,7 @@ class Controller:
             actor_id = person.get("actor", {}).get("id")
             if not actor_id:
                 continue
-            name = hashlib.sha256(actor_id.encode("utf-8")).hexdigest() + ".jpg"
+            name = hashlib.sha256(str(actor_id).encode("utf-8")).hexdigest() + ".jpg"
             target = os.path.join(portrait_dir, name)
             try:
                 if os.path.isfile(target):
@@ -749,6 +789,9 @@ class Controller:
         self._adapter = load_adapter()
         self.overlay = create_overlay(result, self._adapter, self.settings())
         self.overlay.show()
+        if stopping():
+            self.close_overlay()  # the overlay's close() takes its abort path while stopping
+            return
         media_key = result.get("media_key", "")
         self.overlay.activate(self.open_person, self._overlay_closed,
                               (lambda: self._load_cast(media_key)) if media_key else None)
@@ -762,7 +805,7 @@ class Controller:
         cache = self.__dict__.setdefault("_cast_cache", {})
         if media_key not in cache:
             settings = self.settings()
-            api = XRayApi(settings["backend_url"], settings["api_token"], settings["timeout"])
+            api = XRayApi(settings["backend_url"], settings["api_token"], min(settings["timeout"], CAST_TIMEOUT))
             cache.clear()
             cache[media_key] = api.get(
                 "/api/v1/media/{}/cast".format(urllib.parse.quote(media_key, safe=""))
@@ -853,9 +896,10 @@ def install_engine(force=False):
         dialog.close()
     if state == "installed":
         HOME.setProperty("XRay.RestartEngine", "true")  # picked up by the service
+    if state == "cancelled" or monitor.abortRequested():
+        return None  # the user cancelled, or Kodi is stopping: never a modal dialog then
+    if state == "installed":
         xbmcgui.Dialog().notification("Kodi X-Ray", message, xbmcgui.NOTIFICATION_INFO, 4000)
-    elif state == "current":
-        xbmcgui.Dialog().ok("Kodi X-Ray", message)
     else:
         xbmcgui.Dialog().ok("Kodi X-Ray", message)
     return message if state == "error" else None
@@ -998,18 +1042,13 @@ def _disarm_shutdown_trace(handle):
 
 
 def run_manual():
+    """X-Ray key or add-on run over a video: the service does the work. Without the
+    service a second controller here would start a second engine, so only say so."""
     if HOME.getProperty("XRay.Service") == "true":
         HOME.setProperty("XRay.Manual", "true")
         return
-    controller = Controller()
-    controller.pause(manual=True)
-    monitor = xbmc.Monitor()
-    deadline = time.monotonic() + controller.settings()["timeout"] + 2
-    while time.monotonic() < deadline and not monitor.abortRequested():
-        controller.tick()
-        if controller.overlay:
-            while xbmc.getCondVisibility("Player.Paused") and not monitor.waitForAbort(0.1):
-                controller.tick()
-            break
-        monitor.waitForAbort(0.1)
-    controller.close_overlay()
+    if xbmc.Monitor().abortRequested():
+        return
+    xbmcgui.Dialog().notification(
+        "Kodi X-Ray", "X-Ray service isn\u2019t running. Restart Kodi or re-enable the add-on.",
+        xbmcgui.NOTIFICATION_WARNING, 5000, False)
