@@ -14,7 +14,7 @@ import xbmcaddon
 import xbmcgui
 
 from .engine import default_engine_path, engine_asset, internal_supported
-from . import maintenance
+from . import maintenance, updates
 from .keymap import assign_key, current_key
 
 HELP = (
@@ -134,6 +134,8 @@ def show():
             ("help", "How to use X-Ray", "See who\u2019s on screen while you watch."),
             ("settings", "Settings", "Change recognition, controls or the panel."),
             ("storage", "Storage", maintenance.summary()),
+            ("updates", "Check for Updates",
+             "Installed {} \u00b7 Kodi installs updates.".format(addon.getAddonInfo("version"))),
         ]
         items = []
         for _id, label, label2 in rows:
@@ -162,4 +164,7 @@ def show():
             picked = xbmcgui.Dialog().select("Storage", [text for _, text in options])
             if picked >= 0:
                 maintenance.run(options[picked][0])
+        elif choice == "updates":
+            if updates.run():
+                return  # Kodi is replacing the add-on: no X-Ray dialog stays open meanwhile
         # "status" just rechecks

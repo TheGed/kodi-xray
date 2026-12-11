@@ -778,3 +778,70 @@ def test_settings_saved_after_kodi_started_reach_the_panel(service, kodi, monkey
     settings = c.settings()
     assert settings["info_first"] is True
     assert settings["person_page"] == "library"
+
+
+@pytest.fixture
+def updater(kodi, monkeypatch):
+    """Check for Updates with Kodi's dialogs, builtins and JSON-RPC recorded."""
+    updates = importlib.import_module("resources.lib.updates")
+    seen = {"ok": [], "builtins": [], "served": b"", "mode": 0}
+    xbmc, xbmcgui, xbmcaddon = (sys.modules[n] for n in ("xbmc", "xbmcgui", "xbmcaddon"))
+    monkeypatch.setattr(xbmcgui.Dialog, "ok", lambda self, _h, text: seen["ok"].append(text), raising=False)
+    monkeypatch.setattr(xbmc, "executebuiltin", lambda command, *_: seen["builtins"].append(command))
+    monkeypatch.setattr(xbmc, "executeJSONRPC",
+                        lambda *_: json.dumps({"result": {"value": seen["mode"]}}))
+    monkeypatch.setattr(xbmcaddon.Addon, "getAddonInfo",
+                        lambda self, key: "0.9.14" if key == "version" else "", raising=False)
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def urlopen(request, timeout=0):
+        assert request.full_url == updates.ADDONS_XML and timeout
+        if seen["served"] is None:
+            raise OSError("offline")
+        return Response(seen["served"])
+
+    monkeypatch.setattr(updates.urllib.request, "urlopen", urlopen)
+    kodi.true.add("System.HasAddon(repository.kodi-xray)")
+    seen["updates"] = updates
+    return seen
+
+
+def served(version):
+    return ('<?xml version="1.0"?><addons><addon id="repository.kodi-xray" version="1.0.1"/>'
+            '<addon id="script.kodi.xray" name="Kodi X-Ray" version="{}"/></addons>'.format(version)).encode()
+
+
+def test_check_for_updates_up_to_date_asks_kodi_nothing(updater):
+    updater["served"] = served("0.9.14")
+    assert updater["updates"].run() is False
+    assert updater["ok"] == ["Kodi X-Ray is up to date (0.9.14)."] and updater["builtins"] == []
+    updater["served"] = served("0.9.9")  # an older listing (Kodi's cache, a slow CDN) is never a "downgrade"
+    assert updater["updates"].run() is False and updater["builtins"] == []
+
+
+def test_check_for_updates_lets_kodi_install_a_newer_version(updater):
+    updater["served"] = served("0.9.15")
+    assert updater["updates"].run() is True  # the menu closes while Kodi replaces the add-on
+    assert updater["builtins"] == ["UpdateAddonRepos"]
+    assert "0.9.15 is available (you have 0.9.14)" in updater["ok"][0] and "Kodi is installing it" in updater["ok"][0]
+
+
+def test_check_for_updates_with_notify_only_says_where_to_update(updater):
+    updater["served"], updater["mode"] = served("0.10.0"), 1  # 0.10 is newer than 0.9.14
+    assert updater["updates"].run() is True and updater["builtins"] == ["UpdateAddonRepos"]
+    assert "choose Update" in updater["ok"][0]
+
+
+def test_check_for_updates_without_the_repository_or_internet(updater, kodi):
+    kodi.true.discard("System.HasAddon(repository.kodi-xray)")
+    updater["served"] = served("0.9.15")
+    assert updater["updates"].run() is False and updater["builtins"] == []
+    assert "Install the Kodi X-Ray Repository" in updater["ok"][0]
+    updater["served"] = None
+    assert updater["updates"].run() is False and "Can\u2019t reach the update server" in updater["ok"][1]
