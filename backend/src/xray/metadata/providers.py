@@ -198,25 +198,68 @@ class TmdbMetadataProvider(MetadataProvider):
         return media.model_dump(exclude={"cast"})
 
     def get_cast(self, media: MediaPayload) -> list[PersonMetadata]:
+        data = self._credits(media)
+        cast = data.get("cast", []) + data.get("guest_stars", [])
+        return self._people_from_cast(cast)
+
+    CREW_JOBS = {
+        "Director": "Director",
+        "Writer": "Writer",
+        "Screenplay": "Writer",
+        "Teleplay": "Writer",
+        "Story": "Writer",
+        "Novel": "Writer",
+    }
+
+    def get_crew(self, media: MediaPayload) -> list[dict[str, Any]]:
+        """Directors and writers of this film or this episode, directors first."""
+        crew = self._credits(media).get("crew", [])
+        found: dict[tuple[int, str], dict[str, Any]] = {}
+        for item in crew:
+            job = self.CREW_JOBS.get(str(item.get("job")))
+            if not job or not item.get("id") or not item.get("name"):
+                continue
+            entry = {"id": f"tmdb:{item['id']}", "name": item["name"], "job": job}
+            if item.get("profile_path"):
+                # Small public TMDb thumbnail; the add-on shows it as-is.
+                entry["image"] = "https://image.tmdb.org/t/p/w185" + item["profile_path"]
+            found.setdefault((item["id"], job), entry)
+        ordered = sorted(found.values(), key=lambda entry: entry["job"] != "Director")
+        return ordered[:8]
+
+    def _credits(self, media: MediaPayload) -> dict[str, Any]:
+        cache_key = (
+            media.media_type, tuple(sorted(media.unique_ids.items())),
+            tuple(sorted(media.show_unique_ids.items())), media.season, media.episode,
+            media.show, media.title,
+        )
+        cache = self.__dict__.setdefault("_credits_cache", {})
+        if cache_key in cache:
+            return cache[cache_key]
+        data = self._fetch_credits(media)
+        if len(cache) > 64:
+            cache.clear()
+        cache[cache_key] = data
+        return data
+
+    def _fetch_credits(self, media: MediaPayload) -> dict[str, Any]:
         if not self.token:
-            return []
+            return {}
         identity = episode_identity(media)
         # Kodi's episode uniqueid is the episode ID, not its parent show's ID.
         # Keep the namespaces separate; old clients can still resolve by title.
         if media.media_type == "episode" or identity is not None:
             tmdb_id = media.show_unique_ids.get("tmdb") or self._search_tv_id(identity)
         else:
-            tmdb_id = media.unique_ids.get("tmdb")
+            tmdb_id = media.unique_ids.get("tmdb") or self._find_movie_by_imdb(media.unique_ids.get("imdb"))
         if not tmdb_id:
-            return []
+            return {}
         if identity and identity.season is not None and identity.episode is not None:
             path = f"/tv/{tmdb_id}/season/{identity.season}/episode/{identity.episode}/credits"
         else:
             media_kind = "tv" if media.media_type == "episode" else "movie"
             path = f"/{media_kind}/{tmdb_id}/credits"
-        data = self._get(path)
-        cast = data.get("cast", []) + data.get("guest_stars", [])
-        return self._people_from_cast(cast)
+        return self._get(path)
 
     def _people_from_cast(self, cast: list[dict[str, Any]]) -> list[PersonMetadata]:
         people: list[PersonMetadata] = []
@@ -251,6 +294,13 @@ class TmdbMetadataProvider(MetadataProvider):
     def person_aliases(self, person_id: str) -> tuple[str, ...]:
         payload = self._get(f"/person/{person_id.split(':', 1)[1]}")
         return tuple(payload.get("also_known_as", []))
+
+    def _find_movie_by_imdb(self, imdb_id: str | None) -> int | None:
+        """Items tagged only with an IMDb id (some add-ons and scrapers)."""
+        if not imdb_id or not str(imdb_id).startswith("tt"):
+            return None
+        results = self._get(f"/find/{imdb_id}", {"external_source": "imdb_id"}).get("movie_results", [])
+        return int(results[0]["id"]) if results and results[0].get("id") else None
 
     def _search_tv_id(self, identity: EpisodeIdentity | None) -> int | None:
         if identity is None or identity.season is None or identity.episode is None:
@@ -287,8 +337,15 @@ class TmdbMetadataProvider(MetadataProvider):
         ]
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        headers = {"Authorization": f"Bearer {self.token}"}
         query = {"language": "en-US", **(params or {})}
+        token = (self.token or "").strip()
+        if re.fullmatch(r"[0-9a-fA-F]{32}", token):
+            # Short v3 "API Key": sent as a query parameter.
+            headers = {}
+            query["api_key"] = token
+        else:
+            # Long "API Read Access Token": sent as a bearer token.
+            headers = {"Authorization": f"Bearer {token}"}
         with httpx.Client(base_url=self.settings.metadata.tmdb_base_url, headers=headers, timeout=8) as client:
             response = client.get(path, params=query)
             response.raise_for_status()
@@ -484,6 +541,18 @@ class CompositeMetadataProvider(MetadataProvider):
 
     def resolve_media(self, media: MediaPayload) -> dict[str, Any]:
         return self.kodi.resolve_media(media)
+
+    def get_crew(self, media: MediaPayload) -> list[dict[str, Any]]:
+        try:
+            crew = self.tmdb.get_crew(media)
+        except httpx.HTTPError:
+            crew = []
+        if crew:
+            return crew
+        # Fall back to the names Kodi knows; the add-on opens POV by name then.
+        fallback = [{"id": None, "name": name, "job": "Director"} for name in media.director]
+        fallback += [{"id": None, "name": name, "job": "Writer"} for name in media.writer]
+        return fallback[:8]
 
     def get_cast(self, media: MediaPayload) -> list[PersonMetadata]:
         kodi_cast = self.kodi.get_cast(media)

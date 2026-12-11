@@ -13,6 +13,8 @@ class MatchResult:
     second: float
     margin: float
     accepted: bool
+    candidate: str | None = None  # best name even when rejected, for tuning logs
+    candidate_person: dict[str, Any] | None = None  # closest identity, even when rejected
 
 
 def _identities(gallery: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -48,4 +50,4 @@ def match_embedding(
     second = scored[1][0] if len(scored) > 1 else -1.0
     margin = best - second
     accepted = best >= threshold and margin >= required_margin
-    return MatchResult(person if accepted else None, best, second, margin, accepted)
+    return MatchResult(person if accepted else None, best, second, margin, accepted, person.get("name"), person)

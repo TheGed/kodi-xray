@@ -1,5 +1,28 @@
-from resources.lib.controller import run_manual
+import sys
 
 if __name__ == "__main__":
-    run_manual()
+    if len(sys.argv) > 1 and sys.argv[1] == "assign_key":
+        from resources.lib.keymap import assign_key
 
+        assign_key()
+    elif len(sys.argv) > 1 and sys.argv[1] == "download_engine":
+        from resources.lib.controller import install_engine
+
+        install_engine()
+    elif len(sys.argv) > 1 and sys.argv[1] == "capture":
+        from resources.lib.controller import run_manual
+
+        run_manual()
+    else:
+        import xbmc
+        import xbmcaddon
+
+        # Over full-screen video: X-Ray. Opened from the add-on list: settings.
+        if xbmc.getCondVisibility("VideoPlayer.IsFullscreen"):
+            from resources.lib.controller import run_manual
+
+            run_manual()
+        else:
+            from resources.lib.home import show
+
+            show()

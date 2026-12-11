@@ -14,16 +14,19 @@ class XRayApi:
         self.token = token
         self.timeout = timeout
 
+    def get(self, path):
+        return self.post(path, None)
+
     def post(self, path, payload):
         request = urllib.request.Request(
             self.base_url + path,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={
                 "Authorization": "Bearer " + self.token,
                 "Content-Type": "application/json",
                 "User-Agent": "Kodi-XRay/0.1",
             },
-            method="POST",
+            method="GET" if payload is None else "POST",
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:

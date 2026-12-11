@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 
 class ServerSettings(BaseModel):
@@ -28,15 +28,29 @@ class PathMap(BaseModel):
 
 
 class MediaSettings(BaseModel):
-    roots: list[Path] = Field(default_factory=lambda: [Path("/media")])
+    # Empty in screenshot-only deployments: no file system access is needed.
+    roots: list[Path] = Field(default_factory=list)
     ffmpeg: str = "/usr/bin/ffmpeg"
     ffprobe: str = "/usr/bin/ffprobe"
     frame_dir: Path = Path("/run/xray")
     max_decode_width: int = Field(1280, ge=320, le=3840)
 
 
+class ScreenSettings(BaseModel):
+    """Frames captured by Kodi (screenshot mode) instead of read from files."""
+
+    enabled: bool = True
+    max_upload_bytes: int = Field(16 * 1024**2, ge=256 * 1024, le=64 * 1024**2)
+
+
 class DatabaseSettings(BaseModel):
     path: Path = Path("/var/lib/xray/xray.db")
+    # Housekeeping, run by the worker about once a day while idle.
+    analysis_retention_days: int = Field(30, ge=1)
+    # Titles not opened for this long lose their cast links; people who are
+    # then in no title lose their face vectors and portrait.
+    media_retention_days: int = Field(180, ge=7)
+    portrait_width: int = Field(200, ge=64, le=1000)
 
 
 class RecognitionSettings(BaseModel):
@@ -48,10 +62,16 @@ class RecognitionSettings(BaseModel):
     model_version: str = "2021dec"
     detector_threshold: float = Field(0.45, ge=0, le=1)
     match_threshold: float = Field(0.48, ge=-1, le=1)
+    # Screen mode: below the threshold, still offer the closest cast member as
+    # a "possible" match (flagged accepted=false) when it is at least this close.
+    possible_threshold: float = Field(0.20, ge=-1, le=1)
     match_margin: float = Field(0.10, ge=0, le=2)
     fast_match_threshold: float = Field(0.45, ge=-1, le=1)
     fast_match_margin: float = Field(0.14, ge=0, le=2)
     min_face_pixels: int = Field(42, ge=16, le=512)
+    # Faces smaller than this (but above min_face_pixels) are never accepted;
+    # in screen mode they can only be offered as "possible" matches.
+    confident_face_pixels: int = Field(42, ge=16, le=512)
 
 
 class AnalysisSettings(BaseModel):
@@ -67,7 +87,8 @@ class CacheSettings(BaseModel):
 
 class MetadataSettings(BaseModel):
     tmdb_base_url: str = "https://api.themoviedb.org/3"
-    tmdb_image_base_url: str = "https://image.tmdb.org/t/p/w500"
+    # w300 is plenty: SFace works on a 112 px aligned face.
+    tmdb_image_base_url: str = "https://image.tmdb.org/t/p/w300"
     tvmaze_enabled: bool = False
     tvmaze_base_url: str = "https://api.tvmaze.com"
     max_cast: int = Field(80, ge=1, le=100)
@@ -85,6 +106,7 @@ class BackgroundIndexSettings(BaseModel):
 class Settings(BaseModel):
     server: ServerSettings = Field(default_factory=ServerSettings)
     media: MediaSettings = Field(default_factory=MediaSettings)
+    screen: ScreenSettings = Field(default_factory=ScreenSettings)
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     recognition: RecognitionSettings = Field(default_factory=RecognitionSettings)
     analysis: AnalysisSettings = Field(default_factory=AnalysisSettings)
@@ -92,16 +114,16 @@ class Settings(BaseModel):
     metadata: MetadataSettings = Field(default_factory=MetadataSettings)
     debug: DebugSettings = Field(default_factory=DebugSettings)
     background_index: BackgroundIndexSettings = Field(default_factory=BackgroundIndexSettings)
-    path_maps: list[PathMap]
+    # Optional: only the upstream NFS file mode needs path maps.
+    path_maps: list[PathMap] = Field(default_factory=list)
     api_token: SecretStr
     tmdb_token: SecretStr | None = None
 
-    @field_validator("path_maps")
-    @classmethod
-    def require_maps(cls, value: list[PathMap]) -> list[PathMap]:
-        if not value:
-            raise ValueError("at least one path map is required")
-        return value
+    @model_validator(mode="after")
+    def require_a_frame_source(self) -> "Settings":
+        if not self.path_maps and not self.screen.enabled:
+            raise ValueError("configure path_maps or enable screen mode")
+        return self
 
 
 @lru_cache(maxsize=1)

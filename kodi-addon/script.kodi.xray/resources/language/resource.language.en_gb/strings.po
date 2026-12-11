@@ -5,67 +5,315 @@ msgstr ""
 msgctxt "#32001"
 msgid "Backend"
 msgstr "Backend"
+
 msgctxt "#32002"
-msgid "Backend URL"
-msgstr "Backend URL"
+msgid "Server address"
+msgstr "Server address"
+
 msgctxt "#32003"
-msgid "LAN URL of the Kodi X-Ray backend"
-msgstr "LAN URL of the Kodi X-Ray backend"
+msgid "Include the port, e.g. http://192.168.1.10:8787."
+msgstr "Include the port, e.g. http://192.168.1.10:8787."
+
 msgctxt "#32004"
-msgid "API token"
-msgstr "API token"
+msgid "Server access token"
+msgstr "Server access token"
+
 msgctxt "#32005"
-msgid "Timeout (seconds)"
-msgstr "Timeout (seconds)"
+msgid "Connection timeout (seconds)"
+msgstr "Connection timeout (seconds)"
+
 msgctxt "#32010"
 msgid "Behavior"
 msgstr "Behavior"
+
 msgctxt "#32011"
-msgid "Auto X-Ray on pause"
-msgstr "Auto X-Ray on pause"
+msgid "Show X-Ray when I pause"
+msgstr "Show X-Ray when I pause"
+
 msgctxt "#32012"
-msgid "Pause debounce (ms)"
-msgstr "Pause debounce (ms)"
+msgid "Pause delay (ms)"
+msgstr "Pause delay (ms)"
+
+msgctxt "#32013"
+msgid "Picture source"
+msgstr "Picture source"
+
+msgctxt "#32014"
+msgid "Screen"
+msgstr "Screen"
+
+msgctxt "#32015"
+msgid "Video file on the server"
+msgstr "Video file on the server"
+
 msgctxt "#32020"
 msgid "Display"
 msgstr "Display"
+
 msgctxt "#32021"
-msgid "Theme"
-msgstr "Theme"
+msgid "Panel theme"
+msgstr "Panel theme"
+
 msgctxt "#32022"
-msgid "Auto"
-msgstr "Auto"
+msgid "Automatic"
+msgstr "Automatic"
+
 msgctxt "#32023"
 msgid "Generic"
 msgstr "Generic"
+
 msgctxt "#32024"
 msgid "Pellucid"
 msgstr "Pellucid"
-msgctxt "#32025"
-msgid "Display mode"
-msgstr "Display mode"
-msgctxt "#32026"
-msgid "Inline"
-msgstr "Inline"
-msgctxt "#32027"
-msgid "Side panel"
-msgstr "Side panel"
-msgctxt "#32028"
-msgid "Show actor"
-msgstr "Show actor"
-msgctxt "#32029"
-msgid "Show character"
-msgstr "Show character"
-msgctxt "#32030"
-msgid "Show portrait"
-msgstr "Show portrait"
-msgctxt "#32031"
-msgid "Show unknown faces"
-msgstr "Show unknown faces"
-msgctxt "#32032"
-msgid "Debug overlay"
-msgstr "Debug overlay"
-msgctxt "#32033"
-msgid "Debug logging"
-msgstr "Debug logging"
 
+msgctxt "#32025"
+msgid "Panel layout"
+msgstr "Panel layout"
+
+msgctxt "#32026"
+msgid "Next to faces"
+msgstr "Next to faces"
+
+msgctxt "#32027"
+msgid "Bottom panel"
+msgstr "Bottom panel"
+
+msgctxt "#32028"
+msgid "Actor names"
+msgstr "Actor names"
+
+msgctxt "#32029"
+msgid "Character names"
+msgstr "Character names"
+
+msgctxt "#32030"
+msgid "Photos"
+msgstr "Photos"
+
+msgctxt "#32031"
+msgid "Count unmatched faces"
+msgstr "Count unmatched faces"
+
+msgctxt "#32032"
+msgid "Face outlines"
+msgstr "Face outlines"
+
+msgctxt "#32033"
+msgid "Detailed logging"
+msgstr "Detailed logging"
+
+msgctxt "#32034"
+msgid "Director and writers"
+msgstr "Director and writers"
+
+msgctxt "#32040"
+msgid "Director"
+msgstr "Director"
+
+msgctxt "#32041"
+msgid "Writer"
+msgstr "Writer"
+
+msgctxt "#32050"
+msgid "Choose X-Ray button"
+msgstr "Choose X-Ray button"
+
+msgctxt "#32051"
+msgid "Choose what opens X-Ray while watching."
+msgstr "Choose what opens X-Ray while watching."
+
+msgctxt "#32052"
+msgid "Photo cache limit"
+msgstr "Photo cache limit"
+
+msgctxt "#32053"
+msgid "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
+msgstr "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
+
+msgctxt "#32060"
+msgid "Check faces"
+msgstr "Check faces"
+
+msgctxt "#32061"
+msgid "Use this device or an X-Ray server on your home network."
+msgstr "Use this device or an X-Ray server on your home network."
+
+msgctxt "#32062"
+msgid "On this device"
+msgstr "On this device"
+
+msgctxt "#32063"
+msgid "On my home network"
+msgstr "On my home network"
+
+msgctxt "#32064"
+msgid "Custom engine file"
+msgstr "Custom engine file"
+
+msgctxt "#32065"
+msgid "Leave blank to use the downloaded engine."
+msgstr "Leave blank to use the downloaded engine."
+
+msgctxt "#32066"
+msgid "TMDb API key"
+msgstr "TMDb API key"
+
+msgctxt "#32067"
+msgid "Get your free key at themoviedb.org under Settings → API."
+msgstr "Get your free key at themoviedb.org under Settings → API."
+
+msgctxt "#32068"
+msgid "Local engine port"
+msgstr "Local engine port"
+
+msgctxt "#32069"
+msgid "Download face engine"
+msgstr "Download face engine"
+
+msgctxt "#32070"
+msgid "Download or update the engine (about 135 MB)."
+msgstr "Download or update the engine (about 135 MB)."
+
+msgctxt "#32071"
+msgid "When I select a person"
+msgstr "When I select a person"
+
+msgctxt "#32072"
+msgid "Choose what OK opens."
+msgstr "Choose what OK opens."
+
+msgctxt "#32073"
+msgid "Kodi library"
+msgstr "Kodi library"
+
+msgctxt "#32074"
+msgid "POV"
+msgstr "POV"
+
+msgctxt "#32075"
+msgid "Nothing"
+msgstr "Nothing"
+
+msgctxt "#32076"
+msgid "Fen"
+msgstr "Fen"
+
+msgctxt "#32077"
+msgid "Umbrella"
+msgstr "Umbrella"
+
+msgctxt "#32080"
+msgid "General"
+msgstr "General"
+
+msgctxt "#32081"
+msgid "Engine"
+msgstr "Engine"
+
+msgctxt "#32082"
+msgid "Advanced"
+msgstr "Advanced"
+
+msgctxt "#32083"
+msgid "Recognition"
+msgstr "Recognition"
+
+msgctxt "#32084"
+msgid "Controls"
+msgstr "Controls"
+
+msgctxt "#32085"
+msgid "Also open X-Ray when you press Pause."
+msgstr "Also open X-Ray when you press Pause."
+
+msgctxt "#32086"
+msgid "Enter the token set on your X-Ray server."
+msgstr "Enter the token set on your X-Ray server."
+
+msgctxt "#32087"
+msgid "Panel"
+msgstr "Panel"
+
+msgctxt "#32088"
+msgid "Change only if port 8789 is busy."
+msgstr "Change only if port 8789 is busy."
+
+msgctxt "#32089"
+msgid "Show how many faces weren’t identified."
+msgstr "Show how many faces weren’t identified."
+
+msgctxt "#32090"
+msgid "Use Screen unless your server can read the video file."
+msgstr "Use Screen unless your server can read the video file."
+
+msgctxt "#32091"
+msgid "Setup"
+msgstr "Setup"
+
+msgctxt "#32092"
+msgid "Playback"
+msgstr "Playback"
+
+msgctxt "#32093"
+msgid "Home server"
+msgstr "Home server"
+
+msgctxt "#32094"
+msgid "What to show"
+msgstr "What to show"
+
+msgctxt "#32095"
+msgid "Compatibility and troubleshooting"
+msgstr "Compatibility and troubleshooting"
+
+msgctxt "#32096"
+msgid "How long to wait for a reply."
+msgstr "How long to wait for a reply."
+
+msgctxt "#32097"
+msgid "Wait this long after pausing."
+msgstr "Wait this long after pausing."
+
+msgctxt "#32098"
+msgid "Show actor names in the panel."
+msgstr "Show actor names in the panel."
+
+msgctxt "#32099"
+msgid "Show character names in the panel."
+msgstr "Show character names in the panel."
+
+msgctxt "#32100"
+msgid "Show photos in the panel."
+msgstr "Show photos in the panel."
+
+msgctxt "#32101"
+msgid "Show director and writers in the panel."
+msgstr "Show director and writers in the panel."
+
+msgctxt "#32102"
+msgid "Choose where names appear."
+msgstr "Choose where names appear."
+
+msgctxt "#32103"
+msgid "Change the panel’s appearance."
+msgstr "Change the panel’s appearance."
+
+msgctxt "#32104"
+msgid "Draw boxes around detected faces."
+msgstr "Draw boxes around detected faces."
+
+msgctxt "#32105"
+msgid "Record extra troubleshooting details."
+msgstr "Record extra troubleshooting details."
+
+msgctxt "#32106"
+msgid "Current X-Ray button"
+msgstr "Current X-Ray button"
+
+msgctxt "#32107"
+msgid "Use “Choose X-Ray button” below to change it."
+msgstr "Use “Choose X-Ray button” below to change it."
+
+msgctxt "#32108"
+msgid "TMDb Helper"
+msgstr "TMDb Helper"

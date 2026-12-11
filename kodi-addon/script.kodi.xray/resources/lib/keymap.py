@@ -1,0 +1,163 @@
+"""Assign the X-Ray key from the add-on settings (no keymap editing needed).
+
+Writes userdata/keymaps/xray.xml with one global mapping that sets the
+XRay.Manual home property, which the running service polls.
+"""
+import os
+
+import xbmc
+import xbmcgui
+import xbmcvfs
+
+ACTION = "SetProperty(XRay.Manual,true,home)"
+KEY_VKEY = 0xF000  # Kodi keyboard button codes are 0xF000 | key
+
+PRESETS = [("Keyboard F{}".format(n), "keyboard", "<f{}>".format(n), "</f{}>".format(n)) for n in range(1, 13)]
+PRESETS += [
+    ("Remote: red button", "remote", "<red>", "</red>"),
+    ("Remote: green button", "remote", "<green>", "</green>"),
+    ("Remote: yellow button", "remote", "<yellow>", "</yellow>"),
+    ("Remote: blue button", "remote", "<blue>", "</blue>"),
+]
+
+
+DIGITS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+
+
+def key_name(code):
+    """Keymap tag and display name for a Kodi keyboard button code, e.g. 0xF094 -> ("f5", "F5").
+
+    Kodi's own virtual key numbers: F1-F12 are 0x90-0x9B, A-Z 0x41-0x5A, 0-9 0x30-0x39.
+    """
+    vkey = code & 0xFF
+    if code & 0xFFFF0000 or (code & 0xF000) != KEY_VKEY:
+        return None, None  # modifiers or not a plain keyboard key
+    if 0x90 <= vkey <= 0x9B:
+        return "f{}".format(vkey - 0x8F), "F{}".format(vkey - 0x8F)
+    if 0x41 <= vkey <= 0x5A:
+        return chr(vkey).lower(), chr(vkey)
+    if 0x30 <= vkey <= 0x39:
+        return DIGITS[vkey - 0x30], chr(vkey)
+    return None, None
+
+
+def remember_name(name):
+    """Show the current button on the settings page."""
+    try:
+        import xbmcaddon
+
+        xbmcaddon.Addon("script.kodi.xray").setSetting("key_name", name or "Not set")
+    except Exception:
+        pass
+
+
+def keymap_path():
+    return os.path.join(xbmcvfs.translatePath("special://profile/keymaps"), "xray.xml")
+
+
+def keymap_xml(section, open_tag, close_tag):
+    return (
+        "<!-- Written by Kodi X-Ray (Settings > Assign X-Ray key). -->\n"
+        "<keymap>\n  <global>\n    <{0}>\n      {1}{2}{3}\n    </{0}>\n  </global>\n</keymap>\n"
+    ).format(section, open_tag, ACTION, close_tag)
+
+
+def write_keymap(section, open_tag, close_tag):
+    path = keymap_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(keymap_xml(section, open_tag, close_tag))
+    xbmc.executebuiltin("Action(reloadkeymaps)")
+
+
+class KeyCapture(xbmcgui.WindowDialog):
+    """Shows a prompt and records the next key press."""
+
+    def __init__(self):
+        super().__init__()
+        self.code = None
+        width, height = 1280, 720
+        self.addControl(xbmcgui.ControlImage(0, 0, width, height, "", colorDiffuse="CC000000"))
+        self.addControl(xbmcgui.ControlLabel(
+            0, 320, width, 40, "Press the key to use for X-Ray (Back to cancel)",
+            font="font13", textColor="FFF0F0F0", alignment=0x00000002))
+
+    def onAction(self, action):
+        if action.getId() in (10, 92):  # previous menu / back
+            self.close()
+            return
+        code = action.getButtonCode()
+        if code:
+            self.code = code
+            self.close()
+
+
+def capture_key():
+    dialog = KeyCapture()
+    dialog.doModal()
+    code = dialog.code
+    del dialog
+    return code
+
+
+def assign_key():
+    labels = ["Press a key now\u2026"] + [preset[0] for preset in PRESETS]
+    index = xbmcgui.Dialog().select("Assign X-Ray key", labels)
+    if index < 0:
+        return
+    if index == 0:
+        code = capture_key()
+        if not code:
+            return
+        if not code & KEY_VKEY:
+            xbmcgui.Dialog().ok(
+                "X-Ray", "That button can't be captured here. Pick a remote colour button from the list instead."
+            )
+            return
+        tag, name = key_name(code)
+        if tag:
+            write_keymap("keyboard", "<{}>".format(tag), "</{}>".format(tag))
+        else:
+            write_keymap("keyboard", '<key id="{}">'.format(code), "</key>")
+            name = "Key {}".format(code)
+    else:
+        name, section, open_tag, close_tag = PRESETS[index - 1]
+        write_keymap(section, open_tag, close_tag)
+    remember_name(name)
+    xbmcgui.Dialog().notification("X-RAY", "X-Ray button: {}".format(name), xbmcgui.NOTIFICATION_INFO, 3000, False)
+
+
+def current_key():
+    """Human name of the assigned X-Ray key, or None."""
+    import re
+
+    try:
+        with open(keymap_path(), encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    match = re.search(r"<([a-z0-9]+)>\s*" + re.escape(ACTION), text)
+    if match:
+        tag = match.group(1)
+        if tag in ("red", "green", "yellow", "blue"):
+            return "Remote {} button".format(tag)
+        if tag in DIGITS:
+            return str(DIGITS.index(tag))
+        return tag.upper()
+    match = re.search(r'<key id="(\d+)">', text)
+    if not match:
+        return None
+    return key_name(int(match.group(1)))[1] or "Key {}".format(match.group(1))
+
+
+def install_default_key(addon):
+    """First run only: map F5 so X-Ray works out of the box."""
+    if addon.getSetting("default_key_done") == "true":
+        return
+    if not os.path.exists(keymap_path()):
+        write_keymap("keyboard", "<f5>", "</f5>")
+    addon.setSetting("default_key_done", "true")
+
+
+def sync_key_name():
+    remember_name(current_key())

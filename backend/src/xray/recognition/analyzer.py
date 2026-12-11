@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 import time
 from pathlib import Path
@@ -7,13 +8,16 @@ from typing import Any
 
 import numpy as np
 
-from xray.api.schemas import XRayRequest
+from xray.api.schemas import FrameXRayRequest, XRayRequest
 from xray.config import Settings
 from xray.db import Database
 from xray.media import FrameExtractor, SecurePathResolver
 from xray.metadata import MetadataProvider
-from xray.recognition.backend import FaceObservation, FaceRecognitionBackend, load_bgr
+from xray.privacy import media_identity_key
+from xray.recognition.backend import FaceObservation, FaceRecognitionBackend, frame_from_upload, load_bgr
 from xray.recognition.matching import MatchResult, match_embedding
+
+logger = logging.getLogger("xray.analyzer")
 
 
 class SceneAnalyzer:
@@ -128,6 +132,99 @@ class SceneAnalyzer:
         finally:
             self.extractor.cleanup(workspace)
 
+    def register_screen_media(self, media: Any, cast_from_metadata: bool = True) -> tuple[int, str]:
+        """Create or reuse the media row for an item identified by its ids only."""
+        media_key = media_identity_key(media)
+        media_id = self.database.upsert_media(
+            media_key, "kodi-screen", 0.0, media.model_dump(exclude={"cast", "file"})
+        )
+        self._sync_cast(media_id, media.cast)
+        if cast_from_metadata and not media.cast and not self.database.media_has_roles(media_id):
+            self._sync_metadata_cast(media_id, self.metadata.get_cast(media))
+        return media_id, media_key
+
+    def crew_for(self, media_id: int, media: Any) -> list[dict[str, Any]]:
+        crew = self.database.media_crew(media_id)
+        if crew is None:
+            getter = getattr(self.metadata, "get_crew", None)
+            crew = getter(media) if getter else []
+            self.database.set_media_crew(media_id, crew)
+        return crew
+
+    def analyze_frame(self, request: FrameXRayRequest, image_bytes: bytes) -> dict[str, Any]:
+        """Recognise faces in one frame captured by Kodi (screenshot mode).
+
+        There are no neighbour frames, so every face is matched once with the
+        normal acceptance threshold and margin. The frame already went through
+        Kodi's own tone mapping, so HDR and Dolby Vision need no handling here.
+        """
+        started = time.monotonic()
+        media_id, media_key = self.register_screen_media(request.media)
+        bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
+        cached = self.database.get_cached(media_id, bucket, self.recognizer.model_id)
+        crew = self.crew_for(media_id, request.media)
+        if cached:
+            cached["cache_hit"] = True
+            cached["source"] = "video" if request.pixel_format == "bgra" else "screen"
+            cached["crew"] = crew
+            cached["latency_ms"] = round((time.monotonic() - started) * 1000, 2)
+            return cached
+        if not self.recognizer.ready:
+            raise RuntimeError("face recognition model is unavailable")
+        frame = self._downscale(
+            frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color)
+        )
+        gallery = self.database.gallery_for_media(
+            media_id, self.recognizer.model_id, self.recognizer.model_version
+        )
+        people = []
+        unknown = 0
+        for face in self.recognizer.detect(frame):
+            vector = self.recognizer.embed(self.recognizer.align(frame, face))
+            match = match_embedding(
+                vector,
+                gallery,
+                self.settings.recognition.match_threshold,
+                self.settings.recognition.match_margin,
+            )
+            best = match.candidate
+            logger.info(
+                "frame face best=%s similarity=%.3f margin=%.3f accepted=%s",
+                best, match.best, match.margin, match.accepted,
+            )
+            small = min(face.bbox[2], face.bbox[3]) < self.settings.recognition.confident_face_pixels
+            if match.accepted and match.person is not None and not small:
+                people.append(self._person(face, match, frame.shape))
+            elif (
+                match.candidate_person is not None
+                and match.best >= self.settings.recognition.possible_threshold
+            ):
+                # Low score: show the closest cast member, flagged as possible.
+                possible = MatchResult(
+                    match.candidate_person, match.best, match.second, match.margin, False,
+                    match.candidate, match.candidate_person,
+                )
+                people.append(self._person(face, possible, frame.shape))
+            else:
+                unknown += 1
+        people.sort(key=lambda person: (not person["accepted"], -person["similarity"]))
+        response = self._store_response(
+            request, media_id, media_key, bucket, frame.shape, people, unknown, started
+        )
+        response["source"] = "video" if request.pixel_format == "bgra" else "screen"
+        response["crew"] = crew
+        return response
+
+    def _downscale(self, image: np.ndarray) -> np.ndarray:
+        import cv2
+
+        limit = self.settings.media.max_decode_width
+        height, width = image.shape[:2]
+        if width <= limit:
+            return image
+        scale = limit / width
+        return cv2.resize(image, (limit, max(1, round(height * scale))), interpolation=cv2.INTER_AREA)
+
     @staticmethod
     def _person(
         face: FaceObservation, match: MatchResult, image_shape: tuple[int, ...]
@@ -147,7 +244,7 @@ class SceneAnalyzer:
             },
             "similarity": round(match.best, 4),
             "top2_margin": round(match.margin, 4),
-            "accepted": True,
+            "accepted": match.accepted,
         }
 
     def _store_response(
@@ -190,6 +287,9 @@ class SceneAnalyzer:
             person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
             self.database.set_roles(media_id, person_id, person.roles)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
+
+    def sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
+        self._sync_metadata_cast(media_id, cast)
 
     def _sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         for person in cast:

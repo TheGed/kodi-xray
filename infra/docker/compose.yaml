@@ -1,0 +1,35 @@
+# Kodi X-Ray backend (screenshot mode). Secrets come from xray.env next to this
+# file: XRAY_API_TOKEN (>= 24 chars, shared with the Kodi add-on) and
+# XRAY_TMDB_TOKEN (TMDb API read access token).
+services:
+  xray-api:
+    build:
+      context: ${XRAY_SOURCE:-../..}
+      dockerfile: infra/docker/Dockerfile
+    image: kodi-xray:local
+    container_name: xray-api
+    restart: unless-stopped
+    env_file: xray.env
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./xray.yaml:/etc/xray/xray.yaml:ro
+      - xray-data:/var/lib/xray
+    mem_limit: 768m
+    cpus: 1.5
+
+  xray-worker:
+    image: kodi-xray:local
+    container_name: xray-worker
+    restart: unless-stopped
+    depends_on: [xray-api]
+    env_file: xray.env
+    command: ["xray-worker"]
+    volumes:
+      - ./xray.yaml:/etc/xray/xray.yaml:ro
+      - xray-data:/var/lib/xray
+    mem_limit: 512m
+    cpus: 1.5
+
+volumes:
+  xray-data:

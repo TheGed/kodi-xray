@@ -50,3 +50,11 @@ def test_rejects_symlink_escape(tmp_path):
     finally:
         outside.unlink(missing_ok=True)
 
+
+
+def test_stream_urls_are_not_resolved_and_errors_do_not_leak_tokens(tmp_path):
+    # Streams are handled by screenshot mode; the file resolver stays NFS-only.
+    url = "https://store-1.tb-cdn.earth/dl/x/movie.mkv?token=very-secret-token"
+    with pytest.raises(PathResolutionError) as error:
+        SecurePathResolver(settings(tmp_path)).resolve(url)
+    assert "very-secret-token" not in str(error.value)

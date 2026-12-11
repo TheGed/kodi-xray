@@ -1,0 +1,20 @@
+# Builds the Internal engine and attaches it to a GitHub release.
+# Run it by pushing a tag such as engine-v1.
+name: Engine
+on:
+  push:
+    tags: ["engine-v*"]
+permissions:
+  contents: write
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f infra/engine/Dockerfile --output type=local,dest=out .
+      - run: cd out && sha256sum xray-engine-linux-x86_64.tar.gz > xray-engine-linux-x86_64.tar.gz.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/xray-engine-linux-x86_64.tar.gz
+            out/xray-engine-linux-x86_64.tar.gz.sha256

@@ -5,67 +5,315 @@ msgstr ""
 msgctxt "#32001"
 msgid "Backend"
 msgstr "Backend"
+
 msgctxt "#32002"
-msgid "Backend URL"
+msgid "Server address"
 msgstr "URL backend"
+
 msgctxt "#32003"
-msgid "LAN URL of the Kodi X-Ray backend"
+msgid "Include the port, e.g. http://192.168.1.10:8787."
 msgstr "LAN-адрес Kodi X-Ray backend"
+
 msgctxt "#32004"
-msgid "API token"
+msgid "Server access token"
 msgstr "API-токен"
+
 msgctxt "#32005"
-msgid "Timeout (seconds)"
+msgid "Connection timeout (seconds)"
 msgstr "Таймаут (секунды)"
+
 msgctxt "#32010"
 msgid "Behavior"
 msgstr "Поведение"
+
 msgctxt "#32011"
-msgid "Auto X-Ray on pause"
+msgid "Show X-Ray when I pause"
 msgstr "Автоматически при паузе"
+
 msgctxt "#32012"
-msgid "Pause debounce (ms)"
+msgid "Pause delay (ms)"
 msgstr "Задержка паузы (мс)"
+
+msgctxt "#32013"
+msgid "Picture source"
+msgstr "Источник кадра"
+
+msgctxt "#32014"
+msgid "Screen"
+msgstr "Снимок экрана Kodi (потоки, файл не передаётся)"
+
+msgctxt "#32015"
+msgid "Video file on the server"
+msgstr "Медиафайл (NFS)"
+
 msgctxt "#32020"
 msgid "Display"
 msgstr "Отображение"
+
 msgctxt "#32021"
-msgid "Theme"
+msgid "Panel theme"
 msgstr "Тема"
+
 msgctxt "#32022"
-msgid "Auto"
+msgid "Automatic"
 msgstr "Авто"
+
 msgctxt "#32023"
 msgid "Generic"
 msgstr "Обычная"
+
 msgctxt "#32024"
 msgid "Pellucid"
 msgstr "Pellucid"
+
 msgctxt "#32025"
-msgid "Display mode"
+msgid "Panel layout"
 msgstr "Режим"
+
 msgctxt "#32026"
-msgid "Inline"
+msgid "Next to faces"
 msgstr "У лиц"
+
 msgctxt "#32027"
-msgid "Side panel"
+msgid "Bottom panel"
 msgstr "Боковая панель"
+
 msgctxt "#32028"
-msgid "Show actor"
+msgid "Actor names"
 msgstr "Показывать актёра"
+
 msgctxt "#32029"
-msgid "Show character"
+msgid "Character names"
 msgstr "Показывать персонажа"
+
 msgctxt "#32030"
-msgid "Show portrait"
+msgid "Photos"
 msgstr "Показывать портрет"
+
 msgctxt "#32031"
-msgid "Show unknown faces"
+msgid "Count unmatched faces"
 msgstr "Показывать неизвестные лица"
+
 msgctxt "#32032"
-msgid "Debug overlay"
+msgid "Face outlines"
 msgstr "Отладочный overlay"
+
 msgctxt "#32033"
-msgid "Debug logging"
+msgid "Detailed logging"
 msgstr "Отладочный лог"
 
+msgctxt "#32034"
+msgid "Director and writers"
+msgstr "Показывать режиссёра и сценариста"
+
+msgctxt "#32040"
+msgid "Director"
+msgstr "Режиссёр"
+
+msgctxt "#32041"
+msgid "Writer"
+msgstr "Сценарист"
+
+msgctxt "#32050"
+msgid "Choose X-Ray button"
+msgstr "Назначить клавишу X-Ray"
+
+msgctxt "#32051"
+msgid "Choose what opens X-Ray while watching."
+msgstr "Выберите или нажмите клавишу, открывающую X-Ray во время видео (по умолчанию F5)."
+
+msgctxt "#32052"
+msgid "Photo cache limit"
+msgstr "Портреты на этом устройстве"
+
+msgctxt "#32053"
+msgid "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
+msgstr "Старые портреты удаляются, если их больше этого числа."
+
+msgctxt "#32060"
+msgid "Check faces"
+msgstr "Распознавание"
+
+msgctxt "#32061"
+msgid "Use this device or an X-Ray server on your home network."
+msgstr "Внутренний: на этом устройстве. Внешний: сервер в вашей сети (нужен на Android)."
+
+msgctxt "#32062"
+msgid "On this device"
+msgstr "Внутренний"
+
+msgctxt "#32063"
+msgid "On my home network"
+msgstr "Внешний сервер"
+
+msgctxt "#32064"
+msgid "Custom engine file"
+msgstr "Файл движка"
+
+msgctxt "#32065"
+msgid "Leave blank to use the downloaded engine."
+msgstr "Программа xray-engine. Пусто = папка addon_data."
+
+msgctxt "#32066"
+msgid "TMDb API key"
+msgstr "Ключ TMDb API"
+
+msgctxt "#32067"
+msgid "Get your free key at themoviedb.org under Settings → API."
+msgstr "Ваш бесплатный ключ с themoviedb.org (API Key или API Read Access Token)."
+
+msgctxt "#32068"
+msgid "Local engine port"
+msgstr "Порт движка"
+
+msgctxt "#32069"
+msgid "Download face engine"
+msgstr "Скачать / обновить движок"
+
+msgctxt "#32070"
+msgid "Download or update the engine (about 135 MB)."
+msgstr "Скачивает движок с GitHub (около 135 МБ) и проверяет SHA-256."
+
+msgctxt "#32071"
+msgid "When I select a person"
+msgstr "Страница человека (OK)"
+
+msgctxt "#32072"
+msgid "Choose what OK opens."
+msgstr "Что открывается при выборе человека."
+
+msgctxt "#32073"
+msgid "Kodi library"
+msgstr "Библиотека Kodi"
+
+msgctxt "#32074"
+msgid "POV"
+msgstr "Дополнение POV"
+
+msgctxt "#32075"
+msgid "Nothing"
+msgstr "Ничего"
+
+msgctxt "#32076"
+msgid "Fen"
+msgstr "Fen add-on"
+
+msgctxt "#32077"
+msgid "Umbrella"
+msgstr "Umbrella add-on"
+
+msgctxt "#32080"
+msgid "General"
+msgstr "Общие"
+
+msgctxt "#32081"
+msgid "Engine"
+msgstr "Движок"
+
+msgctxt "#32082"
+msgid "Advanced"
+msgstr "Дополнительно"
+
+msgctxt "#32083"
+msgid "Recognition"
+msgstr "Распознавание"
+
+msgctxt "#32084"
+msgid "Controls"
+msgstr "Управление"
+
+msgctxt "#32085"
+msgid "Also open X-Ray when you press Pause."
+msgstr "Показывать X-Ray при каждой паузе."
+
+msgctxt "#32086"
+msgid "Enter the token set on your X-Ray server."
+msgstr "Токен вашего сервера X-Ray (XRAY_API_TOKEN)."
+
+msgctxt "#32087"
+msgid "Panel"
+msgstr "Панель"
+
+msgctxt "#32088"
+msgid "Change only if port 8789 is busy."
+msgstr ""
+
+msgctxt "#32089"
+msgid "Show how many faces weren’t identified."
+msgstr ""
+
+msgctxt "#32090"
+msgid "Use Screen unless your server can read the video file."
+msgstr ""
+
+msgctxt "#32091"
+msgid "Setup"
+msgstr ""
+
+msgctxt "#32092"
+msgid "Playback"
+msgstr ""
+
+msgctxt "#32093"
+msgid "Home server"
+msgstr ""
+
+msgctxt "#32094"
+msgid "What to show"
+msgstr ""
+
+msgctxt "#32095"
+msgid "Compatibility and troubleshooting"
+msgstr ""
+
+msgctxt "#32096"
+msgid "How long to wait for a reply."
+msgstr ""
+
+msgctxt "#32097"
+msgid "Wait this long after pausing."
+msgstr ""
+
+msgctxt "#32098"
+msgid "Show actor names in the panel."
+msgstr ""
+
+msgctxt "#32099"
+msgid "Show character names in the panel."
+msgstr ""
+
+msgctxt "#32100"
+msgid "Show photos in the panel."
+msgstr ""
+
+msgctxt "#32101"
+msgid "Show director and writers in the panel."
+msgstr ""
+
+msgctxt "#32102"
+msgid "Choose where names appear."
+msgstr ""
+
+msgctxt "#32103"
+msgid "Change the panel’s appearance."
+msgstr ""
+
+msgctxt "#32104"
+msgid "Draw boxes around detected faces."
+msgstr ""
+
+msgctxt "#32105"
+msgid "Record extra troubleshooting details."
+msgstr ""
+
+msgctxt "#32106"
+msgid "Current X-Ray button"
+msgstr ""
+
+msgctxt "#32107"
+msgid "Use “Choose X-Ray button” below to change it."
+msgstr ""
+
+msgctxt "#32108"
+msgid "TMDb Helper"
+msgstr "TMDb Helper"

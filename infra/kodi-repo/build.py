@@ -1,0 +1,56 @@
+"""Build the Kodi repository served by GitHub Pages.
+
+Output layout (Kodi's standard):
+  addons.xml, addons.xml.md5, index.html,
+  zips/<addon id>/<addon id>-<version>.zip, repository.kodi-xray.zip
+"""
+import hashlib
+import os
+import sys
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ADDONS = [ROOT / "kodi-addon" / "script.kodi.xray", ROOT / "infra" / "kodi-repo" / "repository.kodi-xray"]
+SKIP = {"__pycache__", ".pytest_cache"}
+
+
+def build(out: Path) -> None:
+    zips = out / "zips"
+    zips.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for folder in ADDONS:
+        xml_text = (folder / "addon.xml").read_text(encoding="utf-8")
+        root = ET.fromstring(xml_text)
+        addon_id, version = root.get("id"), root.get("version")
+        target = zips / addon_id
+        target.mkdir(exist_ok=True)
+        archive = target / f"{addon_id}-{version}.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+            for path in sorted(folder.rglob("*")):
+                if path.is_dir() or SKIP & set(path.parts) or path.suffix == ".pyc":
+                    continue
+                handle.write(path, Path(addon_id) / path.relative_to(folder))
+        for asset in ("icon.png", "resources/icon.png"):
+            if (folder / asset).is_file():
+                (target / "icon.png").write_bytes((folder / asset).read_bytes())
+                break
+        if addon_id.startswith("repository."):
+            (out / f"{addon_id}.zip").write_bytes(archive.read_bytes())
+        entries.append(xml_text.split("?>", 1)[-1].strip())
+    addons_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<addons>\n' + "\n".join(entries) + "\n</addons>\n"
+    (out / "addons.xml").write_text(addons_xml, encoding="utf-8")
+    (out / "addons.xml.md5").write_text(hashlib.md5(addons_xml.encode("utf-8")).hexdigest(), encoding="utf-8")
+    links = "".join(f'<li><a href="{p.relative_to(out).as_posix()}">{p.name}</a></li>' for p in sorted(out.rglob("*.zip")))
+    (out / "index.html").write_text(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Kodi X-Ray Repository</title></head><body>"
+        "<h1>Kodi X-Ray Repository</h1><p>In Kodi: Settings &gt; File manager &gt; Add source, enter this URL, "
+        "then Add-ons &gt; Install from zip file &gt; repository.kodi-xray.zip.</p>"
+        f"<ul>{links}</ul></body></html>\n",
+        encoding="utf-8",
+    )
+
+
+if __name__ == "__main__":
+    build(Path(sys.argv[1] if len(sys.argv) > 1 else "site"))

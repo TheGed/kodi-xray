@@ -125,3 +125,48 @@ def load_bgr(path: Path) -> np.ndarray:
         raise RuntimeError(f"unable to decode frame {path.name}")
     return image
 
+
+
+def decode_bgr(data: bytes) -> np.ndarray:
+    """Decode an uploaded PNG/JPEG frame; alpha (Kodi PNG screenshots) is dropped."""
+    import cv2
+
+    buffer = np.frombuffer(data, dtype=np.uint8)
+    image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    if image is None or image.size == 0:
+        raise ValueError("uploaded frame is not a decodable PNG or JPEG image")
+    return image
+
+
+def frame_from_upload(data: bytes, pixel_format: str, width: int | None, height: int | None, color: str) -> np.ndarray:
+    """Build a BGR frame for detection from what Kodi sent."""
+    import cv2
+
+    if pixel_format == "bgra":
+        if not width or not height or len(data) != width * height * 4:
+            raise ValueError("raw frame size does not match width and height")
+        image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)[:, :, :3]
+    else:
+        image = decode_bgr(data)
+    if pixel_format == "bgra" and color != "dv_tunnel" and looks_like_dv_tunnel(image):
+        color = "dv_tunnel"
+    if color == "dv_tunnel":
+        # Dolby Vision before reshaping: green holds luma, red/blue hold chroma
+        # and low bits. Use luma only and stretch its compressed PQ range.
+        luma = np.ascontiguousarray(image[:, :, 1])
+        luma = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(luma)
+        return cv2.cvtColor(luma, cv2.COLOR_GRAY2BGR)
+    if color == "hdr":
+        # PQ/HLG frames look flat; equalise lightness, keep colour.
+        lab = cv2.cvtColor(np.ascontiguousarray(image), cv2.COLOR_BGR2LAB)
+        lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(lab[:, :, 0])
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    return np.ascontiguousarray(image)
+
+
+def looks_like_dv_tunnel(image: np.ndarray) -> bool:
+    """A DV frame captured before reshaping has a nearly constant red channel
+    around 128 while green carries the picture (measured on CB1)."""
+    sample = image[::8, ::8]
+    red, green = sample[:, :, 2].astype(np.float32), sample[:, :, 1].astype(np.float32)
+    return float(red.std()) < 4.0 and abs(float(red.mean()) - 128.0) < 10.0 and float(green.std()) > 4.0

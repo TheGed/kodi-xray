@@ -11,13 +11,28 @@ from xray.metadata import CompositeMetadataProvider
 from xray.recognition import OpenCvSFaceBackend
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s operation=gallery-worker %(message)s")
+def run_loop(should_stop) -> None:
+    """Process gallery jobs until should_stop() is true (thread or process)."""
     settings = load_settings()
     database = Database(settings.database.path)
     database.initialize()
     recognizer = OpenCvSFaceBackend(settings)
     builder = GalleryBuilder(settings, database, recognizer, CompositeMetadataProvider(settings))
+    next_maintenance = time.monotonic() + 300  # first pass 5 min after start
+    while not should_stop():
+        if builder.run_one():
+            continue
+        if time.monotonic() >= next_maintenance:
+            try:
+                logging.info("maintenance %s", builder.maintain())
+            except Exception:  # never let housekeeping stop the worker
+                logging.exception("maintenance failed")
+            next_maintenance = time.monotonic() + 86400
+        time.sleep(2)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s operation=gallery-worker %(message)s")
     stopping = False
 
     def stop(_signum, _frame):
@@ -26,10 +41,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    while not stopping:
-        if builder.run_one():
-            continue
-        time.sleep(2)
+    run_loop(lambda: stopping)
 
 
 if __name__ == "__main__":

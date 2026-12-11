@@ -1,0 +1,18 @@
+# Screenshot mode: Kodi sends the paused frame; no path_maps or media roots.
+server: {listen: "0.0.0.0", port: 8787, workers: 1}
+screen: {enabled: true, max_upload_bytes: 16777216}
+media: {max_decode_width: 1920}
+database: {path: "/var/lib/xray/xray.db"}
+recognition:
+  model_dir: "/opt/xray/models"
+  match_threshold: 0.36
+  match_margin: 0.10
+  # Far-away faces: detect from 28 px, but below 42 px only as "possible".
+  min_face_pixels: 28
+  confident_face_pixels: 42
+analysis: {max_faces: 12, cache_window_sec: 0.5}
+metadata:
+  max_cast: 80
+  reference_images_per_actor: 5
+  tvmaze_enabled: true
+debug: {store_frames: false}

@@ -1,0 +1,116 @@
+"""Start page shown when the add-on is opened from the add-on list.
+
+The first row is "Finish setup" while something is missing (TMDb key,
+engine, server) and walks the user through the next step; otherwise it is
+"Status". Ready is only shown after the engine has answered.
+"""
+import json
+import os
+import urllib.request
+
+import xbmc
+import xbmcaddon
+import xbmcgui
+
+from .engine import default_engine_path, engine_asset, internal_supported
+from .keymap import assign_key, current_key
+
+HELP = (
+    "Play a film or episode. Press your X-Ray button ({key}) to see who\u2019s on screen. "
+    "Press Play to continue.\n\n"
+    "Use the arrow keys to pick a person and press OK. What opens is set in Settings \u2192 Playback.\n\n"
+    "The first time you open a title, X-Ray fetches the cast and their photos. The main actors are "
+    "ready after a few seconds; a whole film cast takes about a minute.\n\n"
+    "The percentage shows how similar the face is to the actor\u2019s photos. \u201cPossible\u201d means "
+    "it looks most like that cast member, but not enough to be sure.\n\n"
+    "Frames are checked on this device or on your own server. Nothing is sent to a cloud service."
+)
+
+
+def _healthy(url):
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/v1/health", timeout=2) as response:
+            return bool(json.loads(response.read().decode("utf-8")).get("status"))
+    except Exception:
+        return False
+
+
+def check(addon):
+    """Return (step, text): step is None when ready, else what to do next."""
+    mode = addon.getSetting("engine_mode") or "internal"
+    if mode == "internal" and not internal_supported():
+        return "server", "Android needs an X-Ray server on your home network."
+    if mode == "internal":
+        if not addon.getSetting("tmdb_token"):
+            return "key", "Add your free TMDb API key."
+        path = addon.getSetting("engine_path") or default_engine_path()
+        if not os.path.isfile(path):
+            return ("engine", "Download the face engine (about 135 MB).") if engine_asset() else (
+                "server", "No engine for this device yet: use an X-Ray server.")
+        if _healthy("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789)):
+            return None, "Ready \u00b7 Faces checked on this device."
+        return "starting", "Starting the face engine\u2026"
+    if _healthy(addon.getSetting("backend_url") or ""):
+        return None, "Ready \u00b7 Faces checked on your server."
+    return "server", "Can\u2019t reach your X-Ray server."
+
+
+def ask_key(addon):
+    xbmcgui.Dialog().ok(
+        "TMDb API key",
+        "On your phone or computer, open themoviedb.org \u2192 Settings \u2192 API. "
+        "Enter your API key or Read Access Token on the next screen.",
+    )
+    value = xbmcgui.Dialog().input("TMDb API key", option=xbmcgui.ALPHANUM_HIDE_INPUT).strip()
+    if value:
+        addon.setSetting("tmdb_token", value)  # the service restarts the engine with it
+    return bool(value)
+
+
+def finish_setup(addon, step):
+    if step == "key":
+        ask_key(addon)
+    elif step == "engine":
+        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the face engine (about 135 MB)?",
+                                  nolabel="Later", yeslabel="Download"):
+            from .controller import install_engine
+
+            install_engine()  # the service restarts the engine afterwards
+    elif step == "server":
+        addon.openSettings()
+    elif step == "starting":
+        xbmc.sleep(1500)
+
+
+def show():
+    while True:
+        addon = xbmcaddon.Addon()
+        icon = addon.getAddonInfo("icon")
+        step, status = check(addon)
+        key = current_key()
+        rows = [
+            ("setup" if step else "status", "Finish setup" if step else "Status", status),
+            ("key", "X-Ray button: {}".format(key or "Not set"), "Choose a remote button or keyboard key."),
+            ("help", "How to use X-Ray", "See who\u2019s on screen while you watch."),
+            ("settings", "Settings", "Change recognition, controls or the panel."),
+        ]
+        items = []
+        for _id, label, label2 in rows:
+            item = xbmcgui.ListItem(label, label2)
+            item.setArt({"icon": icon, "thumb": icon})
+            items.append(item)
+        index = xbmcgui.Dialog().select("Kodi X-Ray", items, useDetails=True)
+        if index < 0:
+            return
+        choice = rows[index][0]
+        if choice == "setup":
+            finish_setup(addon, step)
+        elif choice == "key":
+            assign_key()
+            if current_key():
+                xbmcgui.Dialog().ok("Kodi X-Ray", "Play a film or episode, then press {}.".format(current_key()))
+        elif choice == "help":
+            xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
+        elif choice == "settings":
+            addon.openSettings()
+        # "status" just rechecks

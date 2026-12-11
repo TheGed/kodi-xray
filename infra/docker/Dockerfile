@@ -1,0 +1,33 @@
+# Screenshot-mode backend: no media mounts and no ffmpeg needed.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
+    XRAY_CONFIG=/etc/xray/xray.yaml
+
+WORKDIR /opt/xray
+COPY pyproject.toml README.md LICENSE ./
+COPY backend ./backend
+RUN pip install . && useradd --system --uid 10001 --home /var/lib/xray xray \
+    && install -d -o xray -g xray -m 0750 /var/lib/xray
+
+# Pinned OpenCV Zoo models, verified like infra/provisioning/install-models.sh.
+RUN python - <<'PY'
+import hashlib, pathlib, urllib.request
+models = {
+    "face_detection_yunet_2023mar.onnx": (
+        "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    "face_recognition_sface_2021dec.onnx": (
+        "https://huggingface.co/opencv/opencv_zoo/resolve/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+}
+target = pathlib.Path("/opt/xray/models"); target.mkdir(parents=True)
+for name, (url, sha) in models.items():
+    data = urllib.request.urlopen(url, timeout=60).read()
+    assert hashlib.sha256(data).hexdigest() == sha, name
+    (target / name).write_bytes(data)
+PY
+
+USER xray
+EXPOSE 8787
+CMD ["uvicorn", "xray.api.app:app", "--host", "0.0.0.0", "--port", "8787", "--workers", "1", "--no-access-log"]

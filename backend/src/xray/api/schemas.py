@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
+
+from xray.privacy import redact_url
 
 
 class CastMember(BaseModel):
@@ -13,7 +15,10 @@ class CastMember(BaseModel):
 
 
 class MediaPayload(BaseModel):
-    file: str
+    # Screenshot mode sends no file. Anything that does arrive is reduced to
+    # scheme/host/path at parse time, so a stream token never reaches the
+    # database, logs or responses.
+    file: str = ""
     media_type: Literal["movie", "episode", "video", "unknown"] = "unknown"
     title: str | None = None
     year: int | None = None
@@ -23,6 +28,13 @@ class MediaPayload(BaseModel):
     unique_ids: dict[str, str] = Field(default_factory=dict)
     show_unique_ids: dict[str, str] = Field(default_factory=dict)
     cast: list[CastMember] = Field(default_factory=list)
+    director: list[str] = Field(default_factory=list, max_length=20)
+    writer: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("file", mode="before")
+    @classmethod
+    def strip_credentials(cls, value: object) -> object:
+        return redact_url(value) if isinstance(value, str) else value
 
 
 class SessionStartRequest(BaseModel):
@@ -49,6 +61,22 @@ class XRayRequest(BaseModel):
     playback: PlaybackPayload
 
 
+class FrameXRayRequest(XRayRequest):
+    """Paused frame captured by Kodi itself.
+
+    ``pixel_format`` "encoded" is a PNG/JPEG file; "bgra" is the raw buffer from
+    xbmc.RenderCapture (``width`` x ``height`` x 4). ``color`` says how to read
+    it: "dv_tunnel" is a Dolby Vision frame before the player's DV processing,
+    whose green channel carries the luma.
+    """
+
+    image: str = Field(min_length=16, max_length=96 * 1024**2)
+    pixel_format: Literal["encoded", "bgra"] = "encoded"
+    width: int | None = Field(default=None, ge=16, le=7680)
+    height: int | None = Field(default=None, ge=16, le=4320)
+    color: Literal["sdr", "hdr", "dv_tunnel"] = "sdr"
+
+
 class ActorResponse(BaseModel):
     id: str
     name: str
@@ -70,6 +98,13 @@ class PersonResponse(BaseModel):
     accepted: bool
 
 
+class CrewResponse(BaseModel):
+    id: str | None = None
+    name: str
+    job: Literal["Director", "Writer"]
+    image: str | None = None
+
+
 class FrameResponse(BaseModel):
     width: int
     height: int
@@ -83,6 +118,8 @@ class XRayResponse(BaseModel):
     unknown_faces: int
     cache_hit: bool = False
     latency_ms: float
+    source: Literal["file", "screen", "video"] = "file"
+    crew: list[CrewResponse] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):

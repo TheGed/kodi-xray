@@ -123,17 +123,40 @@ class Database:
         except sqlite3.Error:
             return False
 
-    def upsert_media(self, media_key: str, path: Path, duration: float, metadata: dict[str, Any]) -> int:
-        stat = path.stat()
+    def upsert_media(
+        self, media_key: str, path: Path | str, duration: float, metadata: dict[str, Any]
+    ) -> int:
+        """Register a title. ``path`` is a local file (NFS mode) or an opaque
+        label such as ``kodi-screen`` for screenshot mode, which has no file."""
+        if isinstance(path, Path):
+            stat = path.stat()
+            size, mtime_ns = stat.st_size, stat.st_mtime_ns
+        else:
+            size, mtime_ns = 0, 0
         now = time.time()
         with self.connect() as connection:
             connection.execute(
                 """INSERT INTO media(media_key,path,size,mtime_ns,duration,metadata_json,created_at,updated_at)
                    VALUES(?,?,?,?,?,?,?,?)
-                   ON CONFLICT(media_key) DO UPDATE SET metadata_json=excluded.metadata_json,updated_at=excluded.updated_at""",
-                (media_key, str(path), stat.st_size, stat.st_mtime_ns, duration, json.dumps(metadata), now, now),
+                   ON CONFLICT(media_key) DO UPDATE SET metadata_json=json_patch(media.metadata_json,excluded.metadata_json),updated_at=excluded.updated_at""",
+                (media_key, str(path), size, mtime_ns, duration, json.dumps(metadata), now, now),
             )
             return int(connection.execute("SELECT id FROM media WHERE media_key=?", (media_key,)).fetchone()[0])
+
+    def set_media_crew(self, media_id: int, crew: list[dict[str, Any]]) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE media SET metadata_json=json_set(metadata_json,'$.crew',json(?)) WHERE id=?",
+                (json.dumps(crew), media_id),
+            )
+
+    def media_crew(self, media_id: int) -> list[dict[str, Any]] | None:
+        """Stored directors/writers, or None when they were never looked up."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT json_extract(metadata_json,'$.crew') FROM media WHERE id=?", (media_id,)
+            ).fetchone()
+        return json.loads(row[0]) if row and row[0] is not None else None
 
     def upsert_person(self, external_id: str, name: str, aliases: list[str] | None = None) -> int:
         now = time.time()
@@ -359,6 +382,29 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
+    def media_cast(self, media_key: str) -> list[dict[str, Any]] | None:
+        """Whole cast of one title in billing order, or None for an unknown key."""
+        with self.connect() as connection:
+            media = connection.execute("SELECT id FROM media WHERE media_key=?", (media_key,)).fetchone()
+            if media is None:
+                return None
+            rows = connection.execute(
+                """SELECT p.external_id,p.name,p.portrait_path,GROUP_CONCAT(DISTINCT r.role) roles,
+                          MIN(r.id) billing,g.urls_json
+                   FROM roles r JOIN people p ON p.id=r.person_id
+                   LEFT JOIN gallery_jobs g ON g.person_id=p.id AND g.media_id=r.media_id
+                   WHERE r.media_id=? GROUP BY p.id ORDER BY billing""",
+                (media[0],),
+            ).fetchall()
+        cast = []
+        for row in rows:
+            urls = json.loads(row["urls_json"]) if row["urls_json"] else []
+            image = next((url for url in urls if str(url).startswith("https://")), None)
+            roles = [role for role in (row["roles"] or "").split(",") if role]
+            cast.append({"id": row["external_id"], "name": row["name"], "roles": roles,
+                         "portrait": bool(row["portrait_path"]), "image": image})
+        return cast
+
     def portrait(self, external_id: str) -> Path | None:
         with self.connect() as connection:
             row = connection.execute("SELECT portrait_path FROM people WHERE external_id=?", (external_id,)).fetchone()
@@ -394,6 +440,27 @@ class Database:
         with self.connect() as connection:
             cursor = connection.execute("DELETE FROM analyses WHERE created_at < ?", (older_than,))
             return cursor.rowcount
+
+    def prune_stale(self, analyses_before: float, media_before: float) -> dict[str, Any]:
+        """Drop old analyses, titles not opened since media_before, and people
+        left in no title. Returns counts and the orphaned portrait files."""
+        with self.connect() as connection:
+            analyses = connection.execute(
+                "DELETE FROM analyses WHERE created_at < ?", (analyses_before,)
+            ).rowcount
+            media = connection.execute("DELETE FROM media WHERE updated_at < ?", (media_before,)).rowcount
+            orphans = connection.execute(
+                "SELECT id,portrait_path FROM people WHERE id NOT IN (SELECT DISTINCT person_id FROM roles)"
+            ).fetchall()
+            for row in orphans:
+                connection.execute("DELETE FROM person_aliases WHERE person_id=?", (row["id"],))
+                connection.execute("DELETE FROM people WHERE id=?", (row["id"],))
+        return {
+            "analyses": analyses,
+            "media": media,
+            "people": len(orphans),
+            "portraits": [row["portrait_path"] for row in orphans if row["portrait_path"]],
+        }
 
     def invalidate_media(self, media_key: str) -> int:
         with self.connect() as connection:

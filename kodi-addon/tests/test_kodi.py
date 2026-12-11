@@ -10,6 +10,7 @@ import pytest
 def kodi(monkeypatch):
     monkeypatch.setitem(sys.modules, "xbmc", ModuleType("xbmc"))
     monkeypatch.setitem(sys.modules, "xbmcgui", ModuleType("xbmcgui"))
+    monkeypatch.setitem(sys.modules, "xbmcvfs", ModuleType("xbmcvfs"))
     path = Path(__file__).parents[1] / "script.kodi.xray" / "resources" / "lib" / "kodi.py"
     spec = importlib.util.spec_from_file_location("xray_addon_kodi", path)
     module = importlib.util.module_from_spec(spec)
@@ -55,3 +56,80 @@ def test_movie_payload_does_not_query_tv_library(kodi, monkeypatch):
     media = kodi.current_media()
     assert media["unique_ids"] == {"tmdb": "123"}
     assert media["show_unique_ids"] == {}
+
+
+POV_URL = "https://store-9.weur.tb-cdn.earth/dl/1/Show.S05E14.mkv?token=secret-token"
+
+
+def pov_rpc(item):
+    def rpc(method, params=None):
+        if method == "Player.GetActivePlayers":
+            return [{"type": "video", "playerid": 1}]
+        if params and params.get("properties") == ["tvshowid"]:
+            return {"item": {"tvshowid": -1}}  # not a library item
+        if method == "VideoLibrary.GetTVShowDetails":
+            raise AssertionError("POV items have no library show")
+        return {"item": item}
+
+    return rpc
+
+
+def test_pov_episode_ids_are_treated_as_show_ids_and_file_is_not_sent(kodi, monkeypatch):
+    item = {
+        "file": POV_URL, "type": "episode", "showtitle": "Breaking Bad", "season": 5,
+        "episode": 14, "uniqueid": {"imdb": "tt0903747", "tmdb": "1396", "tvdb": "81189"},
+    }
+    monkeypatch.setattr(kodi, "json_rpc", pov_rpc(item))
+    media = kodi.current_media(include_file=False)
+    assert media["file"] == ""
+    assert media["show_unique_ids"] == {"imdb": "tt0903747", "tmdb": "1396", "tvdb": "81189"}
+    assert "secret-token" not in repr(media)
+
+
+def test_pov_movie_keeps_movie_ids(kodi, monkeypatch):
+    item = {"file": POV_URL, "type": "movie", "uniqueid": {"imdb": "tt0068646", "tmdb": 238}}
+    monkeypatch.setattr(kodi, "json_rpc", pov_rpc(item))
+    media = kodi.current_media(include_file=False)
+    assert media["unique_ids"] == {"imdb": "tt0068646", "tmdb": "238"}
+    assert media["show_unique_ids"] == {}
+
+
+def test_capture_video_uses_render_capture_at_video_aspect(kodi):
+    calls = {}
+
+    class Capture:
+        def getAspectRatio(self):
+            return 1.853
+
+        def capture(self, width, height):
+            calls["size"] = (width, height)
+
+        def getImage(self, _timeout):
+            width, height = calls["size"]
+            return bytearray(width * height * 4)
+
+    kodi.xbmc.RenderCapture = Capture
+    data, width, height = kodi.capture_video(1280)
+    assert (width, height) == (1280, 690) and len(data) == 1280 * 690 * 4
+
+
+def test_capture_video_reports_empty_capture(kodi):
+    class Capture:
+        def getAspectRatio(self):
+            return 0
+
+        def capture(self, width, height):
+            pass
+
+        def getImage(self, _timeout):
+            return bytearray()
+
+    kodi.xbmc.RenderCapture = Capture
+    with pytest.raises(kodi.CaptureError):
+        kodi.capture_video()
+
+
+@pytest.mark.parametrize("label,expected", [("dolbyvision", "dv_tunnel"), ("hdr10", "hdr"), ("", "sdr")])
+def test_video_color(kodi, label, expected):
+    kodi.xbmc.getInfoLabel = lambda _name: label
+    assert kodi.video_color() == expected

@@ -206,7 +206,7 @@ def test_tmdb_searches_show_then_uses_episode_credits(tmp_path, monkeypatch):
             external_id="tmdb:1223786",
             name="Emilia Clarke",
             roles=["Daenerys Targaryen"],
-            image_urls=["https://image.tmdb.org/t/p/w500/emilia.jpg"],
+            image_urls=["https://image.tmdb.org/t/p/w300/emilia.jpg"],
         )
     ]
 

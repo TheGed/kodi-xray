@@ -3,7 +3,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import socket
+import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -28,6 +30,31 @@ class GalleryBuilder:
         self.recognizer = recognizer
         self.metadata = metadata
         self.portrait_dir = database.path.parent / "portraits"
+
+    def maintain(self) -> dict[str, Any]:
+        """Daily housekeeping: prune old data and shrink oversized portraits."""
+        import cv2
+
+        db = self.settings.database
+        now = time.time()
+        result = self.database.prune_stale(
+            now - db.analysis_retention_days * 86400, now - db.media_retention_days * 86400
+        )
+        for path in result.pop("portraits"):
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        shrunk = 0
+        if self.portrait_dir.is_dir():
+            for path in self.portrait_dir.glob("*.jpg"):
+                image = cv2.imread(str(path))
+                if image is None or image.shape[1] <= db.portrait_width:
+                    continue
+                cv2.imwrite(str(path), shrink(image, db.portrait_width), [cv2.IMWRITE_JPEG_QUALITY, 85])
+                shrunk += 1
+        result["portraits_shrunk"] = shrunk
+        return result
 
     def run_one(self) -> bool:
         job = self.database.claim_gallery_job()
@@ -59,10 +86,10 @@ class GalleryBuilder:
             )
             urls = [url for url in urls if url not in existing_sources]
             successes = 0
-            for url in urls:
+            failures: list[str] = []
+            for url, image in self._download_batches(urls, lambda: wanted - existing - successes, failures):
                 if existing + successes >= wanted:
                     break
-                image = self._download(url)
                 face, quality, inference_image = self._select_reference_face(image)
                 if face is None:
                     continue
@@ -81,11 +108,34 @@ class GalleryBuilder:
                     person["portrait_path"] = "stored"
                 successes += 1
             if existing + successes == 0:
-                raise RuntimeError("no valid reference faces were available")
+                raise RuntimeError(failures[0] if failures else "no valid reference faces were available")
             self.database.finish_gallery_job(int(job["id"]))
         except Exception as exc:
             self.database.finish_gallery_job(int(job["id"]), str(exc))
         return True
+
+    def _download_batches(self, urls, remaining, failures):
+        """Yield (url, image) in order, downloading as many images at once as
+        faces are still needed. Downloads wait on the network, so running
+        them together cuts most of the per-actor time."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        index = 0
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            while index < len(urls):
+                need = remaining()
+                if need <= 0:
+                    return
+                batch = urls[index : index + min(5, need)]
+                index += len(batch)
+                futures = [pool.submit(self._download, url) for url in batch]
+                for url, future in zip(batch, futures):
+                    try:
+                        image = future.result()
+                    except Exception as exc:  # one bad image must not fail the actor
+                        failures.append(str(exc))
+                        continue
+                    yield url, image
 
     def _download(self, url: str) -> np.ndarray:
         import cv2
@@ -167,6 +217,17 @@ class GalleryBuilder:
         safe_name = "".join(character if character.isalnum() else "_" for character in external_id)
         self.portrait_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
         target = self.portrait_dir / f"{safe_name}.jpg"
-        cv2.imwrite(str(target), image, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        # The panel shows portraits at about 68x102; keep a small copy only.
+        cv2.imwrite(str(target), shrink(image, self.settings.database.portrait_width),
+                    [cv2.IMWRITE_JPEG_QUALITY, 85])
         target.chmod(0o640)
         self.database.set_portrait(person_id, target)
+
+
+def shrink(image: np.ndarray, width: int) -> np.ndarray:
+    import cv2
+
+    height, current = image.shape[:2]
+    if current <= width:
+        return image
+    return cv2.resize(image, (width, max(1, round(height * width / current))), interpolation=cv2.INTER_AREA)

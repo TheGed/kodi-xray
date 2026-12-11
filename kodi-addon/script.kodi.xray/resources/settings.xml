@@ -1,51 +1,142 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <settings version="1">
   <section id="script.kodi.xray">
-    <category id="network" label="32001">
-      <group id="1">
-        <setting id="backend_url" type="string" label="32002" help="32003">
-          <default>http://10.42.42.6:8787</default>
-          <control type="edit" format="string"><heading>32002</heading></control>
+    <!-- Levels: 0 basic, 1 standard (Kodi's default view), 2 advanced, 4 hidden. -->
+    <category id="general" label="32091">
+      <group id="1" label="32083">
+        <setting id="engine_mode" type="string" label="32060" help="32061">
+          <level>0</level>
+          <default>internal</default>
+          <constraints><options><option label="32062">internal</option><option label="32063">external</option></options></constraints>
+          <control type="list" format="string"/>
         </setting>
-        <setting id="api_token" type="string" label="32004">
+        <setting id="tmdb_token" type="string" label="32066" help="32067">
+          <level>0</level>
           <default/>
           <constraints><allowempty>true</allowempty></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
+          <control type="edit" format="string"><heading>32066</heading><hidden>true</hidden></control>
+        </setting>
+        <setting id="download_engine" type="action" label="32069" help="32070">
           <level>0</level>
+          <data>RunScript(script.kodi.xray,download_engine)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="engine_path" type="path" label="32064" help="32065">
+          <level>2</level>
+          <default/>
+          <constraints><allowempty>true</allowempty><writable>false</writable></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
+          <control type="button" format="file"><heading>32064</heading></control>
+        </setting>
+        <setting id="engine_port" type="integer" label="32068" help="32088">
+          <level>2</level>
+          <default>8789</default>
+          <constraints><minimum>1024</minimum><maximum>65535</maximum></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
+          <control type="edit" format="integer"><heading>32068</heading></control>
+        </setting>
+      </group>
+      <group id="2" label="32093">
+        <setting id="backend_url" type="string" label="32002" help="32003">
+          <level>0</level>
+          <default>http://127.0.0.1:8787</default>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
+          <control type="edit" format="string"><heading>32002</heading></control>
+        </setting>
+        <setting id="api_token" type="string" label="32004" help="32086">
+          <level>0</level>
+          <default/>
+          <constraints><allowempty>true</allowempty></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="edit" format="string"><heading>32004</heading><hidden>true</hidden></control>
         </setting>
-        <setting id="timeout" type="integer" label="32005">
-          <default>5</default>
+        <setting id="timeout" type="integer" label="32005" help="32096">
+          <level>2</level>
+          <default>10</default>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="edit" format="integer"><heading>32005</heading></control>
+        </setting>
+        <setting id="default_key_done" type="boolean" label="32005">
+          <level>4</level>
+          <default>false</default>
+          <control type="toggle"/>
         </setting>
       </group>
     </category>
-    <category id="behavior" label="32010">
-      <group id="1">
-        <setting id="auto_pause" type="boolean" label="32011"><default>true</default><control type="toggle"/></setting>
-        <setting id="pause_debounce_ms" type="integer" label="32012">
+    <category id="behavior" label="32092">
+      <group id="1" label="32084">
+        <setting id="key_name" type="string" label="32106" help="32107">
+          <level>0</level>
+          <default>F5</default>
+          <enable>false</enable>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><heading>32106</heading></control>
+        </setting>
+        <setting id="assign_key" type="action" label="32050" help="32051">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,assign_key)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="person_page" type="string" label="32071" help="32072">
+          <level>0</level>
+          <default>library</default>
+          <constraints><options><option label="32073">library</option><option label="32074">pov</option><option label="32076">fen</option><option label="32077">umbrella</option><option label="32108">tmdbhelper</option><option label="32075">none</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="auto_pause" type="boolean" label="32011" help="32085">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="pause_debounce_ms" type="integer" label="32012" help="32097">
+          <level>2</level>
           <default>350</default>
+          <dependencies><dependency type="visible" setting="auto_pause">true</dependency></dependencies>
           <control type="edit" format="integer"><heading>32012</heading></control>
         </setting>
       </group>
     </category>
-    <category id="display" label="32020">
-      <group id="1">
-        <setting id="theme" type="string" label="32021">
+    <category id="display" label="32087">
+      <group id="1" label="32094">
+        <setting id="show_actor" type="boolean" label="32028" help="32098"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="show_character" type="boolean" label="32029" help="32099"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="show_portrait" type="boolean" label="32030" help="32100"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="show_crew" type="boolean" label="32034" help="32101"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="show_unknown" type="boolean" label="32031" help="32089"><level>1</level><default>false</default><control type="toggle"/></setting>
+        <setting id="portrait_cache_max" type="integer" label="32052" help="32053">
+          <level>0</level>
+          <default>100</default>
+          <constraints><minimum>10</minimum><step>10</step><maximum>2000</maximum></constraints>
+          <control type="slider" format="integer"><popup>false</popup></control>
+        </setting>
+      </group>
+    </category>
+    <category id="advanced" label="32082">
+      <group id="1" label="32095">
+        <setting id="frame_source" type="string" label="32013" help="32090">
+          <level>2</level>
+          <default>screen</default>
+          <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="display_mode" type="string" label="32025" help="32102">
+          <level>2</level>
+          <default>side</default>
+          <constraints><options><option label="32022">auto</option><option label="32026">inline</option><option label="32027">side</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="theme" type="string" label="32021" help="32103">
+          <level>2</level>
           <default>auto</default>
           <constraints><options><option label="32022">auto</option><option label="32023">generic</option><option label="32024">pellucid</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
-        <setting id="display_mode" type="string" label="32025">
-          <default>auto</default>
-          <constraints><options><option label="32022">auto</option><option label="32026">inline</option><option label="32027">side</option></options></constraints>
-          <control type="list" format="string"/>
-        </setting>
-        <setting id="show_actor" type="boolean" label="32028"><default>true</default><control type="toggle"/></setting>
-        <setting id="show_character" type="boolean" label="32029"><default>true</default><control type="toggle"/></setting>
-        <setting id="show_portrait" type="boolean" label="32030"><default>false</default><control type="toggle"/></setting>
-        <setting id="show_unknown" type="boolean" label="32031"><default>false</default><control type="toggle"/></setting>
-        <setting id="debug_overlay" type="boolean" label="32032"><default>false</default><control type="toggle"/></setting>
-        <setting id="debug_logging" type="boolean" label="32033"><default>false</default><control type="toggle"/></setting>
+        <setting id="debug_overlay" type="boolean" label="32032" help="32104"><level>2</level><default>false</default><control type="toggle"/></setting>
+        <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>2</level><default>false</default><control type="toggle"/></setting>
       </group>
     </category>
   </section>

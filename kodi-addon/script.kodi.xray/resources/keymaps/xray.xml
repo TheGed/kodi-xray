@@ -1,0 +1,12 @@
+<!-- Copy to userdata/keymaps/. F5 during fullscreen video pauses at once, grabs
+     the paused frame and shows the X-RAY panel; F5 again resumes playback.
+     The mapping is global because the panel takes keys through its own
+     dialog; outside fullscreen video the service ignores it.
+     SetProperty signals the running service directly. -->
+<keymap>
+  <global>
+    <keyboard>
+      <f5>SetProperty(XRay.Manual,true,home)</f5>
+    </keyboard>
+  </global>
+</keymap>

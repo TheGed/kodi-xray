@@ -1,48 +1,129 @@
-# Kodi X-Ray
+# Kodi X-Ray: screen-mode fork
 
-Kodi X-Ray is a local, LAN-only face-to-cast recognizer for Kodi 21/22. When
-playback is paused, the addon sends only the media path and timestamp to a
-self-hosted backend. The backend reads the same media file, extracts temporary
-frames, compares detected faces only with the current title's cast, and returns
-normalized face coordinates. The Kodi addon renders a transparent overlay and
-closes it immediately on resume.
+Press one key while watching anything in Kodi and see **who is on screen**:
+actor, character, a small portrait and a match score, plus the director and
+writers. Pick anyone to see what else they are in, or browse the whole cast.
 
-Version `0.1.0` provides:
+This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray).
+Many thanks to its authors: the face-recognition backend, the matching logic,
+the TMDb/TVmaze metadata providers and the original add-on all come from that
+project. This fork adds a way to use it with **any** video source.
 
-- a FastAPI backend, SQLite WAL cache, gallery worker and `xrayctl`;
-- secure configurable NFS path mapping and short-lived frame extraction;
-- pluggable face recognition with OpenCV YuNet + SFace as the baseline;
-- conservative threshold-and-margin matching with multi-frame evidence;
-- a pure-Python Kodi addon with generic and Pellucid adapters;
-- reproducible unprivileged Proxmox LXC provisioning and rollback tooling.
+> **Built with AI.** The changes in this fork (code, tests and
+> documentation) were written with [Claude Code](https://claude.com/claude-code)
+> (Anthropic). The bottom-panel layout, the All cast view and the
+> similarity-score display were designed with OpenAI Codex. Everything was
+> directed and tested by the maintainer on real hardware.
 
-The backend never uploads frames or embeddings. It has no OpenAI or cloud AI
-dependency. When `XRAY_TMDB_TOKEN` is configured, TMDb is the primary source
-for episode-specific credits and reference images. TVmaze supplements missing
-cast and portraits, and remains the fallback when TMDb is unavailable. Provider
-IDs and verified alternative names are linked to one local person, preserving
-existing embeddings instead of creating competing identities. Additional
-portraits are fetched by the worker, not on the playback request path.
+## What this fork adds
 
-Metadata and images are provided by [TMDB](https://www.themoviedb.org/) and
-[TVmaze](https://www.tvmaze.com/). This product uses the TMDB API but is not
-endorsed or certified by TMDB.
+- **Screen mode.** Upstream reads the media file on the server through an NFS
+  path. This fork captures the paused video frame inside Kodi instead
+  (`xbmc.RenderCapture`, about 20 ms, video only, no on-screen menus). Library
+  files, add-on streams and debrid links all work. The stream URL and any
+  token in it never leave the Kodi device; titles are identified by their
+  TMDb/IMDb IDs.
+- **One key.** F5 by default; any key or remote colour button can be
+  assigned from the add-on settings. It pauses at once, captures, and shows
+  the panel. Press it again (or Play) to continue watching.
+- **Bottom panel.** "On screen" cards (portrait, actor in large type,
+  character underneath, similarity score), "Crew" cards (Director, Writer, or
+  "Director & Writer" on one card), and an **All cast** view in billing order
+  (pages of 12). Navigate with the arrow keys and press OK on a person to
+  see your library's films and shows with them, or, if you choose so in the
+  settings, their page in POV or Fen, or their films in Umbrella or TMDb Helper.
+- **Possible matches.** When a face scores below the match threshold, the
+  closest cast member is still shown, labelled *Possible*, with a dimmed
+  portrait and a warning-coloured score.
+- **Dolby Vision.** Frames captured before DV processing are detected and
+  converted from their luma channel.
+- **Internal or external engine.** The add-on can start the recognition
+  engine on the Kodi device itself (no Docker, listens on 127.0.0.1 only), or
+  use a server on your network.
+- **Housekeeping.** Small portraits, a configurable portrait cache on the
+  Kodi device (100 by default), and daily pruning on the engine side.
 
-## Development
+## Where it runs
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -e '.[test]'
-cp infra/config/xray.example.yaml /tmp/xray.yaml
-XRAY_CONFIG=/tmp/xray.yaml XRAY_API_TOKEN=development-only-token \
-  .venv/bin/uvicorn xray.api.app:app --reload
-.venv/bin/pytest
-```
+| Kodi platform | On this device (engine inside Kodi's device) | On my home network (engine on a server) |
+|---|---|---|
+| LibreELEC / CoreELEC, x86-64 | ✅ Tested on LibreELEC 13 (Intel i5-7200U): ready in 2 s, ~0.3 s per 1080p frame, ~375 MB RAM | ✅ |
+| LibreELEC / CoreELEC, ARM (Raspberry Pi, Amlogic boxes) | ⏳ Needs an ARM build of the engine (not published yet) | ✅ |
+| Linux desktop, x86-64 | ✅ Same engine as LibreELEC (not separately tested) | ✅ |
+| Windows | ⏳ Needs a Windows build of the engine (not published yet) | ✅ |
+| macOS | ⏳ Needs a macOS build of the engine (not published yet) | ✅ |
+| Android TV, Fire TV, Shield, Android phones/tablets (Kodi APK) | ❌ Android does not allow apps to run downloaded programs | ✅ |
+| Apple TV / iOS | ❌ | ✅ |
 
-Models are deliberately excluded from Git. See
-[`docs/recognition.md`](docs/recognition.md) and
-[`infra/provisioning/install-models.sh`](infra/provisioning/install-models.sh).
+The external server runs with Docker Compose, plain Python + systemd, or on
+Windows; see [`docs/install.md`](docs/install.md). Tested: Debian 12 with
+Docker.
 
-Deployment and rollback are documented in
-[`docs/deployment.md`](docs/deployment.md) and
-[`docs/uninstall.md`](docs/uninstall.md).
+Pure-Python recognition inside Kodi is not practical: Kodi's Python has no
+NumPy or OpenCV, and the same neural networks in plain Python would take tens
+of seconds to minutes per face.
+
+## How well it recognises people
+
+- Recent films and series: works well. Correct matches typically score
+  50–80 %.
+- Old films: weaker. Reference photos come from TMDb profiles, which mostly
+  show the actors today, so a 1974 face scores around 20–35 % and appears as
+  *Possible* at best.
+- Small or distant faces are detected from about 28 px, but anything under
+  42 px is only ever shown as *Possible*.
+- Each recognition uses a single paused frame.
+
+The score is the cosine similarity between the face and the actor's
+reference photos. It is not a probability.
+
+## Setup in short
+
+1. Add the repository (once). Updates then install automatically, like any
+   other Kodi repository:
+   - *Settings > System > Add-ons*: turn on **Unknown sources** (Kodi asks
+     this for every add-on installed from a zip).
+   - *Settings > File manager > Add source*, enter
+     `https://theged.github.io/kodi-xray/` and name it `kodi-xray`.
+   - *Settings > Add-ons > Install from zip file > kodi-xray >
+     repository.kodi-xray.zip*.
+   - *Install from repository > Kodi X-Ray Repository > Program add-ons >
+     Kodi X-Ray*.
+2. Open the add-on. Its start page shows **Finish setup** until everything is
+   ready:
+   - your own free **TMDb API key** from
+     [themoviedb.org](https://www.themoviedb.org/settings/api), either the short
+     API Key or the long API Read Access Token;
+   - the face engine download (about 135 MB, checked with SHA-256) when faces
+     are checked **on this device**. On Android choose **On my home network**
+     in *Settings → Setup* and enter your server's address and token.
+3. The X-Ray button is **F5**; change it on the start page or in
+   *Settings → Playback*.
+4. Play something and press the X-Ray button.
+
+The first time you open a title, the engine fetches the cast and five
+reference photos per actor. The leading actors are ready after a few seconds;
+a full film cast takes about a minute.
+
+Full instructions: [`docs/install.md`](docs/install.md).
+
+## Status
+
+Early and in active development. Not yet published:
+
+- engine builds for ARM, Windows and macOS.
+
+Issues and pull requests are welcome.
+
+## Credits and licence
+
+- Original project: [Zewkin/kodi-xray](https://github.com/Zewkin/kodi-xray), MIT licence.
+- This fork: written with Claude Code (Anthropic); panel and score design
+  with OpenAI Codex. MIT licence, see [`LICENSE`](LICENSE).
+- Face models: [OpenCV Zoo](https://github.com/opencv/opencv_zoo) YuNet and SFace.
+- Metadata and images: [TMDB](https://www.themoviedb.org/) and
+  [TVmaze](https://www.tvmaze.com/). This product uses the TMDB API but is not
+  endorsed or certified by TMDB.
+
+The upstream README with the original NFS/file mode and the Proxmox LXC
+deployment is kept in [`docs/upstream-readme.md`](docs/upstream-readme.md).

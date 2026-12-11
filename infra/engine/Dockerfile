@@ -1,0 +1,36 @@
+# Builds the self-contained "Internal" engine for the Kodi add-on:
+# Python + OpenCV + the two face models in one folder (no Docker needed to run).
+# Built on Debian bookworm (glibc 2.36), so it runs on newer glibc systems
+# such as LibreELEC 12/13 and current desktop Linux.
+FROM python:3.12-slim-bookworm AS build
+ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /src
+COPY pyproject.toml README.md LICENSE ./
+COPY backend ./backend
+COPY infra/engine/entry.py ./entry.py
+RUN apt-get update && apt-get install -y --no-install-recommends binutils && rm -rf /var/lib/apt/lists/* \
+ && pip install . pyinstaller==6.*
+RUN python - <<'PY'
+import hashlib, pathlib, urllib.request
+models = {
+    "face_detection_yunet_2023mar.onnx": (
+        "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    "face_recognition_sface_2021dec.onnx": (
+        "https://huggingface.co/opencv/opencv_zoo/resolve/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+}
+target = pathlib.Path("/src/models"); target.mkdir()
+for name, (url, sha) in models.items():
+    data = urllib.request.urlopen(url, timeout=60).read()
+    assert hashlib.sha256(data).hexdigest() == sha, name
+    (target / name).write_bytes(data)
+PY
+RUN pyinstaller --noconfirm --clean --onedir --name xray-engine \
+      --add-data /src/models:models \
+      --collect-submodules xray --collect-submodules uvicorn \
+      --exclude-module tkinter entry.py \
+ && tar -C dist -czf /xray-engine-linux-$(uname -m).tar.gz xray-engine
+
+FROM scratch
+COPY --from=build /xray-engine-linux-*.tar.gz /

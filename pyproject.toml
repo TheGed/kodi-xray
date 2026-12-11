@@ -25,6 +25,7 @@ test = ["pytest>=8,<9", "pytest-cov>=5,<7"]
 [project.scripts]
 xrayctl = "xray.cli:main"
 xray-worker = "xray.worker:main"
+xray-engine = "xray.engine:main"
 
 [tool.setuptools]
 package-dir = {"" = "backend/src"}

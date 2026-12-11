@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
 import logging
@@ -10,11 +12,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 from xray import __version__
 from xray.api.schemas import (
+    FrameXRayRequest,
     HealthResponse,
     SessionStartRequest,
     SessionStartResponse,
@@ -29,7 +33,7 @@ from xray.recognition import OpenCvSFaceBackend
 from xray.recognition.analyzer import SceneAnalyzer
 
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
+logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
 logger = logging.getLogger("xray.api")
 
 
@@ -107,6 +111,8 @@ def _checks() -> dict[str, object]:
             "error": getattr(svc.recognizer, "load_error", None),
         },
         "media": media_checks,
+        "file_mode": bool(svc.settings.path_maps),
+        "screen_mode": svc.settings.screen.enabled,
         "ffmpeg": Path(svc.settings.media.ffmpeg).is_file(),
         "ffprobe": Path(svc.settings.media.ffprobe).is_file(),
     }
@@ -122,7 +128,9 @@ def health() -> dict:
 @app.get("/api/v1/ready", response_model=HealthResponse)
 def ready():
     checks = _checks()
-    okay = bool(checks["db"] and checks["ffmpeg"] and checks["ffprobe"])
+    # ffmpeg is only needed when frames are read from files (NFS mode).
+    tools = not checks["file_mode"] or (checks["ffmpeg"] and checks["ffprobe"])
+    okay = bool(checks["db"] and tools)
     okay = okay and bool(checks["model"]["ready"])
     okay = okay and all(item["readable"] for item in checks["media"])
     payload = {"status": "ready" if okay else "not-ready", "version": __version__, "checks": checks}
@@ -137,6 +145,25 @@ def ready():
 )
 def session_start(request: SessionStartRequest) -> dict:
     svc = services()
+    if not svc.settings.path_maps or not request.media.file.lower().startswith("nfs://"):
+        if not svc.settings.screen.enabled:
+            raise HTTPException(status_code=422, detail="screen mode is disabled")
+        media_id, media_key = svc.analyzer.register_screen_media(
+            request.media, cast_from_metadata=False
+        )
+        # Same as file mode: merge Kodi's cast with TMDb/TVmaze credits once per
+        # playback start; the worker then fetches extra reference portraits.
+        svc.analyzer.sync_metadata_cast(media_id, svc.metadata.get_cast(request.media))
+        svc.database.set_media_crew(media_id, svc.metadata.get_crew(request.media))
+        gallery_ready, gallery_queued = svc.database.gallery_counts(
+            media_id, svc.recognizer.model_id, svc.recognizer.model_version
+        )
+        return {
+            "state": "accepted",
+            "media_key": media_key,
+            "gallery_ready": gallery_ready,
+            "gallery_queued": gallery_queued,
+        }
     resolved = svc.resolver.resolve(request.media.file)
     probe = svc.extractor.probe(resolved.path)
     media_key = resolved.media_key(probe.duration)
@@ -179,12 +206,45 @@ async def xray(request: XRayRequest) -> dict:
     return result
 
 
+@app.post("/api/v1/xray/frame", response_model=XRayResponse, dependencies=[Depends(require_auth)])
+async def xray_frame(request: FrameXRayRequest) -> dict:
+    """Analyse a frame Kodi captured itself; no media file or URL is involved."""
+    svc = services()
+    if not svc.settings.screen.enabled:
+        raise HTTPException(status_code=422, detail="screen mode is disabled")
+    try:
+        image = base64.b64decode(request.image, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="image is not valid base64") from exc
+    if len(image) > svc.settings.screen.max_upload_bytes:
+        raise HTTPException(status_code=413, detail="image is too large")
+    svc.metrics["requests"] += 1
+    try:
+        result = await run_in_threadpool(svc.analyzer.analyze_frame, request, image)
+    except ValueError as exc:
+        svc.metrics["errors"] += 1
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        svc.metrics["errors"] += 1
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    svc.metrics["cache_hits" if result["cache_hit"] else "cache_misses"] += 1
+    return result
+
+
 @app.get("/api/v1/people/{person_id:path}/portrait", dependencies=[Depends(require_auth)])
 def portrait(person_id: str):
     path = services().database.portrait(person_id)
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="portrait unavailable")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/v1/media/{media_key}/cast", dependencies=[Depends(require_auth)])
+def media_cast(media_key: str) -> dict:
+    cast = services().database.media_cast(media_key)
+    if cast is None:
+        raise HTTPException(status_code=404, detail="unknown media")
+    return {"cast": cast}
 
 
 @app.get("/api/v1/metrics", dependencies=[Depends(require_auth)])
@@ -196,3 +256,14 @@ def metrics() -> dict:
 @app.exception_handler(PathResolutionError)
 def path_error(_request: Request, exc: PathResolutionError):
     return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+
+@app.exception_handler(RequestValidationError)
+def validation_error(_request: Request, exc: RequestValidationError):
+    # FastAPI's default body echoes the rejected input, which could contain a
+    # stream URL or a whole image. Return only where and why it failed.
+    errors = [
+        {"loc": [str(part) for part in error.get("loc", ())], "msg": error.get("msg", "invalid")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})

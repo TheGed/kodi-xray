@@ -1,5 +1,8 @@
+import base64
 import hashlib
+import json
 import os
+import urllib.parse
 import queue
 import threading
 import time
@@ -11,12 +14,25 @@ import xbmcgui
 import xbmcvfs
 
 from .api import ApiError, XRayApi
-from .kodi import active_video_player_id, current_media, kodi_version, platform_name, playback_position
+from .keymap import current_key, install_default_key, sync_key_name
+from .engine import Engine, download_engine, engine_asset, internal_supported
+from .kodi import (
+    CaptureError,
+    active_video_player_id,
+    capture_video,
+    current_media,
+    json_rpc,
+    video_color,
+    kodi_version,
+    platform_name,
+    playback_position,
+)
 from .overlay import create_overlay
 from .theme import load_adapter
 
 
 HOME = xbmcgui.Window(10000)
+ENGINE = Engine()
 
 
 class Controller:
@@ -27,6 +43,9 @@ class Controller:
         self.due_at = None
         self.results = queue.Queue()
         self.overlay = None
+        self.last_people = []
+        self.last_crew = []
+        self._suppress_pause = False
         self._set_state("idle", active=False, count=0)
 
     def _client_id(self):
@@ -37,17 +56,58 @@ class Controller:
         api_token = self.addon.getSetting("api_token")
         if api_token == "__not_configured__":
             api_token = ""
+        backend_url = self.addon.getSetting("backend_url").rstrip("/")
+        if self.engine_mode() == "internal":
+            backend_url, api_token = ENGINE.url, ENGINE.token
         return {
-            "backend_url": self.addon.getSetting("backend_url").rstrip("/"),
+            "backend_url": backend_url,
             "api_token": api_token,
             "timeout": float(self.addon.getSetting("timeout") or 5),
-            "display_mode": self.addon.getSetting("display_mode") or "auto",
+            "display_mode": self.addon.getSetting("display_mode") or "side",
             "show_actor": self._bool_setting("show_actor", True),
             "show_character": self._bool_setting("show_character", True),
             "show_portrait": self._bool_setting("show_portrait", False),
             "show_unknown": self._bool_setting("show_unknown", False),
             "debug": self._bool_setting("debug_overlay", False),
+            # "screen": frames come from Kodi screenshots and no file/URL is sent
+            # (works for add-on streams); "file": upstream NFS mode.
+            "frame_source": self.addon.getSetting("frame_source") or "screen",
+            "person_page": self.addon.getSetting("person_page") or "library",
+            "key_name": current_key(),
+            "portrait_cache_max": int(self.addon.getSetting("portrait_cache_max") or 100),
         }
+
+    def engine_mode(self):
+        mode = self.addon.getSetting("engine_mode") or "internal"
+        return "external" if mode == "external" or not internal_supported() else "internal"
+
+    def start_engine(self):
+        """Start the internal engine (if selected) and wait for it in the background."""
+        self.addon = xbmcaddon.Addon()
+        if self.engine_mode() != "internal":
+            ENGINE.stop()
+            if (self.addon.getSetting("engine_mode") or "internal") == "internal":
+                self._notify("Internal engine isn't available here; set an external server", warning=True)
+            return
+        port = int(self.addon.getSetting("engine_port") or 8789)
+        error = ENGINE.start(self.addon.getSetting("engine_path"), port, self.addon.getSetting("tmdb_token"))
+        if error and not self.addon.getSetting("engine_path") and engine_asset():
+            if xbmcgui.Dialog().yesno("Kodi X-Ray", "The recognition engine (about 135 MB) is not installed yet. Download it now?"):
+                error = install_engine() or ENGINE.start("", port, self.addon.getSetting("tmdb_token"))
+        if error:
+            xbmc.log("Kodi X-Ray: {}".format(error), xbmc.LOGWARNING)
+            self._notify("Engine not available: see Settings", warning=True)
+            return
+
+        def ready():
+            if ENGINE.wait_ready():
+                self._notify("Engine ready", duration=1500)
+                if active_video_player_id() is not None:
+                    self.session_start()
+            else:
+                self._notify("Engine failed to start (engine.log)", warning=True)
+
+        threading.Thread(target=ready, name="kodi-xray-engine", daemon=True).start()
 
     def _bool_setting(self, setting_id, default):
         value = self.addon.getSetting(setting_id)
@@ -55,8 +115,11 @@ class Controller:
             return default
         return value.strip().lower() in ("true", "1", "yes", "on")
 
+    def screen_mode(self):
+        return self.settings()["frame_source"] != "file"
+
     def session_start(self):
-        media = current_media()
+        media = current_media(include_file=not self.screen_mode())
         if not media:
             return
         payload = {
@@ -68,8 +131,12 @@ class Controller:
         self._spawn("session", self.generation, "/api/v1/session/start", payload)
 
     def pause(self, manual=False):
+        if self._suppress_pause and not manual:
+            # Pause issued by the X-Ray key itself; the frame is already captured.
+            self._suppress_pause = False
+            return
         self.close_overlay()
-        if not manual and not self._bool_setting("auto_pause", True):
+        if not manual and not self._bool_setting("auto_pause", False):
             return
         self.generation += 1
         debounce = 0 if manual else int(self.addon.getSetting("pause_debounce_ms") or 350)
@@ -91,9 +158,12 @@ class Controller:
         self.resume()
 
     def tick(self):
+        if HOME.getProperty("XRay.RestartEngine") == "true":
+            HOME.clearProperty("XRay.RestartEngine")
+            self.start_engine()
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
-            self.pause(manual=True)
+            self.manual_trigger()
         if self.overlay and not xbmc.getCondVisibility(load_adapter().visibility_condition()):
             self.close_overlay()
         if self.due_at is not None and time.monotonic() >= self.due_at:
@@ -105,18 +175,77 @@ class Controller:
             except queue.Empty:
                 break
             if kind == "session":
-                if not error:
+                if error:
+                    xbmc.log("Kodi X-Ray: session start failed: {}".format(error), xbmc.LOGWARNING)
+                    self._notify("Face recognition unavailable", warning=True)
+                else:
                     HOME.setProperty("XRay.Ready", "true")
+                    total = (result or {}).get("gallery_ready", 0) + (result or {}).get("gallery_queued", 0)
+                    self._notify("Ready · {} cast".format(total) if total else "Ready")
                 continue
             if generation != self.generation or not xbmc.getCondVisibility("Player.Paused"):
                 continue
             if error:
+                xbmc.log("Kodi X-Ray: request failed: {}".format(error), xbmc.LOGWARNING)
                 self._set_state("unavailable", active=False, count=0)
-                xbmcgui.Dialog().notification("X-RAY", "Unavailable", xbmcgui.NOTIFICATION_WARNING, 1800, False)
+                self._notify("Face analysis failed", warning=True)
                 continue
+            found = result.get("people", [])
+            people = sum(1 for person in found if person.get("accepted", True))
+            possible = len(found) - people
+            unknown = result.get("unknown_faces", 0)
+            if people or possible:
+                parts = []
+                if people:
+                    parts.append("1 person recognised" if people == 1 else "{} people recognised".format(people))
+                if possible:
+                    parts.append("{} possible".format(possible))
+                self._notify(" · ".join(parts))
+            elif unknown:
+                self._notify("No faces recognised")
+            else:
+                self._notify("No faces found")
             self._show(result)
 
+    def _notify(self, message, warning=False, duration=None):
+        icon = xbmcgui.NOTIFICATION_WARNING if warning else xbmcgui.NOTIFICATION_INFO
+        duration = duration or (3000 if warning else 1800)
+        xbmcgui.Dialog().notification("X-RAY", message, icon, duration, False)
+
+    def manual_trigger(self):
+        """X-Ray key: first press pauses and shows who is on screen; a second
+        press while the panel is up resumes playback. People are chosen on
+        the panel itself with the arrows and OK."""
+        if self.overlay:
+            # Panel already up: the X-Ray key resumes playback.
+            self.close_overlay()
+            if xbmc.getCondVisibility("Player.Paused"):
+                xbmc.Player().pause()
+            return
+        if active_video_player_id() is None or not xbmc.getCondVisibility("VideoPlayer.IsFullscreen"):
+            return
+        self.close_overlay()
+        # The seek bar/OSD would hide the panel at once; the capture is
+        # video-only, so closing it does not change the frame.
+        for osd in ("videoosd", "seekbar"):
+            if xbmc.getCondVisibility("Window.IsActive({})".format(osd)):
+                xbmc.executebuiltin("Dialog.Close({},true)".format(osd))
+        if not xbmc.getCondVisibility("Player.Paused"):
+            self._suppress_pause = True
+            xbmc.Player().pause()
+            xbmc.Monitor().waitForAbort(0.15)  # let the paused frame settle
+        if not self.screen_mode():
+            self.pause(manual=True)
+            return
+        self.generation += 1
+        self.due_at = None
+        self._notify("Capturing frame…", duration=800)
+        self._capture_and_send()
+
     def _request_scene(self):
+        if self.screen_mode():
+            self._capture_and_send()
+            return
         media = current_media()
         if not media:
             return
@@ -128,6 +257,162 @@ class Controller:
         self._set_state("analyzing", active=False, count=0)
         self._spawn("xray", self.generation, "/api/v1/xray", payload)
 
+    def _capture_and_send(self):
+        try:
+            image, width, height = capture_video()
+        except (CaptureError, RuntimeError) as exc:
+            xbmc.log("Kodi X-Ray: {}".format(exc), xbmc.LOGWARNING)
+            self._set_state("unavailable", active=False, count=0)
+            self._notify("Couldn\u2019t capture the frame", warning=True)
+            return
+        media = current_media(include_file=False)
+        if not media:
+            return
+        payload = {
+            "client_id": self.client_id,
+            "media": media,
+            "playback": {"position": playback_position()},
+            "image": base64.b64encode(image).decode("ascii"),
+            "pixel_format": "bgra",
+            "width": width,
+            "height": height,
+            "color": video_color(),
+        }
+        self._notify("Analysing faces…", duration=1000)
+        self._set_state("analyzing", active=False, count=0)
+        self._spawn("xray", self.generation, "/api/v1/xray/frame", payload)
+
+    def open_person_page(self):
+        """Second X-Ray key press: pick someone on screen or the director/writer
+        and open their page in POV (TMDb id when known, otherwise by name)."""
+        entries = []
+        for person in self.last_people:
+            actor = person.get("actor", {})
+            roles = " / ".join(person.get("roles", [])) or "Actor"
+            entries.append(("{} — {}".format(actor.get("name", ""), roles), actor.get("id"), actor.get("name", "")))
+        crew = sorted(self.last_crew, key=lambda m: m.get("job") != "Director")
+        for member in crew:
+            job = "Director" if member.get("job") == "Director" else "Writer"
+            entries.append(("{} — {}".format(member.get("name", ""), job), member.get("id"), member.get("name", "")))
+        if not entries:
+            return
+        if len(entries) == 1:
+            chosen = entries[0]
+        else:
+            index = xbmcgui.Dialog().select("X-RAY", [entry[0] for entry in entries])
+            if index < 0:
+                return
+            chosen = entries[index]
+        _label, person_id, name = chosen
+        self.open_person(person_id, name)
+
+    def open_person(self, person_id, name):
+        target = self.addon.getSetting("person_page") or "library"
+        if target == "pov":
+            self._open_in_pov(person_id, name)
+        elif target == "fen":
+            self._open_in_fen(person_id, name)
+        elif target == "umbrella":
+            self._open_in_umbrella(person_id, name)
+        elif target == "tmdbhelper":
+            self._open_in_tmdbhelper(person_id, name)
+        elif target == "library":
+            self._open_in_library(name)
+
+    def _open_in_pov(self, person_id, name):
+        if person_id and str(person_id).startswith("tmdb:"):
+            params = {"mode": "person_data_dialog", "actor_id": str(person_id)[5:]}
+        else:
+            params = {"mode": "person_data_dialog", "query": name}
+        # The panel stays up underneath POV's page so Back returns to it.
+        if not xbmc.getCondVisibility("System.HasAddon(plugin.video.pov)"):
+            self._notify("POV isn’t installed: change “Person page” in the settings", warning=True)
+            return
+        xbmc.executebuiltin(
+            "RunPlugin(plugin://plugin.video.pov/?{})".format(urllib.parse.urlencode(params))
+        )
+
+    def _missing(self, addon_id, label):
+        if xbmc.getCondVisibility("System.HasAddon({})".format(addon_id)):
+            return False
+        self._notify("{} isn’t installed: change “Person page” in the settings".format(label), warning=True)
+        return True
+
+    def _open_in_fen(self, person_id, name):
+        # Fen's own people window (dialog): the panel stays underneath.
+        if self._missing("plugin.video.fen", "Fen"):
+            return
+        params = {"mode": "person_menu_choice", "actor_name": name}
+        if person_id and str(person_id).startswith("tmdb:"):
+            params["actor_id"] = str(person_id)[5:]
+        else:
+            params["query"] = name
+        xbmc.executebuiltin("RunPlugin(plugin://plugin.video.fen/?{})".format(urllib.parse.urlencode(params)))
+
+    def _open_in_umbrella(self, person_id, name):
+        """Umbrella's film list for the person (TMDb credits), as its own people search does."""
+        if self._missing("plugin.video.umbrella", "Umbrella"):
+            return
+        try:
+            alt = xbmcaddon.Addon("plugin.video.umbrella").getSetting("tmdb.baseaddress") == "true"
+        except RuntimeError:
+            alt = False
+        base = "https://api.tmdb.org/3/" if alt else "https://api.themoviedb.org/3/"
+        if person_id and str(person_id).startswith("tmdb:"):
+            # "%s" is filled in by Umbrella with its own API key.
+            url = base + "person/{}/movie_credits?&api_key=%s".format(str(person_id)[5:])
+            params = {"action": "movies", "url": url, "folderName": name}
+        else:
+            url = base + "search/person?api_key=%s&query={}&language=en-US&page=1&include_adult=true".format(
+                urllib.parse.quote_plus(name))
+            params = {"action": "moviePersons", "url": url}
+        self.close_overlay()
+        self._set_state("ready", active=False, count=0)
+        xbmc.executebuiltin('ActivateWindow(Videos,"plugin://plugin.video.umbrella/?{}",return)'.format(
+            urllib.parse.urlencode(params)))
+
+    def _open_in_tmdbhelper(self, person_id, name):
+        """TMDb Helper: the person's films and shows (works with any skin)."""
+        if self._missing("plugin.video.themoviedb.helper", "TMDb Helper"):
+            return
+        if not (person_id and str(person_id).startswith("tmdb:")):
+            self._notify("No TMDb id for {}".format(name), warning=True)
+            return
+        params = {"info": "stars_in_both", "tmdb_type": "person", "tmdb_id": str(person_id)[5:]}
+        self.close_overlay()
+        self._set_state("ready", active=False, count=0)
+        xbmc.executebuiltin('ActivateWindow(Videos,"plugin://plugin.video.themoviedb.helper/?{}",return)'.format(
+            urllib.parse.urlencode(params)))
+
+    def _open_in_library(self, name):
+        """Kodi's own view: films and shows in the library with this person."""
+        if not name:
+            return
+        found = {}
+        for kind, method, key in (("movies", "VideoLibrary.GetMovies", "movies"),
+                                  ("tvshows", "VideoLibrary.GetTVShows", "tvshows")):
+            rule = {"or": [{"field": "actor", "operator": "is", "value": name},
+                           {"field": "director", "operator": "is", "value": name},
+                           {"field": "writers", "operator": "is", "value": name}]}
+            if kind == "tvshows":
+                rule = {"or": [rule["or"][0], rule["or"][1]]}  # shows have no writer filter
+            response = json_rpc(method, {"filter": rule, "limits": {"start": 0, "end": 1}})
+            found[kind] = (response or {}).get("limits", {}).get("total", 0)
+        if not any(found.values()):
+            self._notify("{} isn’t in your library".format(name))
+            return
+        kind = "movies" if found["movies"] else "tvshows"
+        rules = [{"field": "actor", "operator": "is", "value": [name]},
+                 {"field": "director", "operator": "is", "value": [name]}]
+        if kind == "movies":
+            rules.append({"field": "writers", "operator": "is", "value": [name]})
+        xsp = json.dumps({"rules": {"or": rules}, "type": kind})
+        url = "videodb://{}/titles/?xsp={}".format(kind, urllib.parse.quote(xsp))
+        # Leaving full-screen video: the panel closes, playback stays paused.
+        self.close_overlay()
+        self._set_state("ready", active=False, count=0)
+        xbmc.executebuiltin('ActivateWindow(Videos,"{}",return)'.format(url))
+
     def _spawn(self, kind, generation, path, payload):
         settings = self.settings()
 
@@ -135,10 +420,13 @@ class Controller:
             try:
                 if not settings["api_token"]:
                     raise ApiError("API token is not configured")
-                api = XRayApi(settings["backend_url"], settings["api_token"], settings["timeout"])
+                # Session start looks up TMDb credits and aliases (several
+                # seconds on a new title); the pause request itself is fast.
+                timeout = max(settings["timeout"], 30) if kind == "session" else settings["timeout"]
+                api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
                 result = api.post(path, payload)
                 if kind == "xray" and settings["show_portrait"]:
-                    self._add_portraits(api, result)
+                    self._add_portraits(api, result, settings["portrait_cache_max"])
                 self.results.put((kind, generation, result, None))
             except Exception as exc:
                 self.results.put((kind, generation, None, str(exc)))
@@ -146,7 +434,7 @@ class Controller:
         threading.Thread(target=work, name="kodi-xray-{}".format(kind), daemon=True).start()
 
     @staticmethod
-    def _add_portraits(api, result):
+    def _add_portraits(api, result, cache_max=100):
         portrait_dir = xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
         os.makedirs(portrait_dir, exist_ok=True)
         for person in result.get("people", []):
@@ -156,22 +444,52 @@ class Controller:
             name = hashlib.sha256(actor_id.encode("utf-8")).hexdigest() + ".jpg"
             target = os.path.join(portrait_dir, name)
             try:
-                if not os.path.isfile(target):
+                if os.path.isfile(target):
+                    os.utime(target)  # mark as recently used
+                else:
                     api.download_portrait(actor_id, target)
                 person["portrait"] = target
-            except ApiError:
+            except (ApiError, OSError):
                 continue
+        prune_portraits(portrait_dir, cache_max)
 
     def _show(self, result):
         self.close_overlay()
         people = result.get("people", [])
-        if not people and not self.settings()["show_unknown"]:
+        crew = result.get("crew", []) if self._bool_setting("show_crew", True) else []
+        result["crew"] = crew
+        if not people and not crew and not result.get("unknown_faces"):
             self._set_state("ready", active=False, count=0)
             return
         self.overlay = create_overlay(result, load_adapter(), self.settings())
         self.overlay.show()
+        media_key = result.get("media_key", "")
+        self.overlay.activate(self.open_person, self._overlay_closed,
+                              (lambda: self._load_cast(media_key)) if media_key else None)
+        self.last_people = people
+        self.last_crew = crew
         self._set_state("ready", active=True, count=len(people))
         HOME.setProperty("XRay.MediaKey", result.get("media_key", ""))
+
+    def _load_cast(self, media_key):
+        """Whole cast for the All cast view (fetched on demand, cached per title)."""
+        cache = self.__dict__.setdefault("_cast_cache", {})
+        if media_key not in cache:
+            settings = self.settings()
+            api = XRayApi(settings["backend_url"], settings["api_token"], settings["timeout"])
+            cache.clear()
+            cache[media_key] = api.get(
+                "/api/v1/media/{}/cast".format(urllib.parse.quote(media_key, safe=""))
+            ).get("cast", [])
+        return cache[media_key]
+
+    def _overlay_closed(self, overlay):
+        # Back/OK on the panel closes it from Kodi's input thread.
+        if self.overlay is overlay:
+            self.overlay = None
+            self.last_people = []
+            self.last_crew = []
+            self._set_state("ready", active=False, count=0)
 
     def close_overlay(self):
         if self.overlay:
@@ -180,6 +498,8 @@ class Controller:
             except RuntimeError:
                 pass
             self.overlay = None
+        self.last_people = []
+        self.last_crew = []
 
     @staticmethod
     def _set_state(state, active, count):
@@ -188,6 +508,17 @@ class Controller:
         HOME.setProperty("XRay.Count", str(count))
         if not active:
             HOME.clearProperty("XRay.MediaKey")
+
+
+def prune_portraits(portrait_dir, keep):
+    """Keep only the `keep` most recently used portraits (small Kodi boxes)."""
+    try:
+        files = [os.path.join(portrait_dir, name) for name in os.listdir(portrait_dir) if name.endswith(".jpg")]
+        files.sort(key=os.path.getmtime, reverse=True)
+        for path in files[max(1, keep):]:
+            os.remove(path)
+    except OSError:
+        pass
 
 
 class XRayPlayer(xbmc.Player):
@@ -214,11 +545,49 @@ class XRayPlayer(xbmc.Player):
         self.controller.stop()
 
 
+def install_engine():
+    """Download the engine with a progress dialog. Returns an error text or None."""
+    dialog = xbmcgui.DialogProgress()
+    dialog.create("Kodi X-Ray", "Downloading the recognition engine...")
+
+    def progress(percent):
+        dialog.update(percent)
+        return dialog.iscanceled()
+
+    try:
+        error = download_engine(progress)
+    finally:
+        dialog.close()
+    if not error:
+        HOME.setProperty("XRay.RestartEngine", "true")  # picked up by the service
+    if error:
+        xbmcgui.Dialog().ok("Kodi X-Ray", error)
+    else:
+        xbmcgui.Dialog().notification("Kodi X-Ray", "Engine installed", xbmcgui.NOTIFICATION_INFO, 4000)
+    return error
+
+
+class XRayMonitor(xbmc.Monitor):
+    def __init__(self, controller):
+        super().__init__()
+        self.controller = controller
+
+    def onSettingsChanged(self):
+        # Engine mode, path, port or TMDb key may have changed.
+        self.controller.start_engine()
+
+
 def run_service():
-    monitor = xbmc.Monitor()
     controller = Controller()
+    monitor = XRayMonitor(controller)
     player = XRayPlayer(controller)
     HOME.setProperty("XRay.Service", "true")
+    try:
+        install_default_key(controller.addon)
+        sync_key_name()
+    except Exception as exc:  # never block the service on this
+        xbmc.log("Kodi X-Ray: default key not installed: {}".format(exc), xbmc.LOGWARNING)
+    controller.start_engine()
     try:
         if active_video_player_id() is not None:
             controller.session_start()
@@ -230,6 +599,7 @@ def run_service():
                 break
     finally:
         controller.close_overlay()
+        ENGINE.stop()
         HOME.clearProperty("XRay.Service")
         HOME.setProperty("XRay.Active", "false")
         HOME.setProperty("XRay.Count", "0")

@@ -33,15 +33,25 @@ def show_details(tvshowid):
     return result.get("tvshowdetails", {})
 
 
-def current_media():
+def current_media(include_file=True):
+    """Describe the playing item for the backend.
+
+    In screenshot mode (``include_file=False``) the file is never sent: for
+    add-on streams such as POV/TorBox it is a URL carrying the account token.
+    """
     player_id = active_video_player_id()
     if player_id is None:
         return None
-    properties = ["file", "title", "year", "showtitle", "season", "episode", "uniqueid", "cast", "art"]
+    properties = [
+        "file", "title", "year", "showtitle", "season", "episode", "uniqueid", "cast", "art",
+        "director", "writer",
+    ]
     item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": properties}).get("item", {})
-    file_path = item.get("file") or xbmc.Player().getPlayingFile()
-    if not file_path:
-        return None
+    file_path = ""
+    if include_file:
+        file_path = item.get("file") or xbmc.Player().getPlayingFile()
+        if not file_path:
+            return None
     item_type = item.get("type")
     media_type = "episode" if item_type == "episode" else "movie" if item_type == "movie" else "video"
     show = {}
@@ -66,6 +76,13 @@ def current_media():
         )
     season = item.get("season")
     episode = item.get("episode")
+    unique_ids = {k: str(v) for k, v in (item.get("uniqueid") or {}).items() if v}
+    show_unique_ids = {k: str(v) for k, v in (show.get("uniqueid") or {}).items() if v}
+    if item_type == "episode" and not show_unique_ids and unique_ids:
+        # Not a library episode (no tvshowid). Add-ons such as POV tag episodes
+        # with the show's ids (POV: imdb/tmdb/tvdb of the series), so treat them
+        # as show ids; the backend then asks TMDb for that episode's credits.
+        show_unique_ids = dict(unique_ids)
     return {
         "file": file_path,
         "media_type": media_type,
@@ -74,9 +91,11 @@ def current_media():
         "show": item.get("showtitle") or None,
         "season": season if isinstance(season, int) and season >= 0 else None,
         "episode": episode if isinstance(episode, int) and episode >= 0 else None,
-        "unique_ids": item.get("uniqueid") or {},
-        "show_unique_ids": show.get("uniqueid") or {},
+        "unique_ids": unique_ids,
+        "show_unique_ids": show_unique_ids,
         "cast": cast,
+        "director": [name for name in (item.get("director") or []) if name][:10],
+        "writer": [name for name in (item.get("writer") or []) if name][:10],
     }
 
 
@@ -124,3 +143,33 @@ def gui_size():
         return int(xbmcgui.getScreenWidth()), int(xbmcgui.getScreenHeight())
     except (AttributeError, TypeError):
         return 1920, 1080
+
+
+class CaptureError(RuntimeError):
+    pass
+
+
+def capture_video(width=1920):
+    """Grab the current video frame (no GUI/OSD) with xbmc.RenderCapture.
+
+    Returns (bgra_bytes, width, height). Takes ~20 ms on CB1, versus ~7 s for a
+    PNG screenshot. Dolby Vision frames arrive before DV processing; the
+    backend reads their luma from the green channel.
+    """
+    capture = xbmc.RenderCapture()
+    aspect = capture.getAspectRatio() or (16 / 9.0)
+    height = max(16, int(round(width / aspect)) // 2 * 2)
+    capture.capture(width, height)
+    data = capture.getImage(2000)
+    if not data or len(data) != width * height * 4:
+        raise CaptureError("video frame capture failed")
+    return bytes(data), width, height
+
+
+def video_color():
+    hdr = (xbmc.getInfoLabel("VideoPlayer.HdrType") or "").lower()
+    if "dolby" in hdr:
+        return "dv_tunnel"
+    if hdr and hdr != "sdr":
+        return "hdr"
+    return "sdr"

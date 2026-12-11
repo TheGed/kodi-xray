@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="script.kodi.xray" name="Kodi X-Ray" version="0.1.11" provider-name="Kodi X-Ray">
+<addon id="script.kodi.xray" name="Kodi X-Ray" version="0.7.6" provider-name="Kodi X-Ray">
   <requires>
     <import addon="xbmc.python" version="3.0.1"/>
   </requires>
@@ -10,7 +10,7 @@
   <extension point="xbmc.addon.metadata">
     <summary lang="en_GB">Local cast identification for paused video</summary>
     <summary lang="ru_RU">Локальное распознавание актёров при паузе</summary>
-    <description lang="en_GB">Shows actor and character labels near faces without sending video frames to the cloud.</description>
+    <description lang="en_GB">Press one key while watching to see who is on screen: actor, character, portrait and match score, plus director and writers, with the whole cast one click away. Works with library files and add-on streams. Faces are recognised on this device or on your own server; nothing is sent to a cloud service. Fork of Zewkin/kodi-xray, extended with Claude Code (Anthropic); panel design with OpenAI Codex.</description>
     <platform>all</platform>
     <license>MIT</license>
     <assets>
