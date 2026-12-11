@@ -35,11 +35,13 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). T
 
 ## In a series
 
-The same four people in an episode of *Only Murders in the Building*, in both styles: **Faces** puts each card beside its face, **Cards** lines them up with a page counter.
+Four people in an episode of *Only Murders in the Building*, in both styles: **Faces** puts each card beside its face, **Cards** lines them up with a page counter. In **All Cast**, an episode has two lists: **Episode Cast** for this episode in billing order, and **Whole Series** for everyone in the show, most episodes first.
 
 | Faces | Cards |
 |---|---|
 | ![Four people, each with a card beside the face](docs/images/series-faces.jpg) | ![The same four in a strip, with the "1–3 of 4" counter](docs/images/series-cards.jpg) |
+| **Episode Cast** | **Whole Series** |
+| ![The 15 people in this episode, in billing order](docs/images/series-episode-cast.jpg) | ![All 80 people in the show, by episode count](docs/images/series-whole-series.jpg) |
 
 ## Install it (about ten minutes)
 
