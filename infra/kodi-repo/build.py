@@ -32,10 +32,12 @@ def build(out: Path) -> None:
                 if path.is_dir() or SKIP & set(path.parts) or path.suffix == ".pyc":
                     continue
                 handle.write(path, Path(addon_id) / path.relative_to(folder))
-        for asset in ("icon.png", "resources/icon.png"):
-            if (folder / asset).is_file():
-                (target / "icon.png").write_bytes((folder / asset).read_bytes())
-                break
+        # Kodi loads art from <datadir>/<id>/<path in addon.xml>, so keep the path.
+        for asset in root.iter():
+            if asset.tag in ("icon", "fanart") and asset.text and (folder / asset.text.strip()).is_file():
+                dest = target / asset.text.strip()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes((folder / asset.text.strip()).read_bytes())
         if addon_id.startswith("repository."):
             (out / f"{addon_id}.zip").write_bytes(archive.read_bytes())
         entries.append(xml_text.split("?>", 1)[-1].strip())
