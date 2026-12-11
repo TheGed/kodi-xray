@@ -216,13 +216,13 @@ class Database:
                    VALUES(?,?,?,'queued',?,?)
                    ON CONFLICT(media_id,person_id) DO UPDATE SET
                      urls_json=excluded.urls_json,
-                     state=CASE
-                       WHEN gallery_jobs.urls_json=excluded.urls_json AND gallery_jobs.state='done' THEN 'done'
-                       ELSE 'queued'
-                     END,
+                     state='queued',
                      attempts=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.attempts ELSE 0 END,
                      error=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.error ELSE NULL END,
-                     updated_at=excluded.updated_at""",
+                     updated_at=excluded.updated_at
+                   WHERE gallery_jobs.state!='done'
+                      OR (gallery_jobs.urls_json!=excluded.urls_json
+                          AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=gallery_jobs.person_id))""",
                 (media_id, person_id, json.dumps(urls), now, now),
             )
 

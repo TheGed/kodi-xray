@@ -208,6 +208,17 @@ class SceneAnalyzer:
             else:
                 unknown += 1
         people.sort(key=lambda person: (not person["accepted"], -person["similarity"]))
+        # One actor is one face: keep the best match, other faces become unrecognised.
+        seen: set[str] = set()
+        unique = []
+        for person in people:
+            actor_id = str(person["actor"]["id"])
+            if actor_id in seen:
+                unknown += 1
+                continue
+            seen.add(actor_id)
+            unique.append(person)
+        people = unique
         response = self._store_response(
             request, media_id, media_key, bucket, frame.shape, people, unknown, started
         )
