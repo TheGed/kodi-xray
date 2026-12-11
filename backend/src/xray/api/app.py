@@ -57,6 +57,9 @@ def services() -> Services:
     return Services(load_settings())
 
 
+LAST_AUTH = [time.monotonic()]  # last authenticated request (engine --idle-exit)
+
+
 def require_auth(authorization: str | None = Header(default=None)) -> None:
     expected = services().settings.api_token.get_secret_value()
     if not authorization or not authorization.startswith("Bearer "):
@@ -64,6 +67,7 @@ def require_auth(authorization: str | None = Header(default=None)) -> None:
     supplied = authorization[7:]
     if not hmac.compare_digest(supplied, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid bearer token")
+    LAST_AUTH[0] = time.monotonic()
 
 
 app = FastAPI(title="Kodi X-Ray", version=__version__, docs_url=None, redoc_url=None)
@@ -245,6 +249,13 @@ def media_cast(media_key: str) -> dict:
     if cast is None:
         raise HTTPException(status_code=404, detail="unknown media")
     return {"cast": cast}
+
+
+@app.get("/api/v1/ping", dependencies=[Depends(require_auth)])
+def ping() -> dict:
+    """The add-on's keep-alive (engine --idle-exit) and health check: no database work,
+    so it answers at once even while a frame is being analysed."""
+    return {}
 
 
 @app.get("/api/v1/metrics", dependencies=[Depends(require_auth)])

@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -93,7 +94,7 @@ class FakeRecognizer:
     model_version = "1"
     ready = True
 
-    def detect(self, image):
+    def detect(self, image, min_confidence=None):
         return [
             FaceObservation(
                 bbox=(100.0, 50.0, 80.0, 100.0),
@@ -246,6 +247,18 @@ def test_frame_endpoint_and_session_start_without_file(client, caplog):
     assert svc.metadata.calls == 1
     everything = started.text + response.text + caplog.text
     assert SECRET not in everything
+
+
+def test_ping_needs_the_token_and_counts_as_activity(client):
+    import xray.api.app as app_module
+
+    http, _svc = client
+    app_module.LAST_AUTH[0] = 0.0
+    assert http.get("/api/v1/ping").status_code == 401
+    assert app_module.LAST_AUTH[0] == 0.0
+    response = http.get("/api/v1/ping", headers=AUTH)
+    assert response.status_code == 200 and response.json() == {}
+    assert app_module.LAST_AUTH[0] > 0.0  # keeps an --idle-exit engine alive
 
 
 def test_validation_errors_do_not_echo_input(client):
@@ -477,3 +490,118 @@ def test_tmdb_accepts_api_key_or_read_access_token(tmp_path, monkeypatch, token,
     assert provider._get("/configuration") == {"ok": True}
     assert (seen["auth"] == "Bearer " + token) is expect_header
     assert (seen["api_key"] == token) is expect_query
+
+
+def two_actors(database, media_id, best, second):
+    """Brando at cos=best and Pacino at cos=second against the fake face [1, 0]."""
+    for external, name, cos in (("tmdb:3084", "Marlon Brando", best), ("tmdb:1158", "Al Pacino", second)):
+        person = database.upsert_person(external, name)
+        database.set_roles(media_id, person, [name])
+        vector = np.asarray([cos, (1 - cos * cos) ** 0.5], dtype=np.float32)
+        database.add_embedding(person, vector, "test-model", "1", "t", 1.0)
+
+
+@pytest.mark.parametrize("best, second, possible", [(0.27, 0.20, True), (0.27, 0.26, False), (0.22, 0.10, False)])
+def test_possible_below_the_threshold_needs_a_clear_lead(tmp_path, best, second, possible):
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    two_actors(database, media_id, best, second)
+    result = analyzer.analyze_frame(request, png())
+    assert [p["actor"]["name"] for p in result["people"]] == (["Marlon Brando"] if possible else [])
+    assert result["unknown_faces"] == (0 if possible else 1)
+    assert len(result["unknown_boxes"]) == result["unknown_faces"]
+
+
+def test_possible_below_the_threshold_needs_a_second_actor_for_the_margin(tmp_path):
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    person = database.upsert_person("tmdb:3084", "Marlon Brando")
+    database.set_roles(media_id, person, ["Don Vito Corleone"])
+    # cos = 0.27: below possible_threshold; alone in the gallery there is no lead to measure.
+    database.add_embedding(person, np.asarray([0.27, (1 - 0.27 ** 2) ** 0.5], dtype=np.float32),
+                           "test-model", "1", "t", 1.0)
+    result = analyzer.analyze_frame(request, png())
+    assert result["people"] == [] and result["unknown_faces"] == 1
+
+
+class WeakFace(FakeRecognizer):
+    def detect(self, image, min_confidence=None):
+        face = super().detect(image)[0]
+        floor = 0.45 if min_confidence is None else min_confidence
+        return [replace(face, detector_confidence=0.36)] if 0.36 >= floor else []
+
+
+def test_unsure_detection_counts_only_as_a_sure_match(tmp_path):
+    _settings, database, analyzer = build(tmp_path)
+    analyzer.recognizer = WeakFace()
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)  # cos = 1: accepted
+    result = analyzer.analyze_frame(request, png())
+    assert [p["actor"]["name"] for p in result["people"]] == ["Marlon Brando"]
+
+    _settings, database, analyzer = build(tmp_path / "low")
+    analyzer.recognizer = WeakFace()
+    media_id, _ = analyzer.register_screen_media(request.media)
+    two_actors(database, media_id, 0.33, 0.10)  # would be "possible" on a sure detection
+    result = analyzer.analyze_frame(request, png())
+    assert result["people"] == [] and result["unknown_faces"] == 0
+
+
+class LyingDown(FakeRecognizer):
+    """Finds a face only in the frame turned clockwise, as YuNet does with someone lying down."""
+
+    def detect(self, image, min_confidence=None):
+        height, width = image.shape[:2]
+        if height > width:  # turned
+            return [replace(super().detect(image)[0], bbox=(100.0, 200.0, 80.0, 100.0))]
+        return []
+
+
+def test_lying_down_face_is_found_in_a_turned_frame(tmp_path):
+    _settings, database, analyzer = build(tmp_path)
+    analyzer.recognizer = LyingDown()
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    result = analyzer.analyze_frame(request, png(640, 360))
+    assert [p["actor"]["name"] for p in result["people"]] == ["Marlon Brando"]
+    box = result["people"][0]["bbox"]
+    # Turned clockwise: x_turned = H - y - h, y_turned = x. Back in the upright frame:
+    # x = 200, y = 360 - (100 + 80) = 180, w = 100, h = 80.
+    assert (round(box["x"] * 640), round(box["y"] * 360), round(box["w"] * 640), round(box["h"] * 360)) \
+        == (200, 180, 100, 80)
+
+
+class LyingDownOtherWay(FakeRecognizer):
+    """Finds the face only in the frame turned counter-clockwise: the frame's marked
+    top-left pixel ends up bottom-left there (top-right when turned clockwise)."""
+
+    def detect(self, image, min_confidence=None):
+        height, width = image.shape[:2]
+        if height > width and image[-1, 0].any():
+            return [replace(super().detect(image)[0], bbox=(100.0, 200.0, 80.0, 100.0))]
+        return []
+
+
+def test_lying_down_face_is_found_in_a_frame_turned_counter_clockwise(tmp_path):
+    import cv2
+
+    _settings, database, analyzer = build(tmp_path)
+    analyzer.recognizer = LyingDownOtherWay()
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    image = np.zeros((360, 640, 3), dtype=np.uint8)
+    image[0, 0] = 255  # marks the top-left corner
+    ok, encoded = cv2.imencode(".png", image)
+    assert ok
+    result = analyzer.analyze_frame(request, encoded.tobytes())
+    assert [p["actor"]["name"] for p in result["people"]] == ["Marlon Brando"]
+    box = result["people"][0]["bbox"]
+    # Turned counter-clockwise: x_turned = y, y_turned = W - x - w. Back in the upright frame:
+    # x = 640 - (200 + 100) = 340, y = 100, w = 100, h = 80.
+    assert (round(box["x"] * 640), round(box["y"] * 360), round(box["w"] * 640), round(box["h"] * 360)) \
+        == (340, 100, 100, 80)

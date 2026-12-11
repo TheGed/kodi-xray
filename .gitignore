@@ -18,3 +18,9 @@ frames/
 *.zip
 secrets/
 
+
+# Local design work (film frames, cast portraits), reviews and dev tools: never published
+design/
+tools/
+fable-review-*.md
+*handoff*.md

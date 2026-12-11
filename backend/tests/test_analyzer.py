@@ -88,7 +88,7 @@ class FakeRecognizer:
     def __init__(self, has_faces: bool = True):
         self.has_faces = has_faces
 
-    def detect(self, _image: np.ndarray):
+    def detect(self, _image: np.ndarray, min_confidence=None):
         if not self.has_faces:
             return []
         return [

@@ -26,7 +26,7 @@ class FaceRecognitionBackend(ABC):
     def ready(self) -> bool: ...
 
     @abstractmethod
-    def detect(self, image: np.ndarray) -> list[FaceObservation]: ...
+    def detect(self, image: np.ndarray, min_confidence: float | None = None) -> list[FaceObservation]: ...
 
     @abstractmethod
     def align(self, image: np.ndarray, face: FaceObservation) -> np.ndarray: ...
@@ -60,7 +60,8 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
                 str(detector_path),
                 "",
                 (320, 320),
-                self.settings.recognition.detector_threshold,
+                min(self.settings.recognition.detector_threshold,
+                    self.settings.recognition.weak_detector_threshold),
                 0.3,
                 5000,
             )
@@ -78,7 +79,8 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
     def load_error(self) -> str | None:
         return self._load_error
 
-    def detect(self, image: np.ndarray) -> list[FaceObservation]:
+    def detect(self, image: np.ndarray, min_confidence: float | None = None) -> list[FaceObservation]:
+        """Faces scored at least min_confidence (default: the normal detector threshold)."""
         if not self.ready:
             raise RuntimeError(self._load_error or "recognition model unavailable")
         height, width = image.shape[:2]
@@ -86,10 +88,11 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
         _, matrix = self._detector.detect(image)
         if matrix is None:
             return []
+        floor = self.settings.recognition.detector_threshold if min_confidence is None else min_confidence
         observations = []
         for row in matrix[: self.settings.analysis.max_faces]:
             x, y, w, h = (float(value) for value in row[:4])
-            if min(w, h) < self.settings.recognition.min_face_pixels:
+            if float(row[14]) < floor or min(w, h) < self.settings.recognition.min_face_pixels:
                 continue
             landmarks = tuple((float(row[index]), float(row[index + 1])) for index in range(4, 14, 2))
             observations.append(

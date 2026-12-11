@@ -116,6 +116,8 @@ class XRayResponse(BaseModel):
     frame: FrameResponse
     people: list[PersonResponse]
     unknown_faces: int
+    # Boxes of faces nobody was matched to (0..1 like person boxes): the panel keeps them clear.
+    unknown_boxes: list[dict[str, float]] = Field(default_factory=list)
     cache_hit: bool = False
     latency_ms: float
     source: Literal["file", "screen", "video"] = "file"

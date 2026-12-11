@@ -323,20 +323,16 @@ msgid "Panel style"
 msgstr "Panel style"
 
 msgctxt "#32110"
-msgid "Where X-Ray cards appear. On the panel, Menu or Fast-forward (C or F) switches style."
-msgstr "Where X-Ray cards appear. On the panel, Menu or Fast-forward (C or F) switches style."
-
-msgctxt "#32111"
-msgid "Compact strip"
-msgstr "Compact strip"
+msgid "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Style button switches style."
+msgstr "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Style button switches style."
 
 msgctxt "#32112"
 msgid "Match score"
 msgstr "Match score"
 
 msgctxt "#32113"
-msgid "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, Info or Rewind (I or R) switches."
-msgstr "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, Info or Rewind (I or R) switches."
+msgid "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, the Score button switches."
+msgstr "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, the Score button switches."
 
 msgctxt "#32114"
 msgid "Percentage"
@@ -371,8 +367,8 @@ msgid "Panel style button"
 msgstr "Panel style button"
 
 msgctxt "#32122"
-msgid "Changes the panel style while X-Ray is open. Menu and Fast-forward (C, F) always work too."
-msgstr "Changes the panel style while X-Ray is open. Menu and Fast-forward (C, F) always work too."
+msgid "Changes the panel style while X-Ray is open. Menu (C) and the Style button on the panel always work too."
+msgstr "Changes the panel style while X-Ray is open. Menu (C) and the Style button on the panel always work too."
 
 msgctxt "#32123"
 msgid "Choose panel style button"
@@ -383,9 +379,17 @@ msgid "Match score button"
 msgstr "Match score button"
 
 msgctxt "#32125"
-msgid "Changes the match score while X-Ray is open. Info and Rewind (I, R) always work too."
-msgstr "Changes the match score while X-Ray is open. Info and Rewind (I, R) always work too."
+msgid "Changes the match score while X-Ray is open. The Score button on the panel always works too."
+msgstr "Changes the match score while X-Ray is open. The Score button on the panel always works too."
 
 msgctxt "#32126"
 msgid "Choose match score button"
 msgstr "Choose match score button"
+
+msgctxt "#32127"
+msgid "Panel opacity"
+msgstr "Panel opacity"
+
+msgctxt "#32128"
+msgid "How solid the panel background is. At 100% nothing behind it (such as subtitles) shows through."
+msgstr "How solid the panel background is. At 100% nothing behind it (such as subtitles) shows through."

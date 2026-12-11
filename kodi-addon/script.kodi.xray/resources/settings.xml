@@ -84,7 +84,7 @@
         </setting>
         <setting id="style_button_name" type="string" label="32121" help="32122">
           <level>0</level>
-          <default>Menu / FF</default>
+          <default>Menu</default>
           <enable>false</enable>
           <constraints><allowempty>true</allowempty></constraints>
           <control type="edit" format="string"><heading>32121</heading></control>
@@ -98,7 +98,7 @@
         <setting id="style_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
         <setting id="score_button_name" type="string" label="32124" help="32125">
           <level>0</level>
-          <default>Info / RW</default>
+          <default>Panel button only</default>
           <enable>false</enable>
           <constraints><allowempty>true</allowempty></constraints>
           <control type="edit" format="string"><heading>32124</heading></control>
@@ -141,7 +141,7 @@
         <setting id="panel_style" type="string" label="32109" help="32110">
           <level>0</level>
           <default>bottom</default>
-          <constraints><options><option label="32027">bottom</option><option label="32111">compact</option><option label="32026">faces</option></options></constraints>
+          <constraints><options><option label="32027">bottom</option><option label="32026">faces</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
         <setting id="match_score" type="string" label="32112" help="32113">
@@ -149,6 +149,12 @@
           <default>percentage</default>
           <constraints><options><option label="32114">percentage</option><option label="32115">statistics</option><option label="32116">hidden</option></options></constraints>
           <control type="list" format="string"/>
+        </setting>
+        <setting id="panel_opacity" type="integer" label="32127" help="32128">
+          <level>0</level>
+          <default>90</default>
+          <constraints><minimum>50</minimum><step>5</step><maximum>100</maximum></constraints>
+          <control type="slider" format="percentage"><popup>false</popup></control>
         </setting>
         <setting id="face_outlines" type="boolean" label="32032" help="32117"><level>1</level><default>false</default><control type="toggle"/></setting>
         <setting id="show_actor" type="boolean" label="32028" help="32098"><level>4</level><default>true</default><control type="toggle"/></setting>

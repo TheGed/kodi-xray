@@ -1,11 +1,65 @@
+import http.client
 import json
-import urllib.error
+import socket
+import threading
 import urllib.parse
-import urllib.request
 
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, message, status=None, refused=False):
+        super().__init__(message)
+        self.status = status    # HTTP status when the server answered with an error
+        self.refused = refused  # nothing listens at the address (connection refused)
+
+
+_OPEN = set()  # connections in flight, closed by close_all() when the service stops
+_OPEN_LOCK = threading.Lock()
+_CLOSED = threading.Event()  # set by close_all(): no request runs after it
+CONNECT_TIMEOUT = 3.0  # an unreachable server must not outlive the service stop (Kodi allows 5 s)
+REDIRECTS = (301, 302, 303, 307, 308)
+MAX_REDIRECTS = 3
+
+
+def close_all():
+    """End every request in flight at once (Kodi waits for the add-on's threads)."""
+    _CLOSED.set()
+    with _OPEN_LOCK:
+        connections = list(_OPEN)
+        _OPEN.clear()
+    for connection in connections:
+        sock = connection.sock  # the request thread can close it meanwhile
+        try:
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            connection.close()
+        except Exception:
+            pass
+
+
+def _split(url):
+    """(scheme, host, port) of an http(s) URL; ApiError for anything else."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        parts = port = None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ApiError("backend unavailable: invalid server address")
+    return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
+
+
+def _same_server(old, new):
+    """Redirects are followed only on the same server, or from http to https of the same host."""
+    old_scheme, old_host, old_port = _split(old)
+    new_scheme, new_host, new_port = _split(new)
+    if old_host != new_host:
+        return False
+    if old_scheme == new_scheme:
+        return old_port == new_port
+    return (old_scheme, new_scheme) == ("http", "https")
 
 
 class XRayApi:
@@ -17,45 +71,89 @@ class XRayApi:
     def get(self, path):
         return self.post(path, None)
 
-    def post(self, path, payload):
-        request = urllib.request.Request(
-            self.base_url + path,
-            data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Authorization": "Bearer " + self.token,
-                "Content-Type": "application/json",
-                "User-Agent": "Kodi-XRay/0.1",
-            },
-            method="GET" if payload is None else "POST",
-        )
+    def _request(self, method, path, body=None, headers=None, limit=None):
+        """(status, content type, body bytes), following up to 3 redirects on the same server.
+
+        http.client does not follow redirects as urllib did. Our requests are JSON
+        API calls, so the method and body are kept (except for 303)."""
+        url = self.base_url + path
+        for _ in range(MAX_REDIRECTS + 1):
+            status, content_type, data, location = self._send(method, url, body, headers, limit)
+            if status not in REDIRECTS or not location:
+                return status, content_type, data
+            target = urllib.parse.urljoin(url, location)
+            if not _same_server(url, target):
+                raise ApiError("backend unavailable: redirected to another server")
+            if status == 303:
+                method, body = "GET", None
+            url = target
+        raise ApiError("backend unavailable: too many redirects")
+
+    def _send(self, method, url, body, headers, limit):
+        """One request; the connection can be closed from another thread."""
+        scheme, host, port = _split(url)
+        if _CLOSED.is_set():
+            raise ApiError("backend unavailable: Kodi is stopping")
+        parts = urllib.parse.urlsplit(url)
+        cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+        connection = cls(host, port, timeout=min(self.timeout, CONNECT_TIMEOUT))
+        target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        with _OPEN_LOCK:
+            _OPEN.add(connection)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
+            connection.connect()
+            connection.auto_open = 0  # closed by close_all(): fail, don't connect again
+            if _CLOSED.is_set():
+                raise ApiError("backend unavailable: Kodi is stopping")
+            sock = connection.sock
+            if sock is None:
+                raise ApiError("backend unavailable: connection closed")
+            sock.settimeout(self.timeout)
+            connection.request(method, target, body=body, headers=headers or {})
+            response = connection.getresponse()
+            data = response.read() if limit is None else response.read(limit)
+            return response.status, response.getheader("Content-Type", ""), data, response.getheader("Location")
+        except ApiError:
+            raise
+        except ConnectionRefusedError as exc:
+            raise ApiError("backend unavailable: {}".format(exc), refused=True)
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise ApiError("backend unavailable: {}".format(exc))
+        finally:
+            with _OPEN_LOCK:
+                _OPEN.discard(connection)
+            connection.close()
+
+    def post(self, path, payload):
+        body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        status, _type, data = self._request(
+            "GET" if payload is None else "POST", path, body,
+            {"Authorization": "Bearer " + self.token, "Content-Type": "application/json",
+             "User-Agent": "Kodi-XRay/0.1"},
+        )
+        if status >= 400:
             try:
-                detail = json.loads(exc.read().decode("utf-8")).get("detail", "request failed")
+                detail = json.loads(data.decode("utf-8")).get("detail", "request failed")
             except Exception:
                 detail = "request failed"
-            raise ApiError("backend returned {}: {}".format(exc.code, detail))
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            raise ApiError("backend returned {}: {}".format(status, detail), status=status)
+        try:
+            return json.loads(data.decode("utf-8"))
+        except ValueError as exc:
             raise ApiError("backend unavailable: {}".format(exc))
 
     def download_portrait(self, actor_id, target):
         path = "/api/v1/people/{}/portrait".format(urllib.parse.quote(actor_id, safe=""))
-        request = urllib.request.Request(
-            self.base_url + path,
-            headers={"Authorization": "Bearer " + self.token, "User-Agent": "Kodi-XRay/0.1"},
-            method="GET",
+        status, content_type, data = self._request(
+            "GET", path, headers={"Authorization": "Bearer " + self.token, "User-Agent": "Kodi-XRay/0.1"},
+            limit=3 * 1024 * 1024 + 1,
         )
+        if status >= 400:
+            raise ApiError("portrait unavailable: {}".format(status), status=status)
+        if not content_type.startswith("image/") or len(data) > 3 * 1024 * 1024:
+            raise ApiError("portrait response is invalid")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                content_type = response.headers.get("Content-Type", "")
-                data = response.read(3 * 1024 * 1024 + 1)
-            if not content_type.startswith("image/") or len(data) > 3 * 1024 * 1024:
-                raise ApiError("portrait response is invalid")
             with open(target, "wb") as handle:
                 handle.write(data)
-        except urllib.error.HTTPError as exc:
-            raise ApiError("portrait unavailable: {}".format(exc.code))
-        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+        except OSError as exc:
             raise ApiError("portrait unavailable: {}".format(exc))

@@ -103,36 +103,74 @@ def capture_key(prompt=None):
 
 
 # Extra keys for the open panel (style / score). The defaults always work too,
-# so nobody is left without a key: Menu or Fast-forward, Info or Rewind.
+# so nobody is left without a key: Menu (C) for the style, the header buttons for both.
 PANEL_KEYS = {
-    "style": ("panel style", "Menu / FF"),
-    "score": ("match score", "Info / RW"),
+    "style": ("panel style", "Menu"),
+    "score": ("match score", None),  # no default key: the panel button
 }
+NO_KEY_NAME = "Panel button only"  # settings text when a function has neither key
 PANEL_ACTIONS = (1, 2, 3, 4, 7, 10, 92, 12, 68, 79, 229, 13)  # arrows, OK, Back, Play, Stop
+# Keys Kodi itself acts on during playback (it would switch the panel AND seek or
+# open a dialog): Info, Fast-forward, Rewind, skips and steps, OSD, the Menu key.
+KODI_ACTIONS = (11, 14, 15, 20, 21, 22, 23, 24, 25, 77, 78, 117)
+
+
+def panel_key_problem(which, code, action_id):
+    """Why this key can't change the panel, or None when it can."""
+    if action_id in PANEL_ACTIONS:
+        return "That key already moves, opens or closes the panel. Choose another one."
+    if action_id in KODI_ACTIONS:
+        return "Kodi uses that key while a video plays. Choose another one."
+    name = key_name(code)[1]
+    if name and name == current_key():
+        return "That is your X-Ray key. Choose another one."
+    try:
+        import xbmcaddon
+
+        other = "score" if which == "style" else "style"
+        if str(code) == xbmcaddon.Addon("script.kodi.xray").getSetting(other + "_button"):
+            return "That key already changes the {}. Choose another one.".format(PANEL_KEYS[other][0])
+    except Exception:
+        pass
+    return None
+
+
+def panel_key_label(which, name=None):
+    """Settings text: "F7 (+ Menu)", just "F7" when there is no default key, else the default."""
+    default = PANEL_KEYS[which][1]
+    if not name:
+        return default or NO_KEY_NAME
+    return "{} (+ {})".format(name, default) if default else name
+
+
+def panel_key_reset_choice(which):
+    default = PANEL_KEYS[which][1]
+    return "Default keys only ({})".format(default) if default else "No key (use the panel button)"
 
 
 def assign_panel_key(which):
     import xbmcaddon
 
     addon = xbmcaddon.Addon("script.kodi.xray")
-    what, default = PANEL_KEYS[which]
+    what = PANEL_KEYS[which][0]
     index = xbmcgui.Dialog().select("Button for {}".format(what),
-                                    ["Press a key now\u2026", "Default keys only ({})".format(default)])
+                                    ["Press a key now\u2026", panel_key_reset_choice(which)])
     if index < 0:
         return
     if index == 1:
         addon.setSetting(which + "_button", "")
-        addon.setSetting(which + "_button_name", default)
+        addon.setSetting(which + "_button_name", panel_key_label(which))
         return
     code, action_id = capture_key("Press the key that changes the {} (Back to cancel)".format(what))
     if not code:
         return
-    if action_id in PANEL_ACTIONS:
-        xbmcgui.Dialog().ok("X-Ray", "That key already moves, opens or closes the panel. Choose another one.")
+    problem = panel_key_problem(which, code, action_id)
+    if problem:
+        xbmcgui.Dialog().ok("X-Ray", problem)
         return
     name = key_name(code)[1] or "Button {}".format(code)
     addon.setSetting(which + "_button", str(code))
-    addon.setSetting(which + "_button_name", "{} (+ {})".format(name, default))
+    addon.setSetting(which + "_button_name", panel_key_label(which, name))
     xbmcgui.Dialog().notification("X-RAY", "{}: {}".format(what.capitalize(), name), xbmcgui.NOTIFICATION_INFO,
                                   3000, False)
 
@@ -198,3 +236,26 @@ def install_default_key(addon):
 
 def sync_key_name():
     remember_name(current_key())
+    sync_panel_key_names()
+
+
+def sync_panel_key_names():
+    """Settings show e.g. "F7 (+ Menu)": refresh names stored by 0.9.2 ("Menu / FF")."""
+    try:
+        import xbmcaddon
+
+        addon = xbmcaddon.Addon("script.kodi.xray")
+    except Exception:
+        return
+    for which in PANEL_KEYS:
+        code = addon.getSetting(which + "_button")
+        if code:
+            try:
+                name = key_name(int(code))[1] or "Button {}".format(code)
+            except ValueError:
+                continue
+            wanted = panel_key_label(which, name)
+        else:
+            wanted = panel_key_label(which)
+        if addon.getSetting(which + "_button_name") != wanted:
+            addon.setSetting(which + "_button_name", wanted)

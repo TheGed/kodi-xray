@@ -36,20 +36,76 @@ Every server option uses two secrets:
 
 ## Option A: Docker Compose (Linux server, NAS, Proxmox VM)
 
+You need a 64-bit Linux machine with Docker and the Compose plugin
+(`docker compose version` prints a version), about 1 GB of free disk and
+1 GB of RAM. Tested on Debian 12.
+
+1. **Get the code.**
+
+   ```bash
+   git clone https://github.com/TheGed/kodi-xray.git
+   cd kodi-xray/infra/docker
+   ```
+
+2. **Create the secrets file** `xray.env` next to `compose.yaml`. The API
+   token is a password you make up; the add-on sends it with every request.
+
+   ```bash
+   cat > xray.env <<EOF
+   XRAY_API_TOKEN=$(openssl rand -hex 24)
+   XRAY_TMDB_TOKEN=<your TMDb API key or read access token>
+   EOF
+   chmod 600 xray.env
+   cat xray.env   # note the XRAY_API_TOKEN value for step 5
+   ```
+
+   Use your own TMDb key from
+   [themoviedb.org](https://www.themoviedb.org/settings/api); each user needs
+   their own.
+
+3. **Build and start.** The first build takes a few minutes: it installs the
+   Python packages and downloads the two OpenCV Zoo models, checking each with
+   SHA-256.
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. **Check it.** Both containers (`xray-api` and `xray-worker`) should be
+   `Up`, and the health check should answer:
+
+   ```bash
+   docker compose ps
+   curl http://localhost:8787/api/v1/health
+   ```
+
+5. **Connect Kodi.** In the add-on: *Settings → Setup → Check faces →
+   On my home network*. Enter `http://<server IP>:8787` as **Server address**
+   and the `XRAY_API_TOKEN` from step 2 as **Server access token**. The start
+   page should show **Ready**.
+
+**Configuration.** `xray.yaml` in the same folder holds the settings; the
+defaults suit screen mode. After changing it, run `docker compose restart`.
+
+**Logs.** `docker compose logs -f xray-api xray-worker`.
+
+**Updating.**
+
 ```bash
-git clone <this repository> kodi-xray && cd kodi-xray/infra/docker
-cat > xray.env <<'EOF'
-XRAY_API_TOKEN=<random string, 24+ characters>
-XRAY_TMDB_TOKEN=<TMDb read access token>
-EOF
-chmod 600 xray.env
-docker compose up -d --build
-curl http://localhost:8787/api/v1/health
+cd kodi-xray && git pull
+cd infra/docker && docker compose up -d --build
 ```
 
-The image downloads and verifies the two OpenCV Zoo models at build time.
-`xray.yaml` in the same folder is the configuration; the defaults suit screen
-mode. Both containers restart automatically.
+The face database and the cast photos live in the `xray-data` volume, so
+they survive updates.
+
+**Running it from Portainer, Komodo or a similar tool.** Create a stack from
+`infra/docker/compose.yaml` and set the build context to the repository root
+(the `XRAY_SOURCE` variable, default `../..`). Put `xray.env` and `xray.yaml`
+next to the compose file.
+
+**Removing it.** `docker compose down -v` stops the containers and deletes
+the data volume.
 
 ## Option B: Python + systemd (Debian, Ubuntu, Raspberry Pi OS 64-bit)
 

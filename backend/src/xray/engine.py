@@ -56,6 +56,8 @@ def main() -> None:
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--parent-pid", type=int, default=0, help="exit when this process is gone")
+    parser.add_argument("--idle-exit", type=int, default=0,
+                        help="exit after this many seconds without an authenticated request")
     args = parser.parse_args()
 
     data = Path(args.data_dir)
@@ -86,7 +88,20 @@ def main() -> None:
 
     import uvicorn
 
+    from xray.api import app as api_module
     from xray.api.app import app
+
+    if args.idle_exit:
+        # The add-on runs inside Kodi, so a parent pid only notices Kodi exiting,
+        # never an add-on restart. The add-on pings every 30 s instead.
+        def idle() -> None:
+            while True:
+                time.sleep(5)
+                if time.monotonic() - api_module.LAST_AUTH[0] > args.idle_exit:
+                    logging.info("no request from the add-on for %ss, stopping engine", args.idle_exit)
+                    os._exit(0)
+
+        threading.Thread(target=idle, name="idle-exit", daemon=True).start()
 
     try:
         uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, access_log=False, log_level="warning")

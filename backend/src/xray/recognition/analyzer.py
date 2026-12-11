@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,10 @@ from xray.recognition.backend import FaceObservation, FaceRecognitionBackend, fr
 from xray.recognition.matching import MatchResult, match_embedding
 
 logger = logging.getLogger("xray.analyzer")
+
+# Part of the analysis cache key: a paused frame is analysed again after an
+# engine update instead of returning a result made with the old rules.
+ANALYZER_VERSION = "6"
 
 
 class SceneAnalyzer:
@@ -37,6 +42,10 @@ class SceneAnalyzer:
         self.recognizer = recognizer
         self.metadata = metadata
 
+    @property
+    def _cache_id(self) -> str:
+        return "{}@{}".format(self.recognizer.model_id, ANALYZER_VERSION)
+
     def analyze(self, request: XRayRequest) -> dict[str, Any]:
         started = time.monotonic()
         resolved = self.resolver.resolve(request.media.file)
@@ -51,7 +60,7 @@ class SceneAnalyzer:
         if not request.media.cast and not self.database.media_has_roles(media_id):
             self._sync_metadata_cast(media_id, self.metadata.get_cast(request.media))
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
-        cached = self.database.get_cached(media_id, bucket, self.recognizer.model_id)
+        cached = self.database.get_cached(media_id, bucket, self._cache_id)
         if cached:
             cached["cache_hit"] = True
             cached["latency_ms"] = round((time.monotonic() - started) * 1000, 2)
@@ -161,7 +170,7 @@ class SceneAnalyzer:
         started = time.monotonic()
         media_id, media_key = self.register_screen_media(request.media)
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
-        cached = self.database.get_cached(media_id, bucket, self.recognizer.model_id)
+        cached = self.database.get_cached(media_id, bucket, self._cache_id)
         crew = self.crew_for(media_id, request.media)
         if cached:
             cached["cache_hit"] = True
@@ -177,38 +186,32 @@ class SceneAnalyzer:
         gallery = self.database.gallery_for_media(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
+        rec = self.settings.recognition
         people = []
-        unknown = 0
-        for face in self._distinct(self.recognizer.detect(frame)):
-            if not self._facing_camera(face):
-                continue  # back of a head or hair: not a face anyone would ask about
-            vector = self.recognizer.embed(self.recognizer.align(frame, face))
-            match = match_embedding(
-                vector,
-                gallery,
-                self.settings.recognition.match_threshold,
-                self.settings.recognition.match_margin,
-            )
-            best = match.candidate
+        unknown_boxes: list[dict[str, float]] = []
+        for face, view, image in self._frame_faces(frame):
+            vector = self.recognizer.embed(self.recognizer.align(image, face))
+            match = match_embedding(vector, gallery, rec.match_threshold, rec.match_margin)
+            weak = face.detector_confidence < rec.detector_threshold
             logger.info(
-                "frame face best=%s similarity=%.3f margin=%.3f accepted=%s",
-                best, match.best, match.margin, match.accepted,
+                "frame face best=%s similarity=%.3f margin=%.3f accepted=%s detector=%.2f%s",
+                match.candidate, match.best, match.margin, match.accepted, face.detector_confidence,
+                " rotated" if view is not face else "",
             )
-            small = min(face.bbox[2], face.bbox[3]) < self.settings.recognition.confident_face_pixels
+            small = min(view.bbox[2], view.bbox[3]) < rec.confident_face_pixels
             if match.accepted and match.person is not None and not small:
-                people.append(self._person(face, match, frame.shape))
-            elif (
-                match.candidate_person is not None
-                and match.best >= self.settings.recognition.possible_threshold
-            ):
+                people.append(self._person(view, match, frame.shape))
+            elif weak:
+                continue  # an unsure detection is only worth showing as a sure match
+            elif match.candidate_person is not None and self._possible(match):
                 # Low score: show the closest cast member, flagged as possible.
                 possible = MatchResult(
                     match.candidate_person, match.best, match.second, match.margin, False,
                     match.candidate, match.candidate_person,
                 )
-                people.append(self._person(face, possible, frame.shape))
+                people.append(self._person(view, possible, frame.shape))
             else:
-                unknown += 1
+                unknown_boxes.append(self._box(view, frame.shape))
         people.sort(key=lambda person: (not person["accepted"], -person["similarity"]))
         # One actor is one face: keep the best match, other faces become unrecognised.
         seen: set[str] = set()
@@ -216,17 +219,78 @@ class SceneAnalyzer:
         for person in people:
             actor_id = str(person["actor"]["id"])
             if actor_id in seen:
-                unknown += 1
+                unknown_boxes.append(person["bbox"])
                 continue
             seen.add(actor_id)
             unique.append(person)
         people = unique
+        unknown = len(unknown_boxes)
         response = self._store_response(
-            request, media_id, media_key, bucket, frame.shape, people, unknown, started
+            request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes
         )
         response["source"] = "video" if request.pixel_format == "bgra" else "screen"
         response["crew"] = crew
         return response
+
+    def _possible(self, match: MatchResult) -> bool:
+        """Close enough to offer as "possible": a clear score, or a lower one that
+        stands out from the second-closest actor (0.26 vs 0.25 is noise). With a single
+        actor in the gallery there is no second one (second = -1): no margin to trust."""
+        rec = self.settings.recognition
+        if match.best >= rec.possible_threshold:
+            return True
+        return (match.best >= rec.possible_floor and match.second > -1.0
+                and match.margin >= rec.possible_margin)
+
+    def _frame_faces(self, frame: np.ndarray):
+        """(face to align, the same face in frame coordinates, image it belongs to).
+
+        Normal and weak detections first; only when none faces the camera, the
+        frame is turned 90 degrees both ways (someone lying down), and the boxes
+        are mapped back to the upright frame."""
+        rec = self.settings.recognition
+        faces = [f for f in self._distinct(self.recognizer.detect(frame, min_confidence=rec.weak_detector_threshold))
+                 if self._facing_camera(f)]
+        if faces:
+            return [(face, face, frame) for face in faces]
+        import cv2
+
+        height, width = frame.shape[:2]
+        found = []
+        for code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+            turned = np.ascontiguousarray(cv2.rotate(frame, code))
+            for face in self._distinct(self.recognizer.detect(turned)):
+                if not self._facing_camera(face):
+                    continue
+                x, y, w, h = face.bbox
+                if code == cv2.ROTATE_90_CLOCKWISE:
+                    upright = (y, height - (x + w), h, w)
+                else:
+                    upright = (width - (y + h), x, h, w)
+                found.append((face, replace(face, bbox=upright), turned))
+        # The same face can turn up in both directions: keep the surer one.
+        kept = []
+        for item in sorted(found, key=lambda entry: -entry[0].detector_confidence):
+            if not any(self._overlap(item[1].bbox, other[1].bbox) > 0.5 for other in kept):
+                kept.append(item)
+        return kept
+
+    @staticmethod
+    def _overlap(a, b) -> float:
+        ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+        iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+        return ix * iy / max(1e-9, min(a[2] * a[3], b[2] * b[3]))
+
+    @staticmethod
+    def _box(face: FaceObservation, image_shape: tuple[int, ...]) -> dict[str, float]:
+        height, width = image_shape[:2]
+        x, y, w, h = face.bbox
+        return {
+            "x": max(0.0, min(1.0, x / width)),
+            "y": max(0.0, min(1.0, y / height)),
+            "w": max(1 / width, min(1.0, w / width)),
+            "h": max(1 / height, min(1.0, h / height)),
+        }
 
     @staticmethod
     def _distinct(faces: list[FaceObservation]) -> list[FaceObservation]:
@@ -269,17 +333,10 @@ class SceneAnalyzer:
     ) -> dict[str, Any]:
         if match.person is None:
             raise ValueError("accepted match must include a person")
-        height, width = image_shape[:2]
-        x, y, w, h = face.bbox
         return {
             "actor": {"id": match.person["external_id"], "name": match.person["name"]},
             "roles": match.person["roles"],
-            "bbox": {
-                "x": max(0.0, min(1.0, x / width)),
-                "y": max(0.0, min(1.0, y / height)),
-                "w": max(1 / width, min(1.0, w / width)),
-                "h": max(1 / height, min(1.0, h / height)),
-            },
+            "bbox": SceneAnalyzer._box(face, image_shape),
             "similarity": round(match.best, 4),
             "top2_margin": round(match.margin, 4),
             "accepted": match.accepted,
@@ -295,6 +352,7 @@ class SceneAnalyzer:
         people: list[dict[str, Any]],
         unknown: int,
         started: float,
+        unknown_boxes: list[dict[str, float]] | None = None,
     ) -> dict[str, Any]:
         latency = round((time.monotonic() - started) * 1000, 2)
         response = {
@@ -303,6 +361,7 @@ class SceneAnalyzer:
             "frame": {"width": image_shape[1], "height": image_shape[0]},
             "people": people,
             "unknown_faces": unknown,
+            "unknown_boxes": unknown_boxes or [],
             "cache_hit": False,
             "latency_ms": latency,
         }
@@ -310,7 +369,7 @@ class SceneAnalyzer:
             media_id,
             request.playback.position,
             bucket,
-            self.recognizer.model_id,
+            self._cache_id,
             response,
             latency,
         )

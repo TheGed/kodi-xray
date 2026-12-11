@@ -105,7 +105,8 @@ The first time you open a title, the engine fetches the cast and five
 reference photos per actor. The leading actors are ready after a few seconds;
 a full film cast takes about a minute.
 
-Full instructions: [`docs/install.md`](docs/install.md).
+Full instructions: [`docs/install.md`](docs/install.md). Running the engine
+on a server in Docker: [step by step](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm).
 
 ## Status
 
