@@ -238,8 +238,17 @@ class Database:
 
     def claim_gallery_job(self) -> sqlite3.Row | None:
         with self.connect() as connection:
+            # The title opened last comes first (the one on screen), its own cast before the rest
+            # of a series' cast, then the order they were queued. Plain arrival order made a new
+            # episode wait behind the previous episode's whole-series photos.
             row = connection.execute(
-                "SELECT * FROM gallery_jobs WHERE state IN ('queued','retry') AND attempts < 4 ORDER BY created_at LIMIT 1"
+                """SELECT g.* FROM gallery_jobs g JOIN media m ON m.id=g.media_id
+                   WHERE g.state IN ('queued','retry') AND g.attempts < 4
+                   ORDER BY m.updated_at DESC,
+                            CASE WHEN EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
+                                              AND r.person_id=g.person_id AND r.series=0) THEN 0 ELSE 1 END,
+                            g.created_at, g.id
+                   LIMIT 1"""
             ).fetchone()
             if row:
                 connection.execute(
@@ -247,6 +256,14 @@ class Database:
                     (time.time(), row["id"]),
                 )
             return row
+
+    def person_checked_since(self, person_id: int, job_id: int, since: float) -> bool:
+        """Another title's photo job for this person finished after `since`."""
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM gallery_jobs WHERE person_id=? AND id!=? AND state='done' AND updated_at>=? LIMIT 1",
+                (person_id, job_id, since),
+            ).fetchone() is not None
 
     def finish_gallery_job(self, job_id: int, error: str | None = None) -> None:
         state = "done" if error is None else "retry"

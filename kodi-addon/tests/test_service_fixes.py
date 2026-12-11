@@ -640,3 +640,16 @@ def test_engine_updates_itself_while_nothing_plays_and_restarts_after(service, c
     clock[0] += 24 * 3600
     service._engine_update_tick()
     assert calls == [1]  # setting off
+
+
+def test_x_ray_key_press_that_resumed_the_panel_does_not_capture_again(service, controller, monkeypatch):
+    triggered = []
+    monkeypatch.setattr(service, "manual_trigger", lambda: triggered.append(1))
+    controller.HOME.setProperty("XRay.ResumedAt", repr(controller.time.time()))
+    controller.HOME.setProperty("XRay.Manual", "true")
+    service.tick()
+    assert triggered == [] and controller.HOME.getProperty("XRay.Manual") != "true"
+    controller.HOME.setProperty("XRay.ResumedAt", repr(controller.time.time() - 5))
+    controller.HOME.setProperty("XRay.Manual", "true")
+    service.tick()
+    assert triggered == [1]

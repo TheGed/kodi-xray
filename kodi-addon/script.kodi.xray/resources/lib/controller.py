@@ -464,7 +464,8 @@ class Controller:
         self._engine_update_tick()
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
-            self.manual_trigger()
+            if not self._just_resumed():
+                self.manual_trigger()
         self._ping_engine()
         if self.overlay:
             if self._adapter is None:
@@ -683,6 +684,14 @@ class Controller:
         duration = duration or (3000 if warning else 1800)
         xbmc.log("Kodi X-Ray: toast: {}".format(message), xbmc.LOGINFO)  # what the user saw, for support
         xbmcgui.Dialog().notification("Kodi X-Ray", message, icon, duration, False)
+
+    def _just_resumed(self, window=1.5):
+        """The panel's Play (F4/blue) resumed playback a moment ago: the same key press, seen by
+        Kodi's keymap too, is not a new X-Ray press."""
+        try:
+            return time.time() - float(HOME.getProperty("XRay.ResumedAt") or 0) < window
+        except ValueError:
+            return False
 
     def manual_trigger(self):
         """X-Ray key: first press pauses and shows who is on screen; a second

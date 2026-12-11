@@ -1825,6 +1825,9 @@ class OverlayWindow:
 
     def _resume(self):
         """Close the panel and play on (Play, the Play box, the X-Ray key's blue/F4 button)."""
+        # F4/blue is also the X-Ray key in Kodi's keymap: its press reaches the service as well and
+        # must not start a new capture once the panel is gone.
+        xbmcgui.Window(10000).setProperty("XRay.ResumedAt", repr(time.time()))
         self.close()
         # Kodi often handles Play itself as well; pause() toggles, so only
         # resume if playback is still paused a moment later.

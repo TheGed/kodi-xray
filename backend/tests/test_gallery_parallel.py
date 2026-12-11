@@ -95,3 +95,17 @@ def test_prune_stale_removes_old_titles_orphans_and_shrinks_portraits(tmp_path):
     assert not portrait.exists()
     assert database.person(shared) is not None and database.person(only_old) is None
     assert cv2.imread(str(big)).shape[1] == 200 and result["portraits_shrunk"] == 1
+
+
+def test_person_checked_for_another_title_this_week_is_not_asked_again():
+    db = FakeDb()
+    db.count_embeddings = lambda *_a: 2  # TMDb had only two usable photos
+    seen = []
+    db.person_checked_since = lambda pid, job_id, since: seen.append((pid, job_id)) or since > time.time() - 8 * 86400
+    recognizer = SimpleNamespace(ready=True, model_id="m", model_version="1")
+    settings = SimpleNamespace(metadata=SimpleNamespace(reference_images_per_actor=5))
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+    builder.settings, builder.database, builder.recognizer = settings, db, recognizer
+    builder.metadata = SimpleNamespace(get_person_images=lambda _id: (_ for _ in ()).throw(AssertionError("asked TMDb")))
+    assert builder.run_one()
+    assert db.finished == (1, None) and seen == [(7, 1)] and db.added == []

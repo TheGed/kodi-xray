@@ -111,10 +111,11 @@ The ready-made image is `ghcr.io/theged/kodi-xray`. It’s rebuilt for every eng
 
 X-Ray is in early, active development. Engine builds for ARM, Windows and macOS haven’t been published yet.
 
-### What was tested (0.9.8)
+### What was tested (0.9.9)
 
 Testing used one LibreELEC 13 box (Kodi 22, Estuary skin, x86-64, display at 23.98 Hz). The engine ran both on the device (engine-v8) and on a Debian 12 server.
 
+- **0.9.9 / engine-v9:** pressing F4 on the panel only resumes (it used to resume and capture again); cast photos for the title on screen come first, its own cast before the rest of a series; people checked for another title in the past week are not asked again. Unit tests and a copy of the test box's database; the release itself is installed by the automatic updates.
 - **0.9.8:** F4 as the X-Ray key and **Play** on the panel, in both styles and all four colour themes (shown above). Automatic engine updates were covered by unit tests; a live update needs the next engine release.
 - **0.9.7:** **Episode Cast** and **Whole Series** in *Silo* (42 people in the episode and 91 in the series, with the most episodes first in **Whole Series**); F1–F3 and the colour-button shortcuts; **Score** in *Faces*; and switching styles by drawing the new panel before removing the old one. Testing also covered **Clear saved data**, **Remove face engine** and downloading the engine again (engine-v8 from GitHub, about 20 s).
 - Both panel styles, the top dock, showing and hiding scores, **All Cast** scrolling and every add-on setting.

@@ -112,3 +112,28 @@ def test_initialize_backfills_provider_aliases_for_existing_people(tmp_path):
     linked = database.upsert_person("tmdb:1", "Actor", ["tvmaze:1"])
 
     assert database.person_external_ids(linked) == ["tmdb:1", "tvmaze:1"]
+
+
+def test_gallery_queue_serves_the_title_opened_last_and_its_own_cast_first(tmp_path, monkeypatch):
+    import time as clock
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    now = [1000.0]
+    monkeypatch.setattr(clock, "time", lambda: now[0])
+    old = database.upsert_media("old", "kodi-screen", 60.0, {"title": "Episode 1"})
+    people = [database.upsert_person("tmdb:%d" % i, "P%d" % i) for i in range(4)]
+    database.set_roles(old, people[0], ["A"])
+    database.set_roles(old, people[1], ["B"], series=True)
+    database.enqueue_gallery(old, people[0], ["u0"])
+    database.enqueue_gallery(old, people[1], ["u1"])
+    now[0] += 60
+    new = database.upsert_media("new", "kodi-screen", 60.0, {"title": "Episode 2"})
+    database.set_roles(new, people[2], ["C"], series=True)
+    database.set_roles(new, people[3], ["D"])
+    database.enqueue_gallery(new, people[2], ["u2"])  # series cast queued before the episode cast
+    database.enqueue_gallery(new, people[3], ["u3"])
+    order = []
+    while (job := database.claim_gallery_job()) is not None:
+        order.append(job["person_id"])
+        database.finish_gallery_job(job["id"])
+    assert order == [people[3], people[2], people[0], people[1]]

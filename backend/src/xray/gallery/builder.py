@@ -18,6 +18,7 @@ from xray.recognition import FaceRecognitionBackend
 
 
 class GalleryBuilder:
+    RECHECK_AFTER = 7 * 24 * 3600  # a person checked for another title this recently is not asked again
     def __init__(
         self,
         settings: Settings,
@@ -71,6 +72,13 @@ class GalleryBuilder:
                 int(job["person_id"]), self.recognizer.model_id, self.recognizer.model_version
             )
             if existing >= wanted:
+                self.database.finish_gallery_job(int(job["id"]))
+                return True
+            # Most people have fewer than `wanted` photos on TMDb, so they never "fill up": without
+            # this, every episode of a show asked TMDb again for every one of them.
+            if existing and self.database.person_checked_since(
+                int(job["person_id"]), int(job["id"]), time.time() - self.RECHECK_AFTER
+            ):
                 self.database.finish_gallery_job(int(job["id"]))
                 return True
             urls = list(dict.fromkeys(json.loads(job["urls_json"])))
