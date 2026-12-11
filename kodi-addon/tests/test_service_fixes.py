@@ -920,3 +920,15 @@ def test_start_page_shows_free_space(kodi, monkeypatch, tmp_path):
     assert maintenance.summary().endswith("\u00b7 11.9 GB free")
     _free(monkeypatch, 250 << 20)
     assert maintenance.summary().endswith("\u00b7 Only 250 MB free")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need admin rights on Windows")
+def test_storage_counts_linked_engine_libraries_once(kodi, monkeypatch, tmp_path):
+    """Seen on the start page (2026-12-12): 387 MB for an engine that takes 281 MB."""
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    libs = tmp_path / "engine" / "xray-engine"
+    libs.mkdir(parents=True)
+    (libs / "lib.so").write_bytes(b"x" * 4096)
+    os.symlink("lib.so", str(libs / "lib.so.1"))
+    assert maintenance.size("remove_engine") == 4096

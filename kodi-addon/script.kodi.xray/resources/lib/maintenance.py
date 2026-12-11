@@ -36,8 +36,11 @@ def size(action):
     for root in paths(action):
         for folder, _dirs, files in os.walk(root):
             for name in files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    continue  # the engine links some libraries to others: count each file once
                 try:
-                    total += os.path.getsize(os.path.join(folder, name))
+                    total += os.path.getsize(path)
                 except OSError:
                     pass
     return total
