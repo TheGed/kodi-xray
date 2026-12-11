@@ -590,3 +590,53 @@ def test_service_stops_the_engine_then_deletes_and_answers(service, controller, 
     controller.HOME.setProperty("XRay.Maintenance", "remove_engine")
     service.tick()
     assert not (tmp_path / "engine").exists()
+
+
+# -- automatic engine update -------------------------------------------------------
+
+def test_engine_updates_itself_while_nothing_plays_and_restarts_after(service, controller, kodi, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    monkeypatch.setattr(controller, "installed_version", lambda: "engine-v8")
+    playing = [None]
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: playing[0])
+    calls = []
+
+    def fake_download(progress, force=False):
+        calls.append(1)
+        return "installed", "Updated"
+    monkeypatch.setattr(controller, "download_engine", fake_download)
+
+    class Now:
+        def __init__(self, target, name=None, daemon=None):
+            self.target = target
+        def start(self):
+            self.target()
+        def is_alive(self):
+            return False
+    monkeypatch.setattr(controller.threading, "Thread", Now)
+    service._engine_update_tick()
+    assert calls == []  # not before 2 minutes
+    clock[0] += 121
+    playing[0] = 1
+    service._engine_update_tick()
+    assert calls == []  # never while something plays
+    clock[0] += 601
+    playing[0] = None
+    service._engine_update_tick()
+    assert calls == [1]
+    controller.HOME.clearProperty("XRay.RestartEngine")
+    playing[0] = 1
+    service._engine_update_tick()
+    assert controller.HOME.getProperty("XRay.RestartEngine") != "true"  # waits for playback to end
+    playing[0] = None
+    service._engine_update_tick()
+    assert controller.HOME.getProperty("XRay.RestartEngine") == "true"
+    clock[0] += 3600
+    service._engine_update_tick()
+    assert calls == [1]  # once a day
+    kodi.settings["auto_update_engine"] = "false"
+    clock[0] += 24 * 3600
+    service._engine_update_tick()
+    assert calls == [1]  # setting off

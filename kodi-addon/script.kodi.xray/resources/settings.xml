@@ -24,6 +24,12 @@
           <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
           <control type="button" format="action"><close>true</close></control>
         </setting>
+        <setting id="auto_update_engine" type="boolean" label="32147" help="32148">
+          <level>0</level>
+          <default>true</default>
+          <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
+          <control type="toggle"/>
+        </setting>
         <setting id="clear_data" type="action" label="32139" help="32140">
           <level>0</level>
           <data>RunScript(script.kodi.xray,clear_data)</data>

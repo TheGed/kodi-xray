@@ -40,11 +40,13 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
 (`docker compose version` prints a version), about 1 GB of free disk and
 1 GB of RAM. Tested on Debian 12.
 
-1. **Get the code.**
+1. **Get the two files.** Make a folder and download the compose file and
+   the settings file into it:
 
    ```bash
-   git clone https://github.com/TheGed/kodi-xray.git
-   cd kodi-xray/infra/docker
+   mkdir -p ~/kodi-xray && cd ~/kodi-xray
+   curl -fsSLO https://raw.githubusercontent.com/TheGed/kodi-xray/main/infra/docker/compose.yaml
+   curl -fsSLO https://raw.githubusercontent.com/TheGed/kodi-xray/main/infra/docker/xray.yaml
    ```
 
 2. **Create the secrets file** `xray.env` next to `compose.yaml`. The API
@@ -63,13 +65,16 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
    [themoviedb.org](https://www.themoviedb.org/settings/api); each user needs
    their own.
 
-3. **Build and start.** The first build takes a few minutes: it installs the
-   Python packages and downloads the two OpenCV Zoo models, checking each with
-   SHA-256.
+3. **Start it.** Docker downloads the ready-made image
+   `ghcr.io/theged/kodi-xray` (about 650 MB unpacked, with the two face models already
+   inside) and starts two containers.
 
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
+
+   Prefer to build it yourself? Clone the repository and run
+   `docker compose up -d --build` in `infra/docker`.
 
 4. **Check it.** Both containers (`xray-api` and `xray-worker`) should be
    `Up`, and the health check should answer:
@@ -89,20 +94,21 @@ defaults suit screen mode. After changing it, run `docker compose restart`.
 
 **Logs.** `docker compose logs -f xray-api xray-worker`.
 
-**Updating.**
+**Updating.** A new image is published with every engine release:
 
 ```bash
-cd kodi-xray && git pull
-cd infra/docker && docker compose up -d --build
+docker compose pull && docker compose up -d
 ```
+
+Or let a tool do it: Watchtower, or *Auto update* on the stack in Komodo or
+Portainer.
 
 The face database and the cast photos live in the `xray-data` volume, so
 they survive updates.
 
 **Running it from Portainer, Komodo or a similar tool.** Create a stack from
-`infra/docker/compose.yaml` and set the build context to the repository root
-(the `XRAY_SOURCE` variable, default `../..`). Put `xray.env` and `xray.yaml`
-next to the compose file.
+`infra/docker/compose.yaml` and put `xray.env` and `xray.yaml` next to it.
+Turn on the tool's image polling / auto update to follow new releases.
 
 **Removing it.** `docker compose down -v` stops the containers and deletes
 the data volume.

@@ -235,6 +235,37 @@ def test_shortcut_keys_setting_shows_f_keys_or_colours_never_both(overlay):
     assert len(edges) == 3
 
 
+def test_hints_sit_on_the_crew_columns(overlay):
+    window = bottom(overlay, C1_CAST, C1_CREW[:2])
+    left = window._crew_left(2)
+    ok = next(t for t in labels(window) if t.text.startswith("OK: Open"))
+    assert ok.x == left
+    crew_title = next(t for t in labels(window) if t.text == "Crew")
+    assert crew_title.x == ok.x
+
+
+def test_play_box_is_blue_f4_by_default_and_resumes(overlay, monkeypatch):
+    window = render(overlay, "bottom")
+    window.settings["key_name"] = "F4"
+    window.settings["shortcut_keys"] = "colours"
+    window._cycle_score()
+    window._cycle_score()
+    assert "F4:" not in [t.text for t in labels(window)]  # blue edge instead
+    edges = [c for c in window.window.controls if getattr(c, "w", None) == 4 and getattr(c, "h", None) == 36]
+    assert len(edges) == 4
+    window.settings["key_name"] = "F5"  # not blue: its name, no edge
+    window._cycle_score()
+    window._cycle_score()
+    assert "F5:" in [t.text for t in labels(window)]
+    resumed = []
+    monkeypatch.setattr(window, "_resume", lambda: resumed.append(1))
+    window._on_action(218)  # blue
+    window._on_action(0, 61587)  # F4
+    window._select(window.HEAD - 1)
+    window._on_action(window.ACTION_SELECT)
+    assert len(resumed) == 3
+
+
 def test_style_switch_adds_the_new_panel_before_removing_the_old(overlay):
     window = render(overlay, "bottom")
     events = []
@@ -300,7 +331,10 @@ def test_no_one_recognised_or_old_style_uses_bottom(overlay, stored):
 def test_hint_always_names_the_resume_key(overlay, style):
     window = render(overlay, style)
     texts = [t.text for t in labels(window)]
-    assert " \u00b7 F5: " in texts and "Play" in texts and "Back: Close" in texts and "F1:" in texts
+    assert any(x.startswith("OK: Open in POV") for x in texts)
+    assert "Play" in texts and "F5:" in texts and "Back: Close" in texts and "F1:" in texts  # Play box: the X-Ray key
+    play = next(e for e in window.selectables if e["kind"] == "play")
+    assert window.selectables.index(play) == window.HEAD - 1
     play = next(t for t in labels(window) if t.text == "Play")
     assert play.x == max(t.x for t in labels(window) if t.y == play.y)  # Play last on its row
 
@@ -757,9 +791,9 @@ def test_faces_navigation(overlay):
     up = press(window, overlay, "U")
     assert up["row"] == 0 and up["y"] < down["y"]
     window._select(0)  # All cast: Right runs through the buttons, then the crew tiles
-    seq = [press(window, overlay, "R") for _ in range(4)]
-    assert [e["kind"] for e in seq] == ["style", "score", "person", "person"]
-    assert seq[2]["name"] == "Ridley Scott"
+    seq = [press(window, overlay, "R") for _ in range(5)]
+    assert [e["kind"] for e in seq] == ["style", "score", "play", "person", "person"]
+    assert seq[3]["name"] == "Ridley Scott"
 
 
 def test_bottom_docks_at_the_top_when_a_face_is_low(overlay):
@@ -1047,7 +1081,7 @@ def test_all_cast_never_cuts_names_or_characters(overlay):
         assert person["name"].replace(" ", "") in letters  # whole, a giant word broken between letters
     assert "Teddy\"" in joined and "Sanders" in joined
     words = [t.text for t in texts]
-    assert "Back: Return to X-Ray" in words and "Back: Close" not in words and "\u2191/\u2193: Scroll" in words
+    assert "Back: Return to X-Ray" in words and "Back: Close" not in words and any(w.startswith("Up/Down: Scroll") for w in words)
     tiles = [e for e in window.selectables if e["kind"] == "person"]
     assert len(tiles) == 10 and all(e["y"] + e["h"] <= 1080 and e["x"] + e["w"] <= 1848 for e in tiles)
     for i, a in enumerate(texts):

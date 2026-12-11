@@ -517,13 +517,13 @@ class OverlayWindow:
         """(left pair, right pairs): (key, action, play?)."""
         opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: Open")
         ok = [("OK", opener.split(": ", 1)[1], False)] if opener else []
-        play = [(self.settings.get("key_name") or "Play", "Play", True)]
+        play = [(self._play_key() or "Play", "Play", True)]
         if mode == "tab":
             return (self._back_key(), "Return to X-Ray", False), [("OK", "Switch List", False)]
         if mode == "grid":
-            scroll = [("\u2191/\u2193", "Scroll", False)] if self._cast_scrolls else []
+            scroll = [("Up/Down", "Scroll", False)] if self._cast_scrolls else []  # arrows draw tiny in Kodi
             return (self._back_key(), "Return to X-Ray", False), scroll + ok + play
-        return (self._back_key(), "Close", False), ok + play
+        return (self._back_key(), "Close", False), ok  # Play is the fourth box
 
     def _hint_parts(self, pairs):
         """(text, font, colour) runs of a hint line."""
@@ -542,10 +542,18 @@ class OverlayWindow:
         return sum(int(self._text_width(t, f)) + 2 for t, f, _ in self._hint_parts(pairs))
 
     def _key_hints(self, label, block, pairs, x, y):
-        """Draws the hint line from x on a 36 px row; returns the right end."""
-        for text, font, colour in self._hint_parts(pairs):
-            w = int(self._text_width(text, font)) + 2
-            label(x, y, w, 36, text, font, colour, exact=True)
+        """Draws the hint line from x on a 36 px row; returns the right end. Everything before
+        "Play" is one right-aligned label, so Kodi's narrower text never leaves a gap before it."""
+        runs = self._hint_parts(pairs)
+        play = runs.pop() if pairs and pairs[-1][2] else None
+        if runs:
+            text = "".join(t for t, _, _ in runs)
+            w = sum(int(self._text_width(t, f)) + 2 for t, f, _ in runs)
+            label(x, y, w, 36, text, self.B_SMALL, runs[0][2], self.RIGHT if play else 0, exact=True)
+            x += w
+        if play:
+            w = int(self._text_width(play[0], play[1])) + 2
+            label(x, y, w, 36, play[0], play[1], play[2], exact=True)
             x += w
         return x
 
@@ -605,7 +613,7 @@ class OverlayWindow:
             self._draw_frames(block, band)  # never inside the panel
         self._draw_bottom(focus)
 
-    HEAD = 3  # header buttons come first among the selectables: All cast, Style, Score
+    HEAD = 4  # header buttons come first among the selectables: All cast, Style, Score, Play
     STYLE_NAMES = {"bottom": "Cards", "faces": "Faces"}  # "bottom" stays the setting value
     def _score_on(self):
         return self.settings.get("show_score", True) and self.settings.get("match_score") != "hidden"
@@ -732,11 +740,11 @@ class OverlayWindow:
             top = -self.T_SHIFT  # buttons below the cards, a rule on the edge facing the picture
             block(0, top, 1920, self.T_CARDS_H, self._backdrop_colour())
             block(0, top + self.T_CARDS_H - 2, 1920, 2, b["rule"])
-            self._bottom_header(label, selectable, block, None, top + self.T_ROW_Y)
+            self._bottom_header(label, selectable, block, None, top + self.T_ROW_Y, crew=len(crew))
         else:
             block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
             rule_end = self._crew_left(len(crew)) - self.C_DOCK_PAD - 16 if crew else 1848
-            self._bottom_header(label, selectable, block, rule_end)
+            self._bottom_header(label, selectable, block, rule_end, crew=len(crew))
         y = self.B_ROW_Y
         slots = min(len(self._people), self.B_CAST_N)
         full = self.B_CAST_N * self.B_CAST_W + (self.B_CAST_N - 1) * self.B_GAP
@@ -758,7 +766,17 @@ class OverlayWindow:
     # F1-F3 / red, green, yellow on the header boxes, in the panel's own language (sol, 2026-12-11):
     # a 4 px left edge in the remote colour (like the empty card's edge), "F1:" in small secondary
     # text before the label, the two centred as one line. No chips.
-    KEY_EDGES = ("FFE5484D", "FF46A758", "FFF5C542")
+    KEY_EDGES = ("FFE5484D", "FF46A758", "FFF5C542", "FF3E8EDE")  # red, green, yellow, blue (F1-F4)
+
+    def _play_key(self):
+        """The X-Ray key's short name: "F4", "F5", "Blue"... (it also closes and resumes)."""
+        name = self.settings.get("key_name") or ""
+        if name.startswith("Remote ") and name.endswith(" button"):
+            return name[7:-7].capitalize()
+        return name
+
+    def _play_is_blue(self):
+        return self._play_key() in ("F4", "Blue")
     KEY_FONT = "font10"
 
     # Settings > Shortcut keys (owner, 2026-12-11): one of the two, never both.
@@ -766,19 +784,27 @@ class OverlayWindow:
         return "colours" if self.settings.get("shortcut_keys") == "colours" else "fkeys"
 
     def _key_prefix(self, index):
+        if index == 3:  # Play: the X-Ray key, whatever it is; no colour edge unless it is blue
+            key = self._play_key()
+            if not key or (self._key_style() == "colours" and self._play_is_blue()):
+                return ""
+            return key + ":"
         return "F{}:".format(index + 1) if self._key_style() == "fkeys" else ""
+
+    def _has_edge(self, index):
+        return self._key_style() == "colours" and (index < 3 or self._play_is_blue())
 
     def _box_width(self, index, text):
         key = self._key_prefix(index)
         kw = int(self._text_width(key, self.KEY_FONT)) + 6 if key else 0
-        edge = 4 if self._key_style() == "colours" else 0
+        edge = 4 if self._has_edge(index) else 0
         return edge + 14 + kw + int(self._text_width(text, "font12")) + 18
 
     def _key_box_text(self, label, block, index, x, y, w, text, colour):
         """F keys: "F1:" before the label; colour buttons: the coloured left edge. Centred."""
         b = self.BOTTOM
         edge = 0
-        if self._key_style() == "colours":
+        if self._has_edge(index):
             block(x, y, 4, 36, self.KEY_EDGES[index % len(self.KEY_EDGES)])
             edge = 4
         key = self._key_prefix(index)
@@ -789,34 +815,63 @@ class OverlayWindow:
             label(start, y + 1, kw, 36, key, self.KEY_FONT, b["secondary"], exact=True)
         label(start + kw, y, tw + 4, 36, text, "font12", colour, exact=True)
 
+    BOX_KINDS = ("cast", "style", "score", "play")
+
     def _button_texts(self):
         return (self._cast_button_text(), "Style: " + self.STYLE_NAMES.get(self.style, "Bottom"),
-                "Score: " + ("On" if self._score_on() else "Off"))
+                "Score: " + ("On" if self._score_on() else "Off"), "Play")
 
     def _buttons_width(self):
-        return sum(self._box_width(i, t) for i, t in enumerate(self._button_texts())) + 16
+        return sum(self._box_width(i, t) for i, t in enumerate(self._button_texts())) + 8 * 3
 
     def _buttons(self, label, selectable, row, y, x, block):
-        """All cast, Style, Score: reachable with the arrows and OK, or F1-F3. Returns the right end."""
+        """All cast, Style, Score, Play: reachable with the arrows and OK, or F1-F4 / the colour
+        buttons (Play is the X-Ray key: blue F4 by default). Returns the right end."""
         b = self.BOTTOM
-        for col, (kind, text) in enumerate(zip(("cast", "style", "score"), self._button_texts())):
+        for col, (kind, text) in enumerate(zip(self.BOX_KINDS, self._button_texts())):
             w = self._box_width(col, text)
             selectable(kind, row, col, x, y, w, 36, fill=b["crew"], focus_fill=b["crew_focus"])
-            self._key_box_text(label, block, col, x, y, w, text, b["primary"])
+            self._key_box_text(label, block, col, x, y, w, text, self.PANEL["brand"] if kind == "play" else b["primary"])
             x += w + 8
         return x - 8
 
-    def _bottom_header(self, label, selectable, block, rule_end=1848, y=808):
+    def _bottom_header(self, label, selectable, block, rule_end=1848, y=808, crew=0):
         """X-RAY, Back, the three buttons, key hints right, a thin rule below (it stops before the
         Crew dock; none when rule_end is None)."""
         b = self.BOTTOM
         label(72, y, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
         back, right = self._key_pairs()
         x = self._key_hints(label, block, [back], 184, y) + 24
-        self._buttons(label, selectable, -1, y, x, block)
-        self._key_hints(label, block, right, 1848 - self._pairs_width(right), y)
+        end = self._buttons(label, selectable, -1, y, x, block)
+        # Over the Crew dock the hints sit in the strip between the panel's top and the dock's tint,
+        # centred in it (equal space above and below; owner, 2026-12-11). At the top dock (no rule)
+        # they stay on the button row.
+        dock_y = (self.B_TOP + 852 - self.C_DOCK_PAD) // 2 - 18 if crew and rule_end is not None else y
+        self._dock_hints(label, block, right, y, crew, end + 24, dock_y)
         if rule_end is not None:
             block(72, 852, rule_end - 72, 1, b["rule"])
+
+    def _dock_hints(self, label, block, pairs, y, crew, min_x, dock_y=None):
+        """Over the Crew dock the hints sit on its columns (owner, 2026-12-11): each starts where a
+        crew tile does ("Crew" and the first tile when there is room), from the first column clear
+        of the buttons. Without a dock, or when they do not fit, right-aligned to the panel edge."""
+        pitch = self.C_W + self.B_GAP
+        columns = [self._crew_left(crew) + i * pitch for i in range(crew)] if crew else []
+        widths = [self._pairs_width([p]) for p in pairs]
+        for first, start in enumerate(columns):
+            if start < min_x:
+                continue
+            xs, x = [], start
+            for i, w in enumerate(widths):
+                column = columns[first + i] if first + i < len(columns) else None
+                x = column if column is not None and (not xs or x + 16 <= column) else (x + 16 if xs else x)
+                xs.append(x)
+                x += w
+            if x <= 1848:
+                for pair, x in zip(pairs, xs):
+                    self._key_hints(label, block, [pair], x, y if dock_y is None else dock_y)
+                return
+        self._key_hints(label, block, pairs, 1848 - self._pairs_width(pairs), y)
 
     def _section_title(self, label, x, y, h, text, page, pages, below=False):
         """Section title; "1/2" beside it (or below it) when the section pages."""
@@ -1268,10 +1323,10 @@ class OverlayWindow:
         self._key_hints(label, block, pairs, left + (width - self._pairs_width(pairs)) // 2, y0 + 52)
         if crew:
             if up:
-                self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, 3, dy=self.T_SHIFT,
+                self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, self.HEAD, dy=self.T_SHIFT,
                                 tint=(0, self.T_FACES_H))
             else:
-                self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, 3)
+                self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, self.HEAD)
         for col, (person, face, side, card, layout) in enumerate(placed):
             self._face_card(X, Y, label, block, selectable, col, card, person, layout)
             self.selectables[-1]["attach"] = side
@@ -1741,12 +1796,16 @@ class OverlayWindow:
     # F1-F3 (and the remote's red, green and yellow buttons) work the header row while the panel
     # is up: X-Ray's own buttons, or the list tabs in the cast view. Nothing else uses them then
     # (Kodi maps F1-F4 to the colour buttons in add-on windows only); never a global key.
-    TAB_KEYS = {("key", 61584): 0, ("key", 61585): 1, ("key", 61586): 2, 215: 0, 216: 1, 217: 2}
+    TAB_KEYS = {("key", 61584): 0, ("key", 61585): 1, ("key", 61586): 2, ("key", 61587): 3,
+                215: 0, 216: 1, 217: 2, 218: 3}
 
     def _tab_key(self, index):
         """True when the key did something (else it is handled as before)."""
+        if index == 3 and self.view in ("strip", "cast"):
+            self._resume()
+            return True
         if self.view == "strip":
-            kinds = ("cast", "style", "score")
+            kinds = self.BOX_KINDS
             if index >= len(kinds) or not any(e["kind"] == kinds[index] for e in self.selectables):
                 return False
             if index == 0:
@@ -1763,6 +1822,15 @@ class OverlayWindow:
                     self._switch_cast(tabs[index][0])
                 return True
         return False
+
+    def _resume(self):
+        """Close the panel and play on (Play, the Play box, the X-Ray key's blue/F4 button)."""
+        self.close()
+        # Kodi often handles Play itself as well; pause() toggles, so only
+        # resume if playback is still paused a moment later.
+        xbmc.sleep(250)
+        if xbmc.getCondVisibility("Player.Paused"):
+            xbmc.Player().pause()
 
     def _on_action(self, action_id, button_code=0):
         if self.closed or _stopping():
@@ -1802,6 +1870,8 @@ class OverlayWindow:
                 self._open_cast()
             elif entry["kind"] == "style":
                 self._cycle_style(focus=1)
+            elif entry["kind"] == "play":
+                self._resume()
             elif entry["kind"] == "score":
                 self._cycle_score()
             elif self.on_select:
@@ -1812,12 +1882,7 @@ class OverlayWindow:
             else:
                 self.close()
         elif action_id in self.ACTION_PLAY_PAUSE:
-            self.close()
-            # Kodi often handles Play itself as well; pause() toggles, so only
-            # resume if playback is still paused a moment later.
-            xbmc.sleep(250)
-            if xbmc.getCondVisibility("Player.Paused"):
-                xbmc.Player().pause()
+            self._resume()
         elif action_id in self.ACTION_SCORE:
             if self.view == "strip":
                 self._cycle_score()

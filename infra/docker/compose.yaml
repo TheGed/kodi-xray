@@ -3,10 +3,12 @@
 # XRAY_TMDB_TOKEN (TMDb API read access token).
 services:
   xray-api:
+    # The published image, rebuilt with every engine release. To build from this
+    # checkout instead: docker compose up -d --build (it is tagged the same).
+    image: ${XRAY_IMAGE:-ghcr.io/theged/kodi-xray:latest}
     build:
       context: ${XRAY_SOURCE:-../..}
       dockerfile: infra/docker/Dockerfile
-    image: kodi-xray:local
     container_name: xray-api
     restart: unless-stopped
     env_file: xray.env
@@ -19,7 +21,7 @@ services:
     cpus: 1.5
 
   xray-worker:
-    image: kodi-xray:local
+    image: ${XRAY_IMAGE:-ghcr.io/theged/kodi-xray:latest}
     container_name: xray-worker
     restart: unless-stopped
     depends_on: [xray-api]

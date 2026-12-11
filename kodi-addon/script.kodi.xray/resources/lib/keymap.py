@@ -55,18 +55,19 @@ def keymap_path():
     return os.path.join(xbmcvfs.translatePath("special://profile/keymaps"), "xray.xml")
 
 
-def keymap_xml(section, open_tag, close_tag):
-    return (
-        "<!-- Written by Kodi X-Ray (Settings > Playback > Choose X-Ray button). -->\n"
-        "<keymap>\n  <global>\n    <{0}>\n      {1}{2}{3}\n    </{0}>\n  </global>\n</keymap>\n"
-    ).format(section, open_tag, ACTION, close_tag)
+def keymap_xml(section, open_tag, close_tag, also=()):
+    """One global mapping, plus `also`: more (section, open, close) for the same action."""
+    body = "".join("    <{0}>\n      {1}{2}{3}\n    </{0}>\n".format(sec, o, ACTION, c)
+                   for sec, o, c in [(section, open_tag, close_tag)] + list(also))
+    return ("<!-- Written by Kodi X-Ray (Settings > Playback > Choose X-Ray button). -->\n"
+            "<keymap>\n  <global>\n" + body + "  </global>\n</keymap>\n")
 
 
-def write_keymap(section, open_tag, close_tag):
+def write_keymap(section, open_tag, close_tag, also=()):
     path = keymap_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write(keymap_xml(section, open_tag, close_tag))
+        handle.write(keymap_xml(section, open_tag, close_tag, also))
     xbmc.executebuiltin("Action(reloadkeymaps)")
 
 
@@ -226,11 +227,13 @@ def current_key():
 
 
 def install_default_key(addon):
-    """First run only: map F5 so X-Ray works out of the box."""
+    """First run only: map F4 and the remote's blue button (Kodi's F4) so X-Ray works out of the
+    box and the four colour buttons are X-Ray's: red All Cast, green Style, yellow Score, blue X-Ray /
+    Play. An existing choice (F5 before 0.9.8) is kept."""
     if addon.getSetting("default_key_done") == "true":
         return
     if not os.path.exists(keymap_path()):
-        write_keymap("keyboard", "<f5>", "</f5>")
+        write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
     addon.setSetting("default_key_done", "true")
 
 

@@ -1,0 +1,38 @@
+# Builds the X-Ray server (the Docker backend) and publishes it as
+# ghcr.io/theged/kodi-xray, so a server can follow new releases on its own
+# (Watchtower, Komodo "Auto update", or `docker compose pull`).
+# Runs with every engine release (tags such as engine-v9) and by hand.
+name: Server image
+on:
+  push:
+    tags: ["engine-v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: tags
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          tags="$image:latest"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tags="$tags,$image:${GITHUB_REF_NAME}"; fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/Dockerfile
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Kodi X-Ray server (face recognition backend)
+            org.opencontainers.image.licenses=MIT

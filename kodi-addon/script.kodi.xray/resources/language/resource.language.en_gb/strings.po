@@ -405,3 +405,11 @@ msgstr "F keys"
 msgctxt "#32146"
 msgid "Colour buttons"
 msgstr "Colour buttons"
+
+msgctxt "#32147"
+msgid "Update face engine automatically"
+msgstr "Update face engine automatically"
+
+msgctxt "#32148"
+msgid "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
+msgstr "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."

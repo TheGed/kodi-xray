@@ -16,7 +16,7 @@ import xbmcvfs
 
 from .api import ApiError, XRayApi, close_all
 from .keymap import current_key, install_default_key, sync_key_name
-from .engine import STOP, Engine, download_engine, engine_asset, internal_usable, stopping
+from .engine import STOP, Engine, download_engine, engine_asset, installed_version, internal_usable, stopping
 from .kodi import (
     CaptureError,
     active_video_player_id,
@@ -461,6 +461,7 @@ class Controller:
             self.start_engine(force=True)  # a new engine was installed
         if HOME.getProperty("XRay.Maintenance"):
             self._maintenance(HOME.getProperty("XRay.Maintenance"))
+        self._engine_update_tick()
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
             self.manual_trigger()
@@ -546,6 +547,47 @@ class Controller:
             self._show(result)
 
     # -- F5 before the cast photos are in: a loading panel, then the real one ------------
+    # -- automatic engine update ---------------------------------------------------
+    ENGINE_CHECK_FIRST, ENGINE_CHECK_EVERY = 120.0, 24 * 3600.0
+
+    def _engine_update_tick(self):
+        """Settings > Update face engine automatically (on by default): 2 minutes after the service
+        starts (so also after an add-on update) and then once a day, a newer engine build is
+        fetched in the background while nothing plays, and the engine restarts once nothing plays."""
+        now = time.monotonic()
+        state = self.__dict__.setdefault("_engine_update", {"next": now + self.ENGINE_CHECK_FIRST,
+                                                             "thread": None, "ready": None})
+        playing = active_video_player_id() is not None
+        if state["ready"] and not playing and self.overlay is None:
+            tag, state["ready"] = state["ready"], None
+            HOME.setProperty("XRay.RestartEngine", "true")
+            self._notify("Face engine updated ({})".format(tag), progress=True)
+        if now < state["next"] or (state["thread"] is not None and state["thread"].is_alive()):
+            return
+        state["next"] = now + self.ENGINE_CHECK_EVERY
+        if (playing or self.overlay is not None or not self._bool_setting("auto_update_engine", True)
+                or self.engine_mode() != "internal" or not installed_version()
+                or HOME.getProperty("XRay.Downloading")):
+            if playing or self.overlay is not None:
+                state["next"] = now + 600  # busy: try again in 10 minutes
+            return
+
+        def work():
+            monitor = xbmc.Monitor()
+            HOME.setProperty("XRay.Downloading", "true")
+            try:
+                result, message = download_engine(lambda _percent: monitor.abortRequested())
+            except Exception as exc:
+                result, message = "error", repr(exc)
+            finally:
+                HOME.clearProperty("XRay.Downloading")
+            xbmc.log("Kodi X-Ray: automatic engine update: {} ({})".format(result, message), xbmc.LOGINFO)
+            if result == "installed":
+                state["ready"] = installed_version() or "new build"
+
+        state["thread"] = threading.Thread(target=work, name="xray-engine-update", daemon=True)
+        state["thread"].start()
+
     def _maintenance(self, action):
         """Settings / start page asked to clear saved data or remove the engine: stop the engine
         first (its files and database are in use), delete, start again when there is still one."""
