@@ -5,6 +5,10 @@ if __name__ == "__main__":
         from resources.lib.keymap import assign_key
 
         assign_key()
+    elif len(sys.argv) > 2 and sys.argv[1] == "assign_panel_key":
+        from resources.lib.keymap import assign_panel_key
+
+        assign_panel_key(sys.argv[2])
     elif len(sys.argv) > 1 and sys.argv[1] == "download_engine":
         from resources.lib.controller import install_engine
 

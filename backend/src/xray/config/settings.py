@@ -72,6 +72,9 @@ class RecognitionSettings(BaseModel):
     # Faces smaller than this (but above min_face_pixels) are never accepted;
     # in screen mode they can only be offered as "possible" matches.
     confident_face_pixels: int = Field(42, ge=16, le=512)
+    # Eye distance / face-box width. Backs of heads and hair that the detector
+    # mistakes for faces measure 0.06-0.18; faces turned to the camera ~0.3-0.45.
+    min_eye_ratio: float = Field(0.22, ge=0, le=1)
 
 
 class AnalysisSettings(BaseModel):

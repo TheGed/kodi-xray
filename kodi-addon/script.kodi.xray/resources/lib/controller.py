@@ -4,6 +4,7 @@ import json
 import os
 import urllib.parse
 import queue
+import re
 import threading
 import time
 import uuid
@@ -46,6 +47,10 @@ class Controller:
         self.last_people = []
         self.last_crew = []
         self._suppress_pause = False
+        self.last_plugin = None   # add-on the user was last browsing (see _track_browsing)
+        self.source = None        # "local", or the add-on id the playing video came from
+        self.return_watch = None  # bring back the video after a person page in the Videos window
+        self._browse_at = 0.0
         self._set_state("idle", active=False, count=0)
 
     def _client_id(self):
@@ -63,16 +68,19 @@ class Controller:
             "backend_url": backend_url,
             "api_token": api_token,
             "timeout": float(self.addon.getSetting("timeout") or 5),
-            "display_mode": self.addon.getSetting("display_mode") or "side",
+            "panel_style": self.addon.getSetting("panel_style") or "bottom",
+            "match_score": self.addon.getSetting("match_score") or "percentage",
             "show_actor": self._bool_setting("show_actor", True),
             "show_character": self._bool_setting("show_character", True),
             "show_portrait": self._bool_setting("show_portrait", False),
             "show_unknown": self._bool_setting("show_unknown", False),
-            "debug": self._bool_setting("debug_overlay", False),
+            "face_outlines": self._bool_setting("face_outlines", False),
+            "style_button": self.addon.getSetting("style_button"),
+            "score_button": self.addon.getSetting("score_button"),
             # "screen": frames come from Kodi screenshots and no file/URL is sent
             # (works for add-on streams); "file": upstream NFS mode.
             "frame_source": self.addon.getSetting("frame_source") or "screen",
-            "person_page": self.addon.getSetting("person_page") or "library",
+            "person_page": self.person_target(),
             "key_name": current_key(),
             "portrait_cache_max": int(self.addon.getSetting("portrait_cache_max") or 100),
         }
@@ -156,7 +164,101 @@ class Controller:
     def stop(self):
         self.resume()
 
+    # -- where the video came from, for the Auto person page --------------
+    APPS = {"plugin.video.pov": "pov", "plugin.video.fen": "fen", "plugin.video.umbrella": "umbrella",
+            "plugin.video.themoviedb.helper": "tmdbhelper"}
+    APP_IDS = {app: addon_id for addon_id, app in APPS.items()}
+    PLUGIN = re.compile(r"plugin://([^/?]+)", re.I)
+
+    def _track_browsing(self):
+        """Remember the add-on being browsed: POV, Fen etc. play a resolved stream
+        that carries no trace of the add-on, so this is the only reliable signal."""
+        now = time.monotonic()
+        if now - self._browse_at < 0.5 or xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
+            return
+        self._browse_at = now
+        if xbmc.getCondVisibility("Window.IsMediaWindow"):
+            match = self.PLUGIN.match(xbmc.getInfoLabel("Container.FolderPath"))
+            self.last_plugin = match.group(1).lower() if match else None
+            return
+        for info in ("ListItem.FolderPath", "ListItem.FileNameAndPath"):  # home-screen widgets
+            match = self.PLUGIN.match(xbmc.getInfoLabel(info))
+            if match:
+                self.last_plugin = match.group(1).lower()
+                return
+
+    def detect_source(self):
+        """"local" for anything Kodi plays itself (library, smb, nfs, disks, UPnP, ...),
+        otherwise the add-on id (".strm" files and plugin:// paths name it)."""
+        player_id = active_video_player_id()
+        if player_id is None:
+            return None
+        item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": ["file"]}).get("item", {})
+        path = item.get("file") or ""
+        match = self.PLUGIN.match(path)
+        if match:
+            return match.group(1).lower()
+        if path.lower().endswith(".strm"):
+            try:
+                handle = xbmcvfs.File(path)
+                match = self.PLUGIN.search(handle.read()[:2048])
+                handle.close()
+                if match:
+                    return match.group(1).lower()
+            except Exception:
+                pass
+        if xbmc.getInfoLabel("VideoPlayer.DBID") or not re.match(r"https?://", path, re.I):
+            return "local"
+        return self.last_plugin or "addon"
+
+    def playback_started(self):
+        self.source = self.detect_source()
+        self.return_watch = None
+        xbmc.log("Kodi X-Ray: playing from {}".format(self.source), xbmc.LOGINFO)
+        self.session_start()
+
+    def _installed(self, app):
+        return xbmc.getCondVisibility("System.HasAddon({})".format(self.APP_IDS[app]))
+
+    def _first_app(self):
+        return next((app for app in ("pov", "fen", "umbrella", "tmdbhelper") if self._installed(app)), None)
+
+    def person_target(self):
+        target = self.addon.getSetting("person_page") or "auto"
+        if target != "auto":
+            return target
+        if self.source in (None, "local"):
+            return self.addon.getSetting("person_page_local") or "library"
+        app = self.APPS.get(self.source)
+        if app and self._installed(app):
+            return app
+        return self._first_app() or "library"
+
+    def _watch_return(self):
+        watch = self.return_watch
+        if not watch:
+            return
+        if time.monotonic() - watch["at"] > 1800 or not xbmc.getCondVisibility("Player.HasVideo"):
+            self.return_watch = None
+            return
+        in_page = (xbmc.getCondVisibility("Window.IsActive(videos)")
+                   and xbmc.getInfoLabel("Container.FolderPath").startswith(watch["prefix"]))
+        if in_page:
+            watch["seen"] = True
+        elif watch["seen"] and not xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
+            # Back from the person page: return to the paused video, not Kodi's Videos menu.
+            self.return_watch = None
+            xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+
+    def _open_videos(self, url, prefix):
+        self.close_overlay()
+        self._set_state("ready", active=False, count=0)
+        self.return_watch = {"prefix": prefix, "seen": False, "at": time.monotonic()}
+        xbmc.executebuiltin('ActivateWindow(Videos,"{}",return)'.format(url))
+
     def tick(self):
+        self._track_browsing()
+        self._watch_return()
         if HOME.getProperty("XRay.RestartEngine") == "true":
             HOME.clearProperty("XRay.RestartEngine")
             self.start_engine()
@@ -308,7 +410,13 @@ class Controller:
         self.open_person(person_id, name)
 
     def open_person(self, person_id, name):
-        target = self.addon.getSetting("person_page") or "library"
+        target = self.person_target()
+        if target == "library" and not self._open_in_library(name):
+            fallback = self._first_app() if (self.addon.getSetting("person_page") or "auto") == "auto" else None
+            if not fallback:
+                self._notify("{} isn\u2019t in your library".format(name))
+                return
+            target = fallback
         if target == "pov":
             self._open_in_pov(person_id, name)
         elif target == "fen":
@@ -317,8 +425,6 @@ class Controller:
             self._open_in_umbrella(person_id, name)
         elif target == "tmdbhelper":
             self._open_in_tmdbhelper(person_id, name)
-        elif target == "library":
-            self._open_in_library(name)
 
     def _open_in_pov(self, person_id, name):
         if person_id and str(person_id).startswith("tmdb:"):
@@ -367,10 +473,8 @@ class Controller:
             url = base + "search/person?api_key=%s&query={}&language=en-US&page=1&include_adult=true".format(
                 urllib.parse.quote_plus(name))
             params = {"action": "moviePersons", "url": url}
-        self.close_overlay()
-        self._set_state("ready", active=False, count=0)
-        xbmc.executebuiltin('ActivateWindow(Videos,"plugin://plugin.video.umbrella/?{}",return)'.format(
-            urllib.parse.urlencode(params)))
+        self._open_videos("plugin://plugin.video.umbrella/?" + urllib.parse.urlencode(params),
+                          "plugin://plugin.video.umbrella")
 
     def _open_in_tmdbhelper(self, person_id, name):
         """TMDb Helper: the person's films and shows (works with any skin)."""
@@ -380,15 +484,13 @@ class Controller:
             self._notify("No TMDb id for {}".format(name), warning=True)
             return
         params = {"info": "stars_in_both", "tmdb_type": "person", "tmdb_id": str(person_id)[5:]}
-        self.close_overlay()
-        self._set_state("ready", active=False, count=0)
-        xbmc.executebuiltin('ActivateWindow(Videos,"plugin://plugin.video.themoviedb.helper/?{}",return)'.format(
-            urllib.parse.urlencode(params)))
+        self._open_videos("plugin://plugin.video.themoviedb.helper/?" + urllib.parse.urlencode(params),
+                          "plugin://plugin.video.themoviedb.helper")
 
     def _open_in_library(self, name):
-        """Kodi's own view: films and shows in the library with this person."""
+        """Kodi's own view: films and shows in the library with this person. False if none."""
         if not name:
-            return
+            return False
         found = {}
         for kind, method, key in (("movies", "VideoLibrary.GetMovies", "movies"),
                                   ("tvshows", "VideoLibrary.GetTVShows", "tvshows")):
@@ -400,8 +502,7 @@ class Controller:
             response = json_rpc(method, {"filter": rule, "limits": {"start": 0, "end": 1}})
             found[kind] = (response or {}).get("limits", {}).get("total", 0)
         if not any(found.values()):
-            self._notify("{} isn’t in your library".format(name))
-            return
+            return False
         kind = "movies" if found["movies"] else "tvshows"
         rules = [{"field": "actor", "operator": "is", "value": [name]},
                  {"field": "director", "operator": "is", "value": [name]}]
@@ -410,9 +511,8 @@ class Controller:
         xsp = json.dumps({"rules": {"or": rules}, "type": kind})
         url = "videodb://{}/titles/?xsp={}".format(kind, urllib.parse.quote(xsp))
         # Leaving full-screen video: the panel closes, playback stays paused.
-        self.close_overlay()
-        self._set_state("ready", active=False, count=0)
-        xbmc.executebuiltin('ActivateWindow(Videos,"{}",return)'.format(url))
+        self._open_videos(url, "videodb://")
+        return True
 
     def _spawn(self, kind, generation, path, payload):
         settings = self.settings()
@@ -533,7 +633,7 @@ class XRayPlayer(xbmc.Player):
         self.controller = controller
 
     def onAVStarted(self):
-        self.controller.session_start()
+        self.controller.playback_started()
 
     def onPlayBackPaused(self):
         self.controller.pause()
@@ -586,8 +686,23 @@ class XRayMonitor(xbmc.Monitor):
         self.controller.start_engine()
 
 
+def migrate_settings(addon):
+    """0.8.x: Panel layout/theme became Panel style; face boxes became Face outlines."""
+    if addon.getSetting("style_migrated") == "true":
+        return
+    if addon.getSetting("display_mode") == "inline":
+        addon.setSetting("panel_style", "faces")
+    if addon.getSetting("debug_overlay") == "true":
+        addon.setSetting("face_outlines", "true")
+    addon.setSetting("style_migrated", "true")
+
+
 def run_service():
     controller = Controller()
+    try:
+        migrate_settings(controller.addon)
+    except Exception as exc:
+        xbmc.log("Kodi X-Ray: settings migration skipped: {}".format(exc), xbmc.LOGWARNING)
     monitor = XRayMonitor(controller)
     player = XRayPlayer(controller)
     HOME.setProperty("XRay.Service", "true")

@@ -180,6 +180,8 @@ class SceneAnalyzer:
         people = []
         unknown = 0
         for face in self.recognizer.detect(frame):
+            if not self._facing_camera(face):
+                continue  # back of a head or hair: not a face anyone would ask about
             vector = self.recognizer.embed(self.recognizer.align(frame, face))
             match = match_embedding(
                 vector,
@@ -225,6 +227,13 @@ class SceneAnalyzer:
         response["source"] = "video" if request.pixel_format == "bgra" else "screen"
         response["crew"] = crew
         return response
+
+    def _facing_camera(self, face: FaceObservation) -> bool:
+        if len(face.landmarks) < 2 or face.bbox[2] <= 0:
+            return True
+        (rx, ry), (lx, ly) = face.landmarks[0], face.landmarks[1]
+        eyes = ((rx - lx) ** 2 + (ry - ly) ** 2) ** 0.5
+        return eyes / face.bbox[2] >= self.settings.recognition.min_eye_ratio
 
     def _downscale(self, image: np.ndarray) -> np.ndarray:
         import cv2

@@ -59,6 +59,7 @@
           <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="edit" format="integer"><heading>32005</heading></control>
         </setting>
+        <setting id="style_migrated" type="boolean" label="32005"><level>4</level><default>false</default><control type="toggle"/></setting>
         <setting id="default_key_done" type="boolean" label="32005">
           <level>4</level>
           <default>false</default>
@@ -81,10 +82,45 @@
           <constraints><allowempty>true</allowempty></constraints>
           <control type="button" format="action"><close>true</close></control>
         </setting>
+        <setting id="style_button_name" type="string" label="32121" help="32122">
+          <level>0</level>
+          <default>Menu / FF</default>
+          <enable>false</enable>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><heading>32121</heading></control>
+        </setting>
+        <setting id="assign_style_button" type="action" label="32123" help="32122">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,assign_panel_key,style)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="style_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
+        <setting id="score_button_name" type="string" label="32124" help="32125">
+          <level>0</level>
+          <default>Info / RW</default>
+          <enable>false</enable>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="edit" format="string"><heading>32124</heading></control>
+        </setting>
+        <setting id="assign_score_button" type="action" label="32126" help="32125">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,assign_panel_key,score)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="score_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
         <setting id="person_page" type="string" label="32071" help="32072">
+          <level>0</level>
+          <default>auto</default>
+          <constraints><options><option label="32118">auto</option><option label="32073">library</option><option label="32074">pov</option><option label="32076">fen</option><option label="32077">umbrella</option><option label="32108">tmdbhelper</option><option label="32075">none</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="person_page_local" type="string" label="32119" help="32120">
           <level>0</level>
           <default>library</default>
           <constraints><options><option label="32073">library</option><option label="32074">pov</option><option label="32076">fen</option><option label="32077">umbrella</option><option label="32108">tmdbhelper</option><option label="32075">none</option></options></constraints>
+          <dependencies><dependency type="visible" setting="person_page">auto</dependency></dependencies>
           <control type="list" format="string"/>
         </setting>
         <setting id="auto_pause" type="boolean" label="32011" help="32085">
@@ -102,6 +138,19 @@
     </category>
     <category id="display" label="32087">
       <group id="1" label="32094">
+        <setting id="panel_style" type="string" label="32109" help="32110">
+          <level>0</level>
+          <default>bottom</default>
+          <constraints><options><option label="32027">bottom</option><option label="32111">compact</option><option label="32026">faces</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="match_score" type="string" label="32112" help="32113">
+          <level>0</level>
+          <default>percentage</default>
+          <constraints><options><option label="32114">percentage</option><option label="32115">statistics</option><option label="32116">hidden</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+        <setting id="face_outlines" type="boolean" label="32032" help="32117"><level>1</level><default>false</default><control type="toggle"/></setting>
         <setting id="show_actor" type="boolean" label="32028" help="32098"><level>4</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_character" type="boolean" label="32029" help="32099"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_portrait" type="boolean" label="32030" help="32100"><level>0</level><default>true</default><control type="toggle"/></setting>
@@ -123,19 +172,6 @@
           <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
-        <setting id="display_mode" type="string" label="32025" help="32102">
-          <level>2</level>
-          <default>side</default>
-          <constraints><options><option label="32022">auto</option><option label="32026">inline</option><option label="32027">side</option></options></constraints>
-          <control type="list" format="string"/>
-        </setting>
-        <setting id="theme" type="string" label="32021" help="32103">
-          <level>2</level>
-          <default>auto</default>
-          <constraints><options><option label="32022">auto</option><option label="32023">generic</option><option label="32024">pellucid</option></options></constraints>
-          <control type="list" format="string"/>
-        </setting>
-        <setting id="debug_overlay" type="boolean" label="32032" help="32104"><level>2</level><default>false</default><control type="toggle"/></setting>
         <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>2</level><default>false</default><control type="toggle"/></setting>
       </group>
     </category>

@@ -73,13 +73,14 @@ def write_keymap(section, open_tag, close_tag):
 class KeyCapture(xbmcgui.WindowDialog):
     """Shows a prompt and records the next key press."""
 
-    def __init__(self):
+    def __init__(self, prompt="Press the key to use for X-Ray (Back to cancel)"):
         super().__init__()
         self.code = None
+        self.action_id = None
         width, height = 1280, 720
         self.addControl(xbmcgui.ControlImage(0, 0, width, height, "", colorDiffuse="CC000000"))
         self.addControl(xbmcgui.ControlLabel(
-            0, 320, width, 40, "Press the key to use for X-Ray (Back to cancel)",
+            0, 320, width, 40, prompt,
             font="font13", textColor="FFF0F0F0", alignment=0x00000002))
 
     def onAction(self, action):
@@ -89,15 +90,51 @@ class KeyCapture(xbmcgui.WindowDialog):
         code = action.getButtonCode()
         if code:
             self.code = code
+            self.action_id = action.getId()
             self.close()
 
 
-def capture_key():
-    dialog = KeyCapture()
+def capture_key(prompt=None):
+    dialog = KeyCapture(prompt) if prompt else KeyCapture()
     dialog.doModal()
-    code = dialog.code
+    code, action_id = dialog.code, dialog.action_id
     del dialog
-    return code
+    return code if prompt is None else (code, action_id)
+
+
+# Extra keys for the open panel (style / score). The defaults always work too,
+# so nobody is left without a key: Menu or Fast-forward, Info or Rewind.
+PANEL_KEYS = {
+    "style": ("panel style", "Menu / FF"),
+    "score": ("match score", "Info / RW"),
+}
+PANEL_ACTIONS = (1, 2, 3, 4, 7, 10, 92, 12, 68, 79, 229, 13)  # arrows, OK, Back, Play, Stop
+
+
+def assign_panel_key(which):
+    import xbmcaddon
+
+    addon = xbmcaddon.Addon("script.kodi.xray")
+    what, default = PANEL_KEYS[which]
+    index = xbmcgui.Dialog().select("Button for {}".format(what),
+                                    ["Press a key now\u2026", "Default keys only ({})".format(default)])
+    if index < 0:
+        return
+    if index == 1:
+        addon.setSetting(which + "_button", "")
+        addon.setSetting(which + "_button_name", default)
+        return
+    code, action_id = capture_key("Press the key that changes the {} (Back to cancel)".format(what))
+    if not code:
+        return
+    if action_id in PANEL_ACTIONS:
+        xbmcgui.Dialog().ok("X-Ray", "That key already moves, opens or closes the panel. Choose another one.")
+        return
+    name = key_name(code)[1] or "Button {}".format(code)
+    addon.setSetting(which + "_button", str(code))
+    addon.setSetting(which + "_button_name", "{} (+ {})".format(name, default))
+    xbmcgui.Dialog().notification("X-RAY", "{}: {}".format(what.capitalize(), name), xbmcgui.NOTIFICATION_INFO,
+                                  3000, False)
 
 
 def assign_key():
