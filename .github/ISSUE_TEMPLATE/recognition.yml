@@ -1,0 +1,32 @@
+name: Wrong or missing match
+description: X-Ray named the wrong person, or missed someone clearly on screen
+labels: [recognition]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Recognition uses one paused frame and TMDb photos of each actor, so some misses are expected: older films, faces under about 42 pixels, profiles and heavy make-up. A report is most useful when the face is large and clear.
+  - type: input
+    id: title
+    attributes:
+      label: Title and time
+      placeholder: "The Martian (2015), 0:41:30"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Who X-Ray showed, and who it should be
+      description: With the score, and whether the card said *Possible*.
+    validations:
+      required: true
+  - type: textarea
+    id: picture
+    attributes:
+      label: Screenshot
+      description: A screenshot of the panel (Kodi's own screenshot key works).
+  - type: input
+    id: version
+    attributes:
+      label: Kodi X-Ray version
+      placeholder: "1.0.0"

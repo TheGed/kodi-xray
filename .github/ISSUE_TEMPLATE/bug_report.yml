@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in Kodi X-Ray doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please don't paste tokens, API keys or stream URLs: X-Ray never needs them to find a bug.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw instead. A photo or screenshot of the panel helps a lot.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kodi X-Ray version
+      description: The start page shows it under **Check for Updates**.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: kodi
+    attributes:
+      label: Kodi version, platform and skin
+      placeholder: "Kodi 22, LibreELEC 13 on an Intel NUC, Estuary"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Where faces are checked
+      options:
+        - On this device
+        - On my home network (Docker server)
+        - On my home network (other server)
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: What was playing
+      description: Title and where it came from (library file, POV, another add-on...). No links, please.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: |
+        Lines with `Kodi X-Ray` from `kodi.log`, and `engine.log` from `userdata/addon_data/script.kodi.xray/` if the engine is involved. Turn on *Settings → Advanced → Detailed logging* first if you can reproduce it.
+      render: text

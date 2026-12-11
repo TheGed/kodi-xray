@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="script.kodi.xray" name="Kodi X-Ray" version="0.9.19" provider-name="Kodi X-Ray">
+<addon id="script.kodi.xray" name="Kodi X-Ray" version="1.0.0" provider-name="Kodi X-Ray">
   <requires>
     <import addon="xbmc.python" version="3.0.1"/>
   </requires>
@@ -10,7 +10,10 @@
   <extension point="xbmc.addon.metadata">
     <summary lang="en_GB">Local cast identification for paused video</summary>
     <summary lang="ru_RU">Локальное распознавание актёров при паузе</summary>
-    <description lang="en_GB">Press one key while watching to see who is on screen: actor, character, portrait and match score, plus director and writers, with the whole cast one click away. Works with library files and add-on streams. Faces are recognised on this device or on your own server; nothing is sent to a cloud service. Fork of Zewkin/kodi-xray, extended with Claude Code (Anthropic); panel design with OpenAI Codex.</description>
+    <description lang="en_GB">Press one key while watching to see who is on screen: each actor's name, character, portrait and match score, beside their face or in a strip, with the director and writers. Select anyone for their biography and what else they've been in, or browse the whole cast. Works with library files, add-on streams and debrid links. Faces are recognised on this device or on your own server: the picture never goes to a cloud service. Fork of Zewkin/kodi-xray, extended with Claude Code (Anthropic).</description>
+    <news>1.0.0: X-Ray Info (biography, age, Known For); page arrows when more than three people are on screen; Check for Updates on the start page; never fills the device's storage; four colour themes.</news>
+    <website>https://github.com/TheGed/kodi-xray</website>
+    <source>https://github.com/TheGed/kodi-xray</source>
     <platform>all</platform>
     <license>MIT</license>
     <assets>

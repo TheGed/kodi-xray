@@ -8,17 +8,18 @@ device.
 ## Most users: nothing to install but the add-on
 
 1. Add the repository and install **Kodi X-Ray** (see the README).
-2. Open the add-on. The start page shows **Finish setup** until everything is
+2. Open the add-on. The start page shows **Finish Setup** until everything is
    ready:
    - enter your own free [TMDb API key](https://www.themoviedb.org/settings/api)
      (the short API Key or the long API Read Access Token);
    - download the face engine (about 135 MB, checked with SHA-256).
-3. Play something and press **F5** (change it under *Settings → Playback →
-   Choose X-Ray button*).
+3. Play something and press **F4** or the **blue** button (change it under
+   *Settings → Playback → Choose X-Ray button*).
 
 This **On this device** mode runs the engine inside the Kodi device. It needs
-Linux on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop) and about 400 MB of
-free RAM. Builds for ARM, Windows and macOS are not published yet.
+Linux on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop), about 400 MB of
+free RAM and about 750 MB of free space while the engine installs (280 MB once
+installed). Builds for ARM, Windows and macOS are not published yet.
 
 ## Android, Fire TV, Apple TV and ARM boxes: a server on your network
 

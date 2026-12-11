@@ -1,5 +1,9 @@
 # Troubleshooting
 
+These first notes are for a server installed with the upstream scripts
+([`deployment.md`](deployment.md)); messages in Kodi are under
+[*Add-on messages*](#add-on-messages).
+
 Run `xrayctl doctor`, then `xrayctl health`. Inspect services with
 `systemctl status xray-firewall xray-api xray-worker` and logs with
 `journalctl -u xray-firewall -u xray-api -u xray-worker`.
@@ -47,5 +51,18 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
   folder: `userdata/addon_data/script.kodi.xray/engine.log`. Port 8789 in use
   by another program is fixed with *Local engine port* (advanced).
 - **No one recognised.** No face in the paused frame matched the cast. Pause on
-  a clearer, larger face; faces under about 28 px are not detected. *All cast*
+  a clearer, larger face; faces under about 28 px are not detected. **All Cast**
   on the panel still lists everyone.
+- **Not enough free space for the face engine…** The engine needs room for the
+  download, the unpacked engine and 300 MB left over (the message gives both
+  figures). Free some space and run *Download or update face engine* again; the
+  old engine keeps working meanwhile.
+- **Under 300 MB free: X-Ray isn't saving new cast photos.** The device is nearly
+  full. X-Ray still works, but cards for new people show no photo until there is
+  room. Free some space, or use **Storage → Clear saved data** on the start page.
+- **Check for Updates says it can't reach the update server.** The device can't
+  open `https://theged.github.io/kodi-xray/`. Check the internet connection; Kodi's
+  own daily repository check will pick up the update later anyway.
+- **Getting cast photos (N)…** stays for a minute on a new title: the engine is
+  fetching photos of each actor. The panel opens by itself when they're ready, and
+  OK shows what's ready so far.

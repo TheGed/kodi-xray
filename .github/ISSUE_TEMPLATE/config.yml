@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/TheGed/kodi-xray/blob/main/docs/troubleshooting.md
+    about: Every message X-Ray shows, and what to do about it.

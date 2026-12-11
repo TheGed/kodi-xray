@@ -4,15 +4,15 @@ Press one key while a video plays in Kodi to see **who is on screen**. X-Ray pau
 
 It works with anything Kodi can play: your own library, add-on streams and debrid links.
 
-![Cards style: four people recognised in a wide shot, with the crew on the right](docs/images/panel-cards.jpg)
+![Faces style: a card beside each of the four people on screen, the crew on the right](docs/images/series-faces.jpg)
 
-| Faces style | X-Ray Info |
+| Cards style | X-Ray Info |
 |---|---|
-| ![A card beside each recognised face](docs/images/panel-faces.jpg) | ![Biography, age and Known For](docs/images/person-info.jpg) |
-| **All Cast** | **Second page of the cards** |
-| ![The whole cast in billing order](docs/images/all-cast.jpg) | ![Page arrows and the "4 of 4" counter](docs/images/panel-cards-page2.jpg) |
+| ![Cards in a strip, with the page counter and arrow](docs/images/series-cards.jpg) | ![Biography, age and Known For](docs/images/person-info.jpg) |
+| **A wide shot** | **All Cast** |
+| ![Four people recognised in a busy meeting room](docs/images/panel-cards.jpg) | ![The whole cast in billing order](docs/images/all-cast.jpg) |
 
-*The Martian (2015), paused on a LibreELEC 13 box running Kodi 22 with the Estuary skin.*
+*Only Murders in the Building and The Martian (2015), paused on a LibreELEC 13 box running Kodi 22 with the Estuary skin.*
 
 This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). Thanks to its authors for the original add-on, the face-recognition engine and matching logic, and the TMDb and TVmaze metadata providers.
 
