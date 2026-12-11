@@ -487,3 +487,71 @@ def test_tmdb_legacy_episode_id_is_not_used_as_show_id(tmp_path, monkeypatch):
     ))
 
     assert calls == ["/search/tv", "/tv/64852/season/1/episode/1/credits"]
+
+
+def test_tmdb_person_info_picks_known_for_without_self_talk_guest_or_current(tmp_path, monkeypatch):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append(path)
+        assert path == "/person/5294" and params == {"append_to_response": "combined_credits"}
+        return {
+            "name": "Chiwetel Ejiofor", "biography": " A British actor. ", "birthday": "1977-07-10",
+            "deathday": None, "profile_path": "/c.jpg", "known_for_department": "Acting",
+            "combined_credits": {"cast": [
+                {"id": 286217, "media_type": "movie", "title": "The Martian", "release_date": "2015-09-30",
+                 "vote_count": 20000, "character": "Vincent Kapoor"},
+                {"id": 76203, "media_type": "movie", "title": "12 Years a Slave", "release_date": "2013-10-18",
+                 "vote_count": 11000, "poster_path": "/12.jpg", "character": "Solomon Northup"},
+                {"id": 1, "media_type": "tv", "name": "Late Show", "first_air_date": "2015-09-08",
+                 "vote_count": 50000, "genre_ids": [10767], "character": "Himself", "episode_count": 2},
+                {"id": 2, "media_type": "tv", "name": "Guest Show", "first_air_date": "2001-01-01",
+                 "vote_count": 30000, "character": "Doctor", "episode_count": 1},
+                {"id": 3, "media_type": "movie", "title": "Awards Night", "release_date": "2014-03-02",
+                 "vote_count": 9000, "character": "Self"},
+                {"id": 4, "media_type": "tv", "name": "The Shadow Line", "first_air_date": "2011-05-05",
+                 "vote_count": 200, "character": "Jonah Gabriel", "episode_count": 7},
+                {"id": 76203, "media_type": "movie", "title": "12 Years a Slave", "vote_count": 11000},
+                {"id": 284052, "media_type": "movie", "title": "Doctor Strange", "release_date": "2016-10-25",
+                 "vote_count": 21000, "character": "Mordo"},
+            ]},
+        }
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    info = provider.person_info("tmdb:5294", exclude={"movie:286217"})
+    assert info["name"] == "Chiwetel Ejiofor"
+    assert info["biography"] == "A British actor."
+    assert info["birthday"] == "1977-07-10" and info["deathday"] is None
+    assert info["image"] == "https://image.tmdb.org/t/p/w342/c.jpg"
+    assert [(k["title"], k["media_type"], k["year"]) for k in info["known_for"]] == [
+        ("Doctor Strange", "movie", 2016), ("12 Years a Slave", "movie", 2013), ("The Shadow Line", "tv", 2011)]
+    assert info["known_for"][1]["poster"] == "https://image.tmdb.org/t/p/w185/12.jpg"
+    provider.person_info("tmdb:5294")
+    assert calls == ["/person/5294"]  # cached
+
+
+def test_tmdb_person_info_crew_uses_their_department_and_name_search(tmp_path, monkeypatch):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+
+    def fake_get(path, params=None):
+        if path == "/search/person":
+            return {"results": [{"id": 578}]}
+        return {"name": "Ridley Scott", "known_for_department": "Directing", "combined_credits": {
+            "cast": [{"id": 9, "media_type": "movie", "title": "Cameo", "vote_count": 99999}],
+            "crew": [
+                {"id": 78, "media_type": "movie", "title": "Blade Runner", "release_date": "1982-06-25",
+                 "vote_count": 14000, "department": "Directing", "job": "Director"},
+                {"id": 7, "media_type": "movie", "title": "Produced Only", "vote_count": 50000,
+                 "department": "Production", "job": "Producer"},
+            ]}}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    info = provider.person_info(None, name="Ridley Scott")
+    assert info["id"] == "tmdb:578"
+    assert [k["title"] for k in info["known_for"]] == ["Blade Runner"]
+    assert info["biography"] == "" and info["birthday"] is None
+
+
+def test_tmdb_person_info_without_token_is_none(tmp_path):
+    assert TmdbMetadataProvider(settings(tmp_path)).person_info("tmdb:1") is None

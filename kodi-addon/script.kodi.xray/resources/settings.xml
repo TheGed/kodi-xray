@@ -129,6 +129,12 @@
           <control type="button" format="action"><close>true</close></control>
         </setting>
         <setting id="score_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
+        <setting id="info_first" type="string" label="32149" help="32150">
+          <level>0</level>
+          <default>off</default>
+          <constraints><options><option label="32151">off</option><option label="32152">local</option><option label="32153">always</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
         <setting id="person_page" type="string" label="32071" help="32072">
           <level>0</level>
           <default>auto</default>

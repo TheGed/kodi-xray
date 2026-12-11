@@ -464,11 +464,12 @@ def press(window, overlay, *keys):
 
 def test_bottom_pages_each_section_and_crosses_the_separator(overlay):
     window = bottom(overlay, MORE_CAST, MORE_CREW)
-    assert [t.text for t in labels(window)].count("1/2") == 2
+    texts = [t.text for t in labels(window)]
+    assert "1\u20133 of 5" in texts and "1\u20134 of 6" in texts and "On Screen" in texts
     assert window.selectables[window.selected]["name"] == "Jessica Chastain"
     assert press(window, overlay, "R", "R")["name"] == "Benedict Wong"
     assert press(window, overlay, "R")["name"] == "Kristen Wiig"  # next cast page, entering edge
-    assert "2/2" in [t.text for t in labels(window)]
+    assert "4\u20135 of 5" in [t.text for t in labels(window)]
     assert names(window)[:2] == ["Kristen Wiig", "Sean Bean"]
     assert press(window, overlay, "L")["name"] == "Benedict Wong"  # back, focus on the last card
     assert press(window, overlay, "R", "R")["name"] == "Sean Bean"
@@ -677,9 +678,10 @@ def test_faces_layout_once_and_order_independent(overlay, monkeypatch):
     assert window.style == "faces" and len(calls) == 2  # the score line changes the card size
 
 
-@pytest.mark.parametrize("case", ["four", "none", "no-room", "no-bbox"])
+@pytest.mark.parametrize("case", ["six", "none", "no-room", "no-bbox"])
 def test_faces_falls_back_to_bottom(overlay, case):
-    people = {"four": THREE + [face_person("Kristen Wiig", (100, 600, 100, 120), pid=4)],
+    six = [face_person("P{}".format(i), (60 + 300 * i, 300, 120, 150), pid=10 + i) for i in range(6)]
+    people = {"six": six,
               "none": [],
               "no-room": [face_person("Matt Damon", (96, 54, 1728, 800))],
               "no-bbox": [dict(F2[0], bbox=None)]}[case]
@@ -766,10 +768,10 @@ def test_faces_dock_capacity_paging_and_no_crew(overlay):
     window = faces(overlay, F2, crew=MORE_CREW)
     tiles = [e for e in window.selectables if e.get("section") == "crew"]
     assert [e["x"] for e in tiles] == [944, 1172, 1400, 1628] and {e["w"] for e in tiles} == {220}
-    assert "1/2" in [t.text for t in labels(window)]
+    assert "1\u20134 of 6" in [t.text for t in labels(window)]
     window._select(window.selectables.index(tiles[-1]))
     assert press(window, overlay, "R")["name"] == "Simon Kinberg"
-    assert "2/2" in [t.text for t in labels(window)]
+    assert "5\u20136 of 6" in [t.text for t in labels(window)]
     assert press(window, overlay, "L")["name"] == "Andy Weir"
     bare = faces(overlay, F2, crew=[])
     texts = [t.text for t in labels(bare)]
@@ -1272,3 +1274,152 @@ def test_header_never_runs_into_four_crew_or_off_screen(overlay, style, keys):
     texts = [t for t in labels(window) if t.text in ("X-RAY", "Back: Close")]
     assert all(t.x >= 0 for t in texts) and any(t.text == "X-RAY" for t in texts)
     assert any("Back: Close" in t.text for t in labels(window))  # moved, never dropped
+
+
+# -- X-Ray Info (variant B) ---------------------------------------------------------------
+
+INFO = {"id": "tmdb:2", "name": "Chiwetel Ejiofor", "birthday": "1977-07-10", "deathday": None,
+        "biography": "Chiwetel Ejiofor is a British actor and director. " * 8,
+        "known_for": [{"tmdb_id": 76203, "media_type": "movie", "title": "12 Years a Slave", "year": 2013,
+                       "poster": "https://image.tmdb.org/t/p/w185/12.jpg"},
+                      {"tmdb_id": 284052, "media_type": "movie", "title": "Doctor Strange", "year": 2016},
+                      {"tmdb_id": 9693, "media_type": "movie", "title": "Children of Men", "year": 2006},
+                      {"tmdb_id": 4, "media_type": "tv", "title": "The Shadow Line", "year": 2011}]}
+
+
+def info_panel(overlay, data=INFO, **extra):
+    settings = dict(info_first=True, info_open=("Open in POV", True), info_titles=True,
+                    now_title="The Martian (2015)")
+    settings.update(extra)
+    window = bottom(overlay, C1_CAST, C1_CREW, **settings)
+    calls = {"loader": [], "select": [], "title": []}
+
+    def loader(person_id, name):
+        calls["loader"].append((person_id, name))
+        return data
+
+    window.activate(lambda *a: calls["select"].append(a), lambda *_: None, None, info_loader=loader,
+                    on_title=lambda *a: calls["title"].append(a))
+    return window, calls
+
+
+def open_on(window, name):
+    window._select(next(i for i, e in enumerate(window.selectables) if e.get("name") == name))
+    window._on_action(window.ACTION_SELECT)
+
+
+def test_ok_opens_the_person_page_when_info_is_off(overlay):
+    window, calls = info_panel(overlay, info_first=False)
+    assert "OK: Info" not in " ".join(t.text for t in labels(window))
+    open_on(window, "Chiwetel Ejiofor")
+    assert calls["select"] == [("tmdb:2", "Chiwetel Ejiofor")] and window.view == "strip"
+
+
+def test_info_card_shows_bio_age_known_for_and_focuses_the_open_button(overlay):
+    window, calls = info_panel(overlay)
+    assert any("OK: Info" in t.text for t in labels(window))
+    open_on(window, "Chiwetel Ejiofor")
+    assert calls["loader"] == [("tmdb:2", "Chiwetel Ejiofor")] and window.view == "info"
+    texts = [t.text for t in labels(window)]
+    age = overlay.OverlayWindow._age(overlay.datetime.date(1977, 7, 10), overlay.datetime.date.today())
+    assert "Born 10 July 1977 \u00b7 Age {}".format(age) in texts
+    assert "Vincent Kapoor" in texts and "The Martian (2015)" in texts
+    bio = [t for t in labels(window) if t.x == window.I_BIO_X and t.y > window.I_PHOTO[1]]
+    assert len(bio) == window.I_BIO_LINES and bio[-1].text.endswith(("\u2026", "."))
+    assert [e["kind"] for e in window.selectables] == ["open"] + ["title"] * 4
+    assert window.selected == 0 and "Open in POV" in texts
+    assert "2011 \u00b7 Series" in texts and "2013 \u00b7 Film" in texts
+    # everything inside the card, nothing overlapping
+    inside = [t for t in labels(window)]
+    for t in inside:
+        assert window.I_X <= t.x and t.x + t.w <= window.I_X + window.I_W
+        assert window.I_Y <= t.y and t.y + t.h <= window.I_Y + window.I_H
+    for a, b in itertools.combinations(inside, 2):
+        assert not overlaps(a, b), (a.text, b.text)
+
+
+def test_info_keys_open_button_titles_back_and_play(overlay, monkeypatch):
+    window, calls = info_panel(overlay)
+    open_on(window, "Chiwetel Ejiofor")
+    window._on_action(window.ACTION_SELECT)
+    assert calls["select"] == [("tmdb:2", "Chiwetel Ejiofor")] and window.view == "info"
+    window._on_action(window.ACTION_DOWN)  # the tile under the button
+    assert window.selectables[window.selected]["name"] == "Doctor Strange"
+    window._on_action(window.ACTION_RIGHT)
+    window._on_action(window.ACTION_SELECT)
+    assert calls["title"] == [("movie", 9693, "Children of Men", 2006)]
+    window._on_action(window.ACTION_UP)
+    assert window.selectables[window.selected]["kind"] == "open"
+    window._on_action(window.ACTION_BACK[0])
+    assert window.view == "strip" and window.selectables[window.selected]["name"] == "Chiwetel Ejiofor"
+    assert not window.closed
+    open_on(window, "Ridley Scott")  # crew: the job is the role
+    assert "Director" in " ".join(t.text for t in labels(window))
+    resumed = []
+    monkeypatch.setattr(window, "_resume", lambda: resumed.append(1))
+    window._on_action(0, 61587)  # F4
+    assert resumed == [1]
+
+
+def test_info_without_data_or_add_on_never_breaks(overlay):
+    window, calls = info_panel(overlay, data=None, info_open=("POV Not Installed", False), info_titles=False)
+    open_on(window, "Jessica Chastain")
+    texts = [t.text for t in labels(window)]
+    assert window.view == "info" and "Biography Unavailable" in texts
+    assert "No Known For Titles Available" in texts and "POV Not Installed" in texts
+    assert not any(t.startswith("Born") for t in texts) and not window.selectables
+    window._on_action(window.ACTION_SELECT)  # nothing to press: nothing happens
+    assert calls["select"] == [] and window.view == "info"
+    window._on_action(window.ACTION_BACK[0])
+    assert window.view == "strip"
+
+
+def test_info_titles_not_clickable_and_no_button_for_nothing(overlay):
+    window, _ = info_panel(overlay, info_open=None, info_titles=False)
+    open_on(window, "Chiwetel Ejiofor")
+    assert not window.selectables and "Open in POV" not in [t.text for t in labels(window)]
+
+
+def test_info_from_all_cast_returns_to_the_same_tile(overlay):
+    window, calls = info_panel(overlay)
+    window.cast_loader = lambda fresh=False: {"cast": [
+        {"id": "tmdb:{}".format(i), "name": "Actor {}".format(i), "roles": ["R"]} for i in range(30)]}
+    window._open_cast()
+    window._cast_move(0, 1)
+    window._cast_move(0, 1)  # scrolled one row
+    page, selected = window.cast_page, window.selected
+    window._on_action(window.ACTION_SELECT)
+    assert window.view == "info" and calls["loader"][-1][1] == window._info["item"]["name"]
+    window._on_action(window.ACTION_BACK[0])
+    assert window.view == "cast" and (window.cast_page, window.selected) == (page, selected)
+
+
+def test_info_dates_for_someone_who_died(overlay):
+    window = overlay.OverlayWindow()
+    assert window._info_dates({"birthday": "1932-02-26", "deathday": "2016-03-20"}) == [
+        "Born 26 February 1932", "1932\u20132016 \u00b7 Died Aged 84"]
+    assert window._info_dates({"deathday": "2016-03-20"}) == ["Died 20 March 2016"]
+    assert window._info_dates({}) == []
+
+
+def test_four_faces_get_the_faces_style(overlay):
+    four = THREE + [face_person("Kristen Wiig", (100, 600, 100, 120), pid=4)]
+    window = faces(overlay, four)
+    assert window.style == "faces" and len(window._face_cards) == 4
+
+
+def test_people_are_listed_left_to_right_as_on_screen(overlay):
+    right, middle, left = (face_person("Right", (1500, 260, 190, 240), pid=1),
+                           face_person("Middle", (860, 180, 200, 260), pid=2),
+                           face_person("Left", (300, 200, 200, 250), pid=3))
+    for style in ("bottom", "faces"):
+        window = faces(overlay, [right, left, middle], panel_style=style)
+        people = [e["name"] for e in window.selectables if e["kind"] == "person" and e.get("section") != "crew"]
+        assert people == ["Left", "Middle", "Right"], style
+
+
+def test_style_key_says_why_faces_does_not_fit(overlay):
+    window = faces(overlay, [face_person("Matt Damon", (96, 54, 1728, 800))])
+    BUILTINS.clear()
+    window._cycle_style()
+    assert window.style == "bottom" and any("Faces Style" in command for command, _ in BUILTINS)

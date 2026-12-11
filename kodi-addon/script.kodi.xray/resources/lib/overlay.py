@@ -1,5 +1,7 @@
+import datetime
 import itertools
 import os
+import re
 import time
 
 import xbmc
@@ -147,7 +149,14 @@ class OverlayWindow:
         if focus is not None:
             self._select(focus)
         stale, self._stale = getattr(self, "_stale", None) or [], []
+        if stale and pending and not _stopping():
+            # The new controls take a frame or two to show under their visibility condition: the
+            # old ones stay that long, so a page turn never shows the video without a backdrop
+            # (owner, 2026-12-11: "the background goes and comes back").
+            xbmc.sleep(self.STALE_HOLD_MS)
         self._remove(stale)
+
+    STALE_HOLD_MS = 80  # about two frames at 25 fps
 
     def show(self):
         # Controls are visible as soon as they are attached. Keeping this method
@@ -219,7 +228,7 @@ class OverlayWindow:
         width, height = gui_size()
         self._size = (width, height)
         self._view_mode = view_mode()
-        people = self.result.get("people", [])
+        people = self._screen_order(self.result.get("people", []))
         unknown = int(self.result.get("unknown_faces", 0) or 0) if self.settings.get("show_unknown") else 0
         self._people, self._unknown = people, unknown
         self._pages = {"cast": 0, "crew": 0}
@@ -240,6 +249,14 @@ class OverlayWindow:
             return
         self.view = "strip"
         self._draw_strip(focus=None)
+
+    def _screen_order(self, people):
+        """Faces left to right as they are on screen (owner, 2026-12-11), in every style; a face
+        that can't be placed keeps its place after them."""
+        def key(person):
+            rect = self._face_rect(person)
+            return (0, rect[0] + rect[2] / 2.0, rect[1]) if rect else (1, 0, 0)
+        return sorted(people, key=key)
 
     # -- loading: cast photos still on their way (F5 pressed early) ----------
     L_TOP = 936
@@ -442,10 +459,12 @@ class OverlayWindow:
             block(cx - 17, y + 43 * h // 102, 34, 24 * h // 102, c["silhouette"])
 
         def selectable(kind, row, col, x, y, w, h, person_id=None, name=None, fill=None, focus_fill=None,
-                       section=None, slot=None):
+                       section=None, slot=None, item=None):
             base = block(x, y, w, h, fill or c["card"])
             entry = {"kind": kind, "row": row, "col": col, "id": person_id, "fill": fill,
                      "name": name, "base": base, "x": x, "y": y, "w": w, "h": h}
+            if item is not None:
+                entry["item"] = item
             if focus_fill:
                 entry["focus_fill"] = focus_fill
             if section:
@@ -495,13 +514,18 @@ class OverlayWindow:
 
     def _hint_items(self, *parts):
         """Short key hints: what OK does, Back, the style key, the resume key."""
-        opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: Open")
+        opener = self._opener()
         items = list(parts)
         if opener:
             items.insert(0, opener)
         items.append("Back: Return to X-Ray" if self.view == "cast" else "Back: Close")
         items.append("{}: Play".format(self.settings.get("key_name") or "Play"))
         return items
+
+    def _opener(self):
+        if self.settings.get("info_first"):
+            return "OK: Info"
+        return self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: Open")
 
     def _hint(self, *parts):
         return " · ".join(self._hint_items(*parts))
@@ -515,7 +539,7 @@ class OverlayWindow:
 
     def _key_pairs(self, mode="strip"):
         """(left pair, right pairs): (key, action, play?)."""
-        opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: Open")
+        opener = self._opener()
         ok = [("OK", opener.split(": ", 1)[1], False)] if opener else []
         play = [(self._play_key() or "Play", "Play", True)]
         if mode == "tab":
@@ -749,7 +773,8 @@ class OverlayWindow:
         slots = min(len(self._people), self.B_CAST_N)
         full = self.B_CAST_N * self.B_CAST_W + (self.B_CAST_N - 1) * self.B_GAP
         cast_end = self.B_LEFT + (slots * self.B_CAST_W + (slots - 1) * self.B_GAP if slots else full)
-        self._section_title(label, self.B_LEFT, 852, 30, "On screen", cast_page, cast_pages)
+        self._section_title(label, self.B_LEFT, 852, 30, "On Screen", cast_page, cast_pages,
+                            total=len(self._people), per=self.B_CAST_N)
         if cast:
             for col, person in enumerate(cast):
                 x = self.B_LEFT + col * (self.B_CAST_W + self.B_GAP)
@@ -897,14 +922,22 @@ class OverlayWindow:
                 return
         self._key_hints(label, block, pairs, 1848 - self._pairs_width(pairs), y)
 
-    def _section_title(self, label, x, y, h, text, page, pages, below=False):
-        """Section title; "1/2" beside it (or below it) when the section pages."""
+    def _section_title(self, label, x, y, h, text, page, pages, below=False, total=None, per=None):
+        """Section title; when the section pages, which of how many are shown beside it (or below):
+        "1\u20133 of 4", as the All Cast counter (owner, 2026-12-11: "1/2" said nothing)."""
         b = self.BOTTOM
         width = int(self._text_width(text, "font25_title")) + 4
         label(x, y, width, h, text, "font25_title", b["primary"], exact=True)
         if pages > 1:
-            where = (x, y + h + 13, 72, 30) if below else (x + width + 10, y, 72, h)
-            label(*where, text="{}/{}".format(page + 1, pages), font=self.B_SMALL, color=b["secondary"], exact=True)
+            if total and per:
+                first, last = page * per + 1, min(total, (page + 1) * per)
+                count = "{} of {}".format(first, total) if first == last else \
+                    "{}\u2013{} of {}".format(first, last, total)
+            else:
+                count = "{}/{}".format(page + 1, pages)
+            w = int(self._text_width(count, self.B_SMALL)) + 4
+            where = (x, y + h + 13, w, 30) if below else (x + width + 10, y, w, h)
+            label(*where, text=count, font=self.B_SMALL, color=b["secondary"], exact=True)
 
     def _portrait(self, X, Y, block, x, y, w, h, source, dim=False):
         """Portrait (2:3) or the silhouette placeholder."""
@@ -1046,7 +1079,8 @@ class OverlayWindow:
         actor = item.get("actor", {})
         name = actor.get("name", "")
         selectable("person", 0, col, x, y, w, h, actor.get("id"), name, fill=b["card"],
-                   focus_fill=b["card_focus"], section="cast", slot=col)
+                   focus_fill=b["card_focus"], section="cast", slot=col,
+                   item=self._info_item(name, item.get("roles"), item.get("portrait")))
         self._portrait(X, Y, block, x + 184, y + 29, 84, 126, item.get("portrait"), dim=item.get("accepted") is False)
         tx, tw = x + 12, 164  # text column, left of the portrait
         if self._recording is not None:
@@ -1106,11 +1140,13 @@ class OverlayWindow:
         pad = self.C_DOCK_PAD  # an edge-anchored corner (sol): 12 px left of and above the title and
         ty, th = tint or (852 - pad, 1080 - (852 - pad))  # tiles, then to the right and bottom (top
         block(left - pad, ty, 1920 - (left - pad), th, b["dock_tint"])  # when docked up) screen edges
-        self._section_title(label, left, 852 + dy, 30, "Crew", page, pages)
+        self._section_title(label, left, 852 + dy, 30, "Crew", page, pages,
+                            total=len(self.merged_crew(self.result.get("crew"))), per=self.B_CREW_N)
         for slot, member in enumerate(crew):
             x = left + slot * (self.C_W + self.B_GAP)
             selectable("person", row, first_col + slot, x, 884 + dy, self.C_W, self.C_H, member.get("id"),
-                       member["name"], fill=b["crew"], focus_fill=b["crew_focus"], section="crew", slot=slot)
+                       member["name"], fill=b["crew"], focus_fill=b["crew_focus"], section="crew", slot=slot,
+                       item=self._info_item(member["name"], [" & ".join(member["jobs"])], member.get("image")))
             self._crew_tile(X, Y, label, block, x, 884 + dy, member)
         return left - pad
 
@@ -1139,7 +1175,7 @@ class OverlayWindow:
     F_CARD_W, F_CARD_MAX, F_CARD_H, F_WIDEN = 202, 282, 138, 16  # compact; the 84x126 photo is the anchor
     F_PAD, F_MARGIN = 12, 48           # around faces; screen margin
     F_SLIDES = (0, -24, 24, -48, 48, -72, 72, -96, 96, -120, 120)
-    F_MAX_CARDS = 3
+    F_MAX_CARDS = 5                    # owner, 2026-12-11: 4 people must get Faces too
     F_DOCK_H, F_DOCK_H_NO_CREW = 240, 144  # with crew: 12 px above the Crew title as below the tiles
 
     def _faces_dock_top(self):
@@ -1389,7 +1425,8 @@ class OverlayWindow:
         _, _, names, roles, score = layout
         actor = person.get("actor", {})
         selectable("person", 0, col, x, y, w, h, actor.get("id"), actor.get("name", ""), fill=b["card"],
-                   focus_fill=b["card_focus"])
+                   focus_fill=b["card_focus"],
+                   item=self._info_item(actor.get("name", ""), person.get("roles"), person.get("portrait")))
         tx, tw = x + 8, w - 16
         if self.settings.get("show_portrait") and person.get("portrait"):
             self._portrait(X, Y, block, x + w - 92, y + (h - 126) // 2, 84, 126, person.get("portrait"),
@@ -1585,7 +1622,8 @@ class OverlayWindow:
             row, col = divmod(i, self.A_COLS)
             x, y = 72 + self.A_COL * col, self.A_GRID_Y + self.A_ROW * row
             selectable("person", row, col, x, y, self.A_TILE_W, self.A_TILE_H, person.get("id"),
-                       person.get("name", ""), fill=b["card"], focus_fill=b["card_focus"])
+                       person.get("name", ""), fill=b["card"], focus_fill=b["card_focus"],
+                       item=self._info_item(person.get("name", ""), person.get("roles"), person.get("image")))
             self._portrait(X, Y, block, x + 228, y + 42, 104, 156, person.get("image"))
             if self._recording is not None:
                 continue
@@ -1609,11 +1647,207 @@ class OverlayWindow:
             if active:
                 block(x + 12, top + 44, w - 24, 3, b["focus"])
 
+    # -- X-Ray Info (variant B, owner + sol, 2026-12-11): a centred card over the paused video ------
+    # OK on a person opens it when "Show X-Ray Info first" applies; Back returns to the same person.
+    I_X, I_Y, I_W, I_H = 360, 232, 1200, 565
+    I_PAD = 24
+    I_PHOTO = (384, 320, 144, 216)
+    I_TEXT_X, I_TEXT_W = 552, 368            # name, role, dates and the Open button
+    I_BUTTON = (552, 488, 368, 48)          # bottom on the photo's bottom (sol)
+    I_BIO_X, I_BIO_W, I_BIO_LINES = 944, 592, 5
+    I_TILE_Y, I_TILE_W, I_TILE_H, I_TILE_STEP = 600, 280, 174, 292
+    I_POSTER = (12, 12, 100, 150)           # inside a tile
+    MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+              "October", "November", "December")
+
+    @staticmethod
+    def _info_item(name, roles, image):
+        roles = [role for role in roles or [] if role]
+        return {"name": name or "", "role": " / ".join(roles), "image": image}
+
+    def _open_info(self, entry):
+        item = dict(entry.get("item") or {"name": entry.get("name") or "", "role": "", "image": None})
+        data = None
+        try:
+            data = self.info_loader(entry.get("id"), item["name"])
+        except Exception as exc:  # engine down: the card shows what the panel already knows
+            xbmc.log("Kodi X-Ray: person info failed: {}".format(exc), xbmc.LOGWARNING)
+        if self.closed:
+            return
+        self._info = {"id": (data or {}).get("id") or entry.get("id"), "item": item, "data": data or {},
+                      "back": (self.view, self.selected, self.cast_page)}
+        self._show_view("info", 0)
+
+    def _close_info(self):
+        view, selected, page = (getattr(self, "_info", None) or {}).get("back", ("strip", 0, 0))
+        self._info = None
+        if view == "cast":
+            self._show_view("cast", selected, page)
+        else:
+            self._clear()
+            self.view = "strip"
+            self._draw_strip(focus=selected)
+
+    def _date(self, text):
+        try:
+            return datetime.date(int(text[:4]), int(text[5:7]), int(text[8:10]))
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _age(born, until):
+        return until.year - born.year - ((until.month, until.day) < (born.month, born.day))
+
+    def _info_dates(self, data):
+        """"Born 10 July 1977 · Age 49"; for someone who has died "Born …" and "1932–2016 · Died Aged 83".
+        Never an age without a birth date."""
+        born, died = self._date(data.get("birthday")), self._date(data.get("deathday"))
+        day = lambda d: "{} {} {}".format(d.day, self.MONTHS[d.month - 1], d.year)
+        if born and died:
+            return ["Born " + day(born), "{}\u2013{} \u00b7 Died Aged {}".format(born.year, died.year,
+                                                                                 self._age(born, died))]
+        if died:
+            return ["Died " + day(died)]
+        if born:
+            return ["Born {} \u00b7 Age {}".format(day(born), self._age(born, datetime.date.today()))]
+        return []
+
+    def _bio_lines(self, text, width, font, max_lines):
+        """The opening of the biography: whole sentences when they fill most of the box, else cut at
+        the last whole word with one ellipsis (sol)."""
+        text = re.sub(r"\s+", " ", text or "").strip()
+        lines = self._wrap(text, width, font)
+        if len(lines) <= max_lines:
+            return lines
+        room = " ".join(lines[:max_lines])
+        end = max(room.rfind(". "), room.rfind("! "), room.rfind("? "))
+        if end >= 0.75 * len(room):
+            return self._wrap(room[:end + 1], width, font)[:max_lines]
+        cut = lines[:max_lines]
+        last = cut[-1]
+        while last and self._text_width(last + "\u2026", font) > width:
+            last = last.rsplit(" ", 1)[0] if " " in last else ""
+        cut[-1] = last.rstrip(",;:") + "\u2026"
+        return cut
+
+    I_TILE_FONTS = ("font25_title", "font12", "font10")
+
+    def _tiles_font(self, titles, width):
+        """One font for every Known For title: the largest that shows each whole in two lines."""
+        for font in self.I_TILE_FONTS:
+            if all(len(self._wrap(t, width, font)) <= 2 and
+                   all(self._text_width(word, font) <= width for word in t.split()) for t in titles):
+                return font
+        return self.I_TILE_FONTS[-1]
+
+    def _draw_info(self, focus):
+        b = self.BOTTOM
+        info = self._info or {}
+        item, data = info.get("item") or {}, info.get("data") or {}
+        X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
+        x0, y0 = self.I_X, self.I_Y
+        left, right = x0 + self.I_PAD, x0 + self.I_W - self.I_PAD
+        block(x0, y0, self.I_W, self.I_H, self._backdrop_colour())
+        # Header: the All Cast pattern, Play on the right
+        top = y0 + 20
+        label(left, top, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
+        tab_x = self._key_hints(label, block, [(self._back_key(), "Return to X-Ray", False)], left + 112, top) + 24
+        w = max(96, int(self._text_width("Info", self.B_SCORE)) + 32)
+        block(tab_x, top, w, 36, b["crew"])
+        label(tab_x, top, w, 36, "Info", self.B_SCORE, b["primary"], self.CENTER, exact=True)
+        play = [(self._play_key() or "Play", "Play", True)]
+        self._key_hints(label, block, play, right - self._pairs_width(play), top)
+        block(left, y0 + 68, right - left, 1, b["rule"])
+        # Identity: photo, name, role in this title, dates
+        px, py, pw, ph = self.I_PHOTO
+        self._portrait(X, Y, block, px, py, pw, ph, item.get("image") or data.get("image"))
+        tx, tw = self.I_TEXT_X, self.I_TEXT_W
+        name_font, names = self.fit_text(data.get("name") or item.get("name", ""), tw,
+                                         ("font30_title", "font25_title", "font12"))
+        y = py - 4
+        for line in names[:2]:
+            label(tx, y, tw, 40, line, name_font, b["primary"], exact=True)
+            y += 40
+        role = item.get("role") or ""
+        title = self.settings.get("now_title") or ""
+        joined = " \u00b7 ".join(part for part in (role, title) if part)
+        dates = self._info_dates(data)
+        room = (self.I_BUTTON[1] - 8) - (y + 6) - 32 * len(dates)
+        if self._text_width(joined, "font12") <= tw:
+            role_lines = [joined] if joined else []
+        else:  # the role, then the title on a line of its own (never split mid-title when it fits)
+            role_lines = [line for part in (role, title) if part for line in self._wrap(part, tw, "font12")]
+        role_lines = role_lines[:max(1, min(2, room // 32))]
+        y += 6
+        for line in role_lines:
+            label(tx, y, tw, 32, line, "font12", b["secondary"], exact=True)
+            y += 32
+        y += 6
+        for line in dates:
+            label(tx, y, tw, 32, line, "font12", b["secondary"], exact=True)
+            y += 32
+        # The Open button: the person page chosen in the settings
+        open_button = self.settings.get("info_open")
+        bx, by, bw, bh = self.I_BUTTON
+        selectables_before = len(self.selectables)
+        if open_button and open_button[1]:
+            selectable("open", 0, 0, bx, by, bw, bh, info.get("id"), data.get("name") or item.get("name"),
+                       fill=b["card"], focus_fill=b["card_focus"])
+            label(bx, by, bw, bh, open_button[0], "font12", b["primary"], self.CENTER, exact=True)
+        elif open_button:
+            label(bx, by, bw, bh, open_button[0], "font12", b["secondary"], self.CENTER, exact=True)
+        # Biography
+        label(self.I_BIO_X, py - 4, self.I_BIO_W, 36, "Biography", "font25_title", b["primary"], exact=True)
+        bio = data.get("biography")
+        lines = self._bio_lines(bio, self.I_BIO_W, "font12", self.I_BIO_LINES) if bio else []
+        y = py + 36
+        for line in lines or ["Biography Unavailable"]:
+            label(self.I_BIO_X, y, self.I_BIO_W, 32, line, "font12", b["primary"] if lines else b["secondary"],
+                  exact=True)
+            y += 32
+        # Known For: films and series, posters; OK opens the title in the chosen person page
+        label(left, self.I_TILE_Y - 44, 600, 36, "Known For", "font25_title", b["primary"], exact=True)
+        known = (data.get("known_for") or [])[:4]
+        if not known:
+            label(left, self.I_TILE_Y, right - left, 36, "No Known For Titles Available", "font12",
+                  b["secondary"], exact=True)
+        clickable = bool(self.settings.get("info_titles"))
+        ox, oy, ow, oh = self.I_POSTER
+        text_w = self.I_TILE_W - (ox + ow + 8) - 8
+        tile_font = self._tiles_font([t.get("title") or "" for t in known], text_w)
+        for i, title in enumerate(known):
+            x = left + i * self.I_TILE_STEP
+            if clickable:
+                selectable("title", 1, i, x, self.I_TILE_Y, self.I_TILE_W, self.I_TILE_H, title.get("tmdb_id"),
+                           title.get("title"), fill=b["card"], focus_fill=b["card_focus"], item=title)
+            else:
+                block(x, self.I_TILE_Y, self.I_TILE_W, self.I_TILE_H, b["card"])
+            if title.get("poster"):
+                self._add(xbmcgui.ControlImage(X(x + ox), Y(self.I_TILE_Y + oy), X(ow), Y(oh) - Y(0),
+                                               title["poster"], aspectRatio=1))
+            else:
+                block(x + ox, self.I_TILE_Y + oy, ow, oh, b["portrait"])
+            text_x, font = x + ox + ow + 8, tile_font
+            names = self._wrap(title.get("title") or "", text_w, font)[:2]
+            kind = "Series" if title.get("media_type") == "tv" else "Film"
+            sub = "{} \u00b7 {}".format(title["year"], kind) if title.get("year") else kind
+            block_h = 32 * len(names) + 4 + 30
+            y = self.I_TILE_Y + (self.I_TILE_H - block_h) // 2
+            for line in names:
+                label(text_x, y, text_w, 32, line, font, b["primary"], self.CENTER, exact=True)
+                y += 32
+            label(text_x, y + 4, text_w, 30, sub, "font10", b["secondary"], self.CENTER, exact=True)
+        if len(self.selectables) > selectables_before:
+            finish(min(focus, len(self.selectables) - 1))
+
     def _show_view(self, view, focus=0, page=0):
         self._clear()
         self.view = view
         if view == "cast":
             self._draw_cast(page, focus)
+            self._commit()
+        elif view == "info":
+            self._draw_info(focus)
             self._commit()
         else:
             self._draw_strip(focus)
@@ -1675,6 +1909,8 @@ class OverlayWindow:
             style = order[(index + step) % len(order)]
             if style != "faces" or self._face_cards is not None:
                 break
+            # The key did something: say why the style stays (cards beside every face don't fit).
+            xbmc.executebuiltin("Notification(X-Ray,Faces Style Doesn\u2019t Fit This Frame,2500)")
         self.settings["panel_style"] = style
         try:
             xbmcaddon.Addon().setSetting("panel_style", style)
@@ -1805,11 +2041,13 @@ class OverlayWindow:
         else:
             self._show_view("cast", target - first * n, first)
 
-    def activate(self, on_select, on_closed, cast_loader=None):
+    def activate(self, on_select, on_closed, cast_loader=None, info_loader=None, on_title=None):
         """Take key input while the panel is up, so a row can be chosen
         straight away without pressing the X-Ray key again."""
         if self.closed or _stopping():
             return False
+        self.info_loader = info_loader
+        self.on_title = on_title
         self.on_select = on_select
         self.on_closed = on_closed
         self.cast_loader = cast_loader
@@ -1838,7 +2076,7 @@ class OverlayWindow:
 
     def _tab_key(self, index):
         """True when the key did something (else it is handled as before)."""
-        if index == 3 and self.view in ("strip", "cast"):
+        if index == 3 and self.view in ("strip", "cast", "info"):
             self._resume()
             return True
         if self.view == "strip":
@@ -1914,10 +2152,22 @@ class OverlayWindow:
                 self._resume()
             elif entry["kind"] == "score":
                 self._cycle_score()
+            elif entry["kind"] == "open":
+                if self.on_select:
+                    self.on_select(entry["id"], entry["name"])
+            elif entry["kind"] == "title":
+                if self.on_title:
+                    title = entry["item"]
+                    self.on_title(title.get("media_type"), title.get("tmdb_id"), title.get("title"),
+                                  title.get("year"))
+            elif entry["kind"] == "person" and self.settings.get("info_first") and self.info_loader:
+                self._open_info(entry)
             elif self.on_select:
                 self.on_select(entry["id"], entry["name"])
         elif action_id in self.ACTION_BACK:
-            if self.view == "cast":
+            if self.view == "info":
+                self._close_info()
+            elif self.view == "cast":
                 self._show_view("strip", 0)  # back to X-Ray, All cast focused
             else:
                 self.close()

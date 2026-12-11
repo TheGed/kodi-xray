@@ -689,3 +689,24 @@ def test_library_cast_under_kodi_ids_is_matched_to_the_series_by_name(tmp_path):
     whole = database.media_cast(media_key, series=True)
     assert [p["name"] for p in whole] == ["Rebecca Ferguson", "Iain Glen"]
     assert whole[0]["id"] == "kodi:abc" and whole[0]["in_episode"] is True
+
+
+def test_person_info_endpoint_passes_id_name_and_exclude(client):
+    http, svc = client
+    seen = []
+
+    class Meta:
+        def person_info(self, person_id, name=None, exclude=None):
+            seen.append((person_id, name, exclude))
+            return None if name == "Nobody" else {"id": person_id or "tmdb:9", "name": name or "X",
+                                                  "known_for": []}
+
+    svc.metadata = Meta()
+    ok = http.get("/api/v1/people/tmdb:5294/info?exclude=movie:286217,tv:1", headers=AUTH)
+    assert ok.status_code == 200 and ok.json()["id"] == "tmdb:5294"
+    by_name = http.get("/api/v1/people/-/info?name=Ridley%20Scott", headers=AUTH)
+    assert by_name.status_code == 200
+    assert http.get("/api/v1/people/-/info?name=Nobody", headers=AUTH).status_code == 404
+    assert http.get("/api/v1/people/tmdb:1/info").status_code == 401
+    assert seen[0] == ("tmdb:5294", None, {"movie:286217", "tv:1"})
+    assert seen[1] == (None, "Ridley Scott", set())

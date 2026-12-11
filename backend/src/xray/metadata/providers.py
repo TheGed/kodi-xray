@@ -343,6 +343,78 @@ class TmdbMetadataProvider(MetadataProvider):
             if item.get("file_path")
         ]
 
+    # -- the add-on's Info screen (engine-v10) -----------------------------------------------
+    POSTER_BASE = "https://image.tmdb.org/t/p/w185"
+    PROFILE_BASE = "https://image.tmdb.org/t/p/w342"
+    # Talk, news and reality shows, and a person playing themselves, are not what anyone is known for.
+    SKIP_GENRES = {10763, 10764, 10767}
+    SELF_ROLE = re.compile(r"\b(self|himself|herself|themselves|narrator|host|presenter)\b", re.I)
+
+    def person_info(self, person_id: str | None, name: str | None = None,
+                    exclude: set[str] | None = None, limit: int = 4) -> dict[str, Any] | None:
+        """Biography, birth and death dates and the best-known films and series of one person.
+        `exclude` holds "movie:<id>" / "tv:<id>" (the title being watched). None without TMDb."""
+        if not self.token:
+            return None
+        tmdb_id = person_id.split(":", 1)[1] if person_id and person_id.startswith("tmdb:") else None
+        if not tmdb_id and name:
+            found = self._get("/search/person", {"query": name, "include_adult": "false"}).get("results") or []
+            tmdb_id = str(found[0]["id"]) if found and found[0].get("id") else None
+        if not tmdb_id:
+            return None
+        cache = self.__dict__.setdefault("_person_cache", {})
+        data = cache.get(tmdb_id)
+        if data is None:
+            data = self._get(f"/person/{tmdb_id}", {"append_to_response": "combined_credits"})
+            if len(cache) > 256:
+                cache.clear()
+            cache[tmdb_id] = data
+        return {
+            "id": f"tmdb:{tmdb_id}",
+            "name": data.get("name") or name or "",
+            "biography": (data.get("biography") or "").strip(),
+            "birthday": data.get("birthday") or None,
+            "deathday": data.get("deathday") or None,
+            "image": self.PROFILE_BASE + data["profile_path"] if data.get("profile_path") else None,
+            "known_for": self._known_for(data, exclude or set(), limit),
+        }
+
+    def _known_for(self, data: dict[str, Any], exclude: set[str], limit: int) -> list[dict[str, Any]]:
+        credits = data.get("combined_credits") or {}
+        department = data.get("known_for_department") or "Acting"
+        if department == "Acting":
+            pool = credits.get("cast") or []
+        else:
+            pool = [item for item in credits.get("crew") or [] if item.get("department") == department]
+            pool = pool or credits.get("cast") or []
+        picked: dict[str, dict[str, Any]] = {}
+        for item in pool:
+            kind = item.get("media_type")
+            if kind not in ("movie", "tv") or not item.get("id"):
+                continue
+            key = f"{kind}:{item['id']}"
+            if key in exclude or key in picked:
+                continue
+            if self.SKIP_GENRES & set(item.get("genre_ids") or []):
+                continue
+            if self.SELF_ROLE.search(str(item.get("character") or "")):
+                continue
+            if kind == "tv" and department == "Acting" and (item.get("episode_count") or 0) < 3:
+                continue  # a guest spot is not what someone is known for
+            date = item.get("release_date") if kind == "movie" else item.get("first_air_date")
+            picked[key] = {
+                "tmdb_id": item["id"],
+                "media_type": kind,
+                "title": item.get("title") or item.get("name") or "",
+                "year": int(date[:4]) if date and date[:4].isdigit() else None,
+                "poster": self.POSTER_BASE + item["poster_path"] if item.get("poster_path") else None,
+                "_votes": item.get("vote_count") or 0,
+            }
+        ranked = sorted(picked.values(), key=lambda entry: entry["_votes"], reverse=True)[:limit]
+        for entry in ranked:
+            entry.pop("_votes")
+        return ranked
+
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         query = {"language": "en-US", **(params or {})}
         token = (self.token or "").strip()
@@ -630,6 +702,13 @@ class CompositeMetadataProvider(MetadataProvider):
 
     def get_person_images(self, person_id: str) -> list[str]:
         return self.tmdb.get_person_images(person_id)
+
+    def person_info(self, person_id: str | None, name: str | None = None,
+                    exclude: set[str] | None = None) -> dict[str, Any] | None:
+        try:
+            return self.tmdb.person_info(person_id, name, exclude)
+        except httpx.HTTPError:
+            return None
 
 
 def _normalize_name(value: str) -> str:

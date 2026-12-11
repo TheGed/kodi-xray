@@ -35,6 +35,7 @@ from .theme import load_adapter
 HOME = xbmcgui.Window(10000)
 ENGINE = Engine()
 CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
+INFO_TIMEOUT = 6.0  # the Info screen waits for TMDb (first look at a person) in the same callback
 NO_ENGINE_TOAST = "XRay.NoEngineNotified"  # Home property: once per Kodi session, not per service run
 
 
@@ -106,6 +107,10 @@ class Controller:
             "frame_source": (self.addon.getSetting("frame_source") or "screen")
             if self.engine_mode() == "external" else "screen",
             "person_page": self.person_target(),
+            "info_first": self.info_first(),
+            "info_open": self.info_open_button(),
+            "info_titles": self.titles_open(),
+            "now_title": self._now_title(),
             "key_name": current_key(),
             "portrait_cache_max": int(self.addon.getSetting("portrait_cache_max") or 100),
         }
@@ -419,6 +424,113 @@ class Controller:
         if app and self._installed(app):
             return app
         return self._first_app() or "library"
+
+    # -- X-Ray Info: OK on a person shows X-Ray's own Info screen first --------------
+    APP_LABELS = {"pov": "POV", "fen": "Fen", "umbrella": "Umbrella", "tmdbhelper": "TMDb Helper"}
+    TITLE_APPS = ("library", "pov", "fen", "tmdbhelper")  # a title page each of these is known to open
+
+    def info_first(self):
+        """The "Show X-Ray Info first" setting for the video playing now."""
+        mode = self.addon.getSetting("info_first") or "off"
+        if mode == "always":
+            return True
+        return mode == "local" and self.source in (None, "local")
+
+    def info_open_button(self):
+        """(label, usable) of the Info screen's Open button, None for no button ("Nothing")."""
+        target = self.person_target()
+        if target == "library":
+            return ("Your Films", True)
+        app = self.APP_LABELS.get(target)
+        if not app:
+            return None
+        if self._installed(target):
+            return ("Open in " + app, True)
+        return (app + " Not Installed", False)
+
+    @staticmethod
+    def _now_title():
+        """"The Martian (2015)", or the show's name for an episode: the Info screen's role line."""
+        show = xbmc.getInfoLabel("VideoPlayer.TVShowTitle")
+        if show:
+            return show
+        title, year = xbmc.getInfoLabel("VideoPlayer.Title"), xbmc.getInfoLabel("VideoPlayer.Year")
+        return "{} ({})".format(title, year) if title and year else title
+
+    def titles_open(self):
+        target = self.person_target()
+        return target in self.TITLE_APPS and (target == "library" or self._installed(target))
+
+    def load_person_info(self, person_id, name):
+        """The engine's Info data (engine-v10), None when it has none (older engine, no TMDb)."""
+        settings = self.settings()
+        api = XRayApi(settings["backend_url"], settings["api_token"], min(settings["timeout"], INFO_TIMEOUT))
+        query = {"name": name or ""}
+        exclude = self._current_titles()
+        if exclude:
+            query["exclude"] = ",".join(exclude)
+        path = "/api/v1/people/{}/info?{}".format(
+            urllib.parse.quote(str(person_id or "-"), safe=":"), urllib.parse.urlencode(query))
+        try:
+            return api.get(path)
+        except ApiError as exc:
+            xbmc.log("Kodi X-Ray: person info unavailable: {}".format(exc), xbmc.LOGINFO)
+            return None
+
+    def _current_titles(self):
+        """"movie:<id>" / "tv:<id>" of the title playing: never offered as a Known For title."""
+        media = (self.last_payload or {}).get("media") or {}
+        found = []
+        movie = (media.get("unique_ids") or {}).get("tmdb")
+        show = (media.get("show_unique_ids") or {}).get("tmdb")
+        if movie and media.get("media_type") != "episode":
+            found.append("movie:{}".format(movie))
+        if show:
+            found.append("tv:{}".format(show))
+        return found
+
+    def open_title(self, media_type, tmdb_id, title, year=None):
+        """A Known For title in the chosen person page: its extras / details page."""
+        target = self.person_target()
+        kind = "tv" if media_type == "tv" else "movie"
+        if target == "library":
+            if not self._open_title_in_library(kind, title, year):
+                self._notify("{} isn’t in your library".format(title))
+            return
+        if target in ("pov", "fen"):
+            addon_id = self.APP_IDS[target]
+            if self._missing(addon_id, self.APP_LABELS[target]):
+                return
+            # POV's own extras window (a dialog: the panel stays underneath, Back returns to Info).
+            # Fen names the type media_type, POV mediatype: both are sent.
+            mediatype = "tvshow" if kind == "tv" else "movie"
+            params = {"mode": "extras_menu_choice", "mediatype": mediatype, "media_type": mediatype,
+                      "tmdb_id": str(tmdb_id)}
+            xbmc.executebuiltin("RunPlugin(plugin://{}/?{})".format(addon_id, urllib.parse.urlencode(params)))
+        elif target == "tmdbhelper":
+            if self._missing("plugin.video.themoviedb.helper", "TMDb Helper"):
+                return
+            params = {"info": "details", "tmdb_type": kind, "tmdb_id": str(tmdb_id)}
+            self._open_videos("plugin://plugin.video.themoviedb.helper/?" + urllib.parse.urlencode(params),
+                              "plugin://plugin.video.themoviedb.helper")
+
+    def _open_title_in_library(self, kind, title, year):
+        """The film or show in Kodi's own library view. False when it is not there."""
+        if not title:
+            return False
+        method, key = (("VideoLibrary.GetTVShows", "tvshows") if kind == "tv"
+                       else ("VideoLibrary.GetMovies", "movies"))
+        response = json_rpc(method, {"filter": {"field": "title", "operator": "is", "value": title},
+                                     "properties": ["year"]}) or {}
+        items = response.get(key) or []
+        if year:
+            items = [item for item in items if not item.get("year") or abs(int(item["year"]) - int(year)) <= 1]
+        if not items:
+            return False
+        xsp = json.dumps({"rules": {"and": [{"field": "title", "operator": "is", "value": [title]}]},
+                          "type": key})
+        self._open_videos("videodb://{}/titles/?xsp={}".format(key, urllib.parse.quote(xsp)), "videodb://")
+        return True
 
     def _watch_return(self):
         watch = self.return_watch
@@ -937,7 +1049,8 @@ class Controller:
             return
         media_key = result.get("media_key", "")
         self.overlay.activate(self.open_person, self._overlay_closed,
-                              (lambda fresh=False: self._load_cast(media_key, fresh)) if media_key else None)
+                              (lambda fresh=False: self._load_cast(media_key, fresh)) if media_key else None,
+                              info_loader=self.load_person_info, on_title=self.open_title)
         self.last_people = people
         self.last_crew = crew
         self._set_state("ready", active=True, count=len(people))

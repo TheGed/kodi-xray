@@ -139,8 +139,8 @@ msgid "When I select a person"
 msgstr "When I select a person"
 
 msgctxt "#32072"
-msgid "Choose what OK opens. Auto opens the add-on the video came from."
-msgstr "Choose what OK opens. Auto opens the add-on the video came from."
+msgid "Choose what OK opens (with X-Ray Info: its Open button and films). Auto opens the add-on the video came from."
+msgstr "Choose what OK opens (with X-Ray Info: its Open button and films). Auto opens the add-on the video came from."
 
 msgctxt "#32073"
 msgid "Kodi library"
@@ -413,3 +413,23 @@ msgstr "Update face engine automatically"
 msgctxt "#32148"
 msgid "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
 msgstr "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
+
+msgctxt "#32149"
+msgid "Show X-Ray Info first"
+msgstr "Show X-Ray Info first"
+
+msgctxt "#32150"
+msgid "OK on a person opens X-Ray's own Info screen: biography, age and best-known films and series. Its Open button and the films go to the page chosen below."
+msgstr "OK on a person opens X-Ray's own Info screen: biography, age and best-known films and series. Its Open button and the films go to the page chosen below."
+
+msgctxt "#32151"
+msgid "Off"
+msgstr "Off"
+
+msgctxt "#32152"
+msgid "Local videos only"
+msgstr "Local videos only"
+
+msgctxt "#32153"
+msgid "Always"
+msgstr "Always"

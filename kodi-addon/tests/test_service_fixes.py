@@ -653,3 +653,85 @@ def test_x_ray_key_press_that_resumed_the_panel_does_not_capture_again(service, 
     controller.HOME.setProperty("XRay.Manual", "true")
     service.tick()
     assert triggered == [1]
+
+
+# -- X-Ray Info: the setting, its Open button and Known For titles --------------------
+
+def test_info_first_follows_the_setting_and_the_video_source(service, kodi):
+    c = service
+    c.source = "local"
+    assert not c.info_first()  # default Off
+    kodi.settings["info_first"] = "local"
+    assert c.info_first()
+    c.source = "plugin.video.pov"
+    assert not c.info_first()
+    kodi.settings["info_first"] = "always"
+    assert c.info_first()
+
+
+def test_info_open_button_names_the_person_page_or_says_it_is_missing(service, kodi):
+    c = service
+    c.source = "local"
+    kodi.settings["person_page"] = "pov"
+    assert c.info_open_button() == ("POV Not Installed", False) and not c.titles_open()
+    kodi.true.add("System.HasAddon(plugin.video.pov)")
+    assert c.info_open_button() == ("Open in POV", True) and c.titles_open()
+    kodi.settings["person_page"] = "auto"
+    kodi.settings["person_page_local"] = "library"
+    assert c.info_open_button() == ("Your Films", True) and c.titles_open()
+    kodi.settings["person_page_local"] = "none"
+    assert c.info_open_button() is None and not c.titles_open()
+    kodi.settings["person_page_local"] = "umbrella"
+    kodi.true.add("System.HasAddon(plugin.video.umbrella)")
+    assert c.info_open_button() == ("Open in Umbrella", True) and not c.titles_open()  # no title page known
+
+
+def test_known_for_title_opens_the_extras_page_of_the_chosen_add_on(service, kodi, monkeypatch):
+    c = service
+    c.source = "local"
+    ran, opened = [], []
+    monkeypatch.setattr(sys.modules["xbmc"], "executebuiltin", lambda command, *_: ran.append(command))
+    monkeypatch.setattr(c, "_open_videos", lambda url, prefix: opened.append(url))
+    kodi.true.update({"System.HasAddon(plugin.video.pov)", "System.HasAddon(plugin.video.fen)",
+                      "System.HasAddon(plugin.video.themoviedb.helper)"})
+    kodi.settings["person_page"] = "pov"
+    c.open_title("movie", 76203, "12 Years a Slave", 2013)
+    c.open_title("tv", 4, "The Shadow Line", 2011)
+    assert ran[0] == ("RunPlugin(plugin://plugin.video.pov/?mode=extras_menu_choice&mediatype=movie"
+                      "&media_type=movie&tmdb_id=76203)")
+    assert "mediatype=tvshow" in ran[1] and "tmdb_id=4" in ran[1]
+    kodi.settings["person_page"] = "fen"
+    c.open_title("movie", 1, "A", 2000)
+    assert ran[2].startswith("RunPlugin(plugin://plugin.video.fen/?mode=extras_menu_choice")
+    kodi.settings["person_page"] = "tmdbhelper"
+    c.open_title("tv", 4, "The Shadow Line", 2011)
+    assert opened == ["plugin://plugin.video.themoviedb.helper/?info=details&tmdb_type=tv&tmdb_id=4"]
+    kodi.settings["person_page"] = "library"
+    c.open_title("movie", 76203, "12 Years a Slave", 2013)
+    assert kodi.toasts == ["12 Years a Slave isn\u2019t in your library"]
+
+
+def test_person_info_asks_the_engine_without_the_title_playing(service, kodi, monkeypatch):
+    c = service
+    asked = []
+
+    class Api:
+        def __init__(self, *_):
+            pass
+
+        def get(self, path):
+            asked.append(path)
+            return {"name": "Chiwetel Ejiofor"}
+
+    controller = sys.modules["resources.lib.controller"]
+    monkeypatch.setattr(controller, "XRayApi", Api)
+    c.last_payload = {"media": {"media_type": "movie", "unique_ids": {"tmdb": "286217"}}}
+    assert c.load_person_info("tmdb:5294", "Chiwetel Ejiofor") == {"name": "Chiwetel Ejiofor"}
+    assert asked == ["/api/v1/people/tmdb:5294/info?name=Chiwetel+Ejiofor&exclude=movie%3A286217"]
+
+    class Old(Api):
+        def get(self, path):
+            raise controller.ApiError("not found", status=404, kind="http")
+
+    monkeypatch.setattr(controller, "XRayApi", Old)
+    assert c.load_person_info(None, "Someone") is None  # an older engine: the card still opens

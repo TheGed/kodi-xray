@@ -139,7 +139,7 @@ msgid "When I select a person"
 msgstr ""
 
 msgctxt "#32072"
-msgid "Choose what OK opens. Auto opens the add-on the video came from."
+msgid "Choose what OK opens (with X-Ray Info: its Open button and films). Auto opens the add-on the video came from."
 msgstr ""
 
 msgctxt "#32073"
@@ -412,4 +412,24 @@ msgstr ""
 
 msgctxt "#32148"
 msgid "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
+msgstr ""
+
+msgctxt "#32149"
+msgid "Show X-Ray Info first"
+msgstr ""
+
+msgctxt "#32150"
+msgid "OK on a person opens X-Ray's own Info screen: biography, age and best-known films and series. Its Open button and the films go to the page chosen below."
+msgstr ""
+
+msgctxt "#32151"
+msgid "Off"
+msgstr ""
+
+msgctxt "#32152"
+msgid "Local videos only"
+msgstr ""
+
+msgctxt "#32153"
+msgid "Always"
 msgstr ""

@@ -249,6 +249,17 @@ def portrait(person_id: str):
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
+@app.get("/api/v1/people/{person_id:path}/info", dependencies=[Depends(require_auth)])
+def person_info(person_id: str, name: str | None = None, exclude: str | None = None) -> dict:
+    """engine-v10: the add-on's Info screen. `person_id` "tmdb:<id>" (or "-" with `name`);
+    `exclude` is a comma-separated "movie:<id>,tv:<id>" list (the title being watched)."""
+    excluded = {part.strip() for part in (exclude or "").split(",") if part.strip()}
+    info = services().metadata.person_info(None if person_id == "-" else person_id, name, excluded)
+    if info is None:
+        raise HTTPException(status_code=404, detail="person info unavailable")
+    return info
+
+
 @app.get("/api/v1/media/{media_key}/cast", dependencies=[Depends(require_auth)])
 def media_cast(media_key: str) -> dict:
     database = services().database
