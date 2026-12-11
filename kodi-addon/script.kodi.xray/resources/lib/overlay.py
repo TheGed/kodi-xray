@@ -50,7 +50,11 @@ class OverlayWindow:
         self.white_texture = os.path.join(addon_path, "resources", "media", "white.png")
         self._render()
 
+    _recording = None
+
     def _add(self, control):
+        if self._recording is not None:
+            return control  # measuring pass: nothing is shown
         self.window.addControl(control)
         self.dynamic_controls.append(control)
         return control
@@ -94,6 +98,9 @@ class OverlayWindow:
     FONT_SIZES = {"font10": (23, False), "font12": (25, False), "font13": (30, False), "font14": (33, False),
                   "font27": (27, False), "font25_title": (25, True), "font30_title": (30, True)}
     _font_file = None
+    SHRINK = {"font30_title": ("font25_title", "font12", "font10"), "font27": ("font12", "font10"),
+              "font25_title": ("font12", "font10"), "font14": ("font13", "font12", "font10"),
+              "font13": ("font12", "font10"), "font12": ("font10",)}
 
     def _text_width(self, text, font):
         size, bold = self.FONT_SIZES.get(font, (25, False))
@@ -106,7 +113,7 @@ class OverlayWindow:
                     break
         width = measure_text(OverlayWindow._font_file, text, size) if OverlayWindow._font_file else None
         if width is None:
-            width = len(text) * size * 0.56
+            width = len(text) * size * 0.52  # NotoSans averages 0.44-0.53 em
         return width * (1.08 if bold else 1.0)
 
     def fit_text(self, text, width, fonts):
@@ -135,13 +142,19 @@ class OverlayWindow:
         if not isinstance(similarity, (int, float)) or mode == "hidden":
             return ("Possible", c["possible"]) if possible else ("", c["secondary"])
         if mode == "statistics":
-            text = "sim {:.2f} · gap {:.2f}".format(similarity, person.get("top2_margin", 0) or 0)
+            text = "sim {} · gap {}".format(self._short(similarity), self._short(person.get("top2_margin", 0) or 0))
         else:
             # Similarity floored, so a rejected face never shows the threshold value.
             text = "{}%".format(int(similarity * 100))
         if possible:
             return "Possible · " + text, c["possible"]
         return text, c["brand"] if similarity >= 0.50 else c["secondary"]
+
+    @staticmethod
+    def _short(value):
+        """0.42 -> ".42" (statistics stay readable in small cards)."""
+        text = "{:.2f}".format(value)
+        return text[1:] if text.startswith("0.") else text.replace("-0.", "-.")
 
     def _face_rect(self, person):
         """Face box in GUI pixels, or None when it can't be mapped."""
@@ -202,17 +215,27 @@ class OverlayWindow:
         def Y(value):
             return int(round((value + shift) * sy))
 
-        def label(x, y, w, h, text, font, color, align=0):
-            self._add(xbmcgui.ControlLabel(X(x), Y(y), X(w), Y(h), text, font=font,
+        def H(value):  # sizes scale but never shift
+            return int(round(value * sy))
+
+        def label(x, y, w, h, text, font, color, align=0, exact=False):
+            # Never an ellipsis: step down to a smaller font when the text is too wide
+            # (texts drawn by _name already share a size that fits).
+            chain = () if exact else self.SHRINK.get(font, ())
+            for smaller in chain:
+                if self._text_width(text, font) <= w:
+                    break
+                font = smaller
+            self._add(xbmcgui.ControlLabel(X(x), Y(y), X(w), H(h), text, font=font,
                                            textColor=color, alignment=align | 0x00000004))
 
         def block(x, y, w, h, color):
-            return self._add(xbmcgui.ControlImage(X(x), Y(y), max(1, X(w)), max(1, Y(h)),
+            return self._add(xbmcgui.ControlImage(X(x), Y(y), max(1, X(w)), max(1, H(h)),
                                                   self.white_texture, colorDiffuse=color))
 
         def photo(x, y, w, h, source, dim=False):
             if source and self.settings.get("show_portrait"):
-                self._add(xbmcgui.ControlImage(X(x), Y(y), X(w), Y(h), source, aspectRatio=1,
+                self._add(xbmcgui.ControlImage(X(x), Y(y), X(w), H(h), source, aspectRatio=1,
                                                colorDiffuse="B3FFFFFF" if dim else "FFFFFFFF"))
                 return
             block(x, y, w, h, c["tile"])
@@ -226,6 +249,8 @@ class OverlayWindow:
                                      "name": name, "base": base, "x": x, "y": y, "w": w, "h": h})
 
         def finish(focus_index):
+            if self._recording is not None:
+                return
             # One focus frame, moved between targets (per-target hidden frames
             # flashed for a frame when they were added).
             self.frame = [block(0, 0, 4, 4, c["focus"]) for _ in range(4)]
@@ -266,19 +291,48 @@ class OverlayWindow:
                    "tmdbhelper": "OK: open in TMDb Helper", "none": None}
 
     def _hint(self, *parts):
-        """Key hint line that matches the person-page setting and the assigned X-Ray button."""
+        """Short key hint: what OK does, Back, the style key (and paging when there is more)."""
         opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: open")
-        items = [part for part in parts if part == "Arrows"]
+        items = list(parts)
         if opener:
-            items.append(opener)
-        items += [part for part in parts if part != "Arrows"]
+            items.insert(0, opener)
+        items.append("Back: close")
         if self.view == "strip":
-            items += ["{}: style".format(self._key_label("style", "Menu/FF")),
-                      "{}: score".format(self._key_label("score", "Info/RW"))]
-        items.append("{}: play".format(self.settings.get("key_name") or "Play"))
-        return " · ".join(items)
+            items.append("{}: style".format(self._key_label("style", "Menu")))
+        return " \u00b7 ".join(items)
 
     def _draw_strip(self, focus):
+        """Two passes: the first only collects texts so every text type gets one font size
+        (all names alike, all roles alike, all buttons alike), the second draws."""
+        self._recording, self._group_font = {}, {}
+        self._draw_style(focus)
+        for group, entries in self._recording.items():
+            self._group_font[group] = self._uniform(entries)
+        self._recording = None
+        self.selectables, self.frame = [], []  # the measuring pass registered them too
+        self._draw_style(focus)
+
+    def _uniform(self, entries):
+        """Largest font in the chain that shows every text of the group whole."""
+        chain, max_lines = entries[0][2], entries[0][3]
+        for font in chain:
+            if all(len(self._lines(text, width, font)) <= max_lines for text, width, _, _ in entries):
+                return font
+        return chain[-1]
+
+    def _lines(self, text, width, font):
+        """One line, or two split at a space; three items means it does not fit."""
+        if self._text_width(text, font) <= width:
+            return [text]
+        words = text.split()
+        splits = sorted(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(text) / 2))
+        for i in splits:
+            lines = [" ".join(words[:i]), " ".join(words[i:])]
+            if all(self._text_width(line, font) <= width for line in lines):
+                return lines
+        return [text, "", ""]
+
+    def _draw_style(self, focus):
         if self.style == "compact":
             self._draw_compact(focus)
         elif self.style == "faces":
@@ -288,15 +342,26 @@ class OverlayWindow:
         if self.settings.get("face_outlines"):
             self._draw_outlines()
 
-    def _header(self, label, selectable, block, y, hint_parts):
+    HEAD = 3  # header buttons come first among the selectables: All cast, Style, Score
+    STYLE_NAMES = {"bottom": "Bottom", "compact": "Compact", "faces": "Faces"}
+    SCORE_NAMES = {"percentage": "Percent", "statistics": "Stats", "hidden": "Hidden"}
+
+    def _header(self, label, selectable, block, y, hint_parts=()):
+        """X-RAY, then buttons any remote reaches with arrows + OK: All cast, Style, Score."""
         c = self.PANEL
-        label(72, y + 8, 160, 32, "X-RAY", "font25_title", c["brand"])
-        selectable("button", -1, 0, 240, y + 4, 192, 36)
-        label(248, y + 4, 176, 36, "All cast", "font14", c["primary"], self.CENTER)
-        hint = self._hint(*hint_parts)
-        font, _ = self.fit_text(hint, 1392, ("font12", "font10"))
-        label(456, y + 8, 1392, 32, hint, font, c["secondary"], self.RIGHT)
-        block(72, y + 44, 1776, 2, c["rule"])
+        label(72, y + 6, 160, 40, "X-RAY", self.F_BRAND, c["brand"], exact=True)
+        buttons = (("cast", 240, 192, "All cast"),
+                   ("style", 448, 232, "Style: " + self.STYLE_NAMES.get(self.style, "Bottom")),
+                   ("score", 696, 232, "Score: " + self.SCORE_NAMES.get(
+                       self.settings.get("match_score", "percentage"), "Percent")))
+        for col, (kind, x, w, text) in enumerate(buttons):
+            selectable(kind, -1, col, x, y + 4, w, 40)
+            label(x + 8, y + 4, w - 16, 40, text, self.F_BUTTON, c["primary"], self.CENTER, exact=True)
+        parts = list(hint_parts)
+        while parts and self._text_width(self._hint(*parts), self.F_HINT) > 896:
+            parts.pop()
+        label(952, y + 8, 896, 36, self._hint(*parts), self.F_HINT, c["secondary"], self.RIGHT)
+        block(72, y + 50, 1776, 2, c["rule"])
 
     def _score_hint(self, rows):
         if self.settings.get("match_score", "percentage") == "hidden":
@@ -306,80 +371,134 @@ class OverlayWindow:
             parts.append("Possible = not confirmed")
         return " \u00b7 ".join(parts)
 
-    def _name(self, label, x, y, w, h, text, fonts, color, align=None):
-        """Whole name: one line in the largest font that fits, else two lines."""
+    def _name(self, label, x, y, w, h, text, fonts, color, align=None, group=None, max_lines=2):
+        """Whole text, never cut: one or two lines in the font its group shares."""
         align = self.CENTER if align is None else align
-        font, lines = self.fit_text(text, w, fonts)
-        if len(lines) == 1:
-            label(x, y, w, h, text, font, color, align)
+        group = group or fonts
+        if self._recording is not None:
+            self._recording.setdefault(group, []).append((text, w, fonts, max_lines))
+        font = self._group_font.get(group) if self._group_font else None
+        if font is None:
+            font, lines = self.fit_text(text, w, fonts)
+        else:
+            lines = self._lines(text, w, font)[:2]
+        if len(lines) == 1 or not lines[1]:
+            label(x, y, w, h, text, font, color, align, exact=True)
         else:
             half = h // 2
-            label(x, y, w, half, lines[0], font, color, align)
-            label(x, y + half, w, h - half, lines[1], font, color, align)
+            label(x, y, w, half, lines[0], font, color, align, exact=True)
+            label(x, y + half, w, h - half, lines[1], font, color, align, exact=True)
 
     def _roles(self, person):
         if not self.settings.get("show_character", True):
             return ""
         return " / ".join(person.get("roles", []))
 
+    # -- layout constants (1920x1080 units, sol UI pass 2) ------------------
+    CARD_W, GAP, SPLIT = 336, 20, 36   # five cards a row; wider gap + rule between On screen and Crew
+    PER_ROW = 5
+    # One font per text type, in every style.
+    F_BRAND, F_SECTION, F_BUTTON, F_HINT = "font30_title", "font25_title", "font12", "font10"
+    NAME = ("font27", "font12")        # second size only if a name fits nowhere in two lines
+    ROLE = ("font12", "font10")
+    F_SCORE = "font10"
+
+    def _row_x(self, count_first, count_second):
+        """x of every card in a row of two groups, plus the x of the rule between them."""
+        xs, x = [], 72
+        for i in range(count_first + count_second):
+            if i == count_first and count_first:
+                rule = x - self.GAP + self.SPLIT / 2.0 - 1
+                x += self.SPLIT - self.GAP
+            xs.append(x)
+            x += self.CARD_W + self.GAP
+        rule = None if not (count_first and count_second) else 72 + count_first * (self.CARD_W + self.GAP) \
+            - self.GAP + self.SPLIT // 2 - 1
+        return xs, rule
+
     # -- bottom panel ----------------------------------------------------
+    BIG_H = 206
+
     def _draw_bottom(self, focus):
         c = self.PANEL
         people, unknown = self._people, self._unknown
-        crew = self.merged_crew(self.result.get("crew"))[:5]
-        shift = 0 if crew else 204
+        crew = self.merged_crew(self.result.get("crew"))[:self.PER_ROW]
+        rows = people[:self.PER_ROW]
+        one_row = bool(rows) and len(rows) + len(crew) <= self.PER_ROW
+        two_rows = bool(rows) and bool(crew) and not one_row
+        shift = 0 if two_rows else 196
         X, Y, label, block, photo, selectable, finish = self._helpers(shift)
         self._backdrop(block, 520 - shift)
-        self._header(label, selectable, block, 560, ("Arrows", "Up: All cast", "Back: close"))
-        label(72, 610, 220, 32, "On screen", "font25_title", c["primary"])
+        self._header(label, selectable, block, 560)
+        if one_row and crew:
+            xs, rule = self._row_x(len(rows), len(crew))
+        else:
+            xs, rule = self._row_x(len(rows), 0)
+        label(72, 618, 220, 32, "On screen", self.F_SECTION, c["primary"], exact=True)
+        notes = [part for part in (self._score_hint(rows) if rows else "").split(" \u00b7 ") if part]
         if unknown:
-            text = "+1 unrecognised" if unknown == 1 else "+{} unrecognised".format(unknown)
-            label(1552, 610, 296, 32, text, "font12", c["secondary"], self.RIGHT)
-        rows = people[:6]
-        hint = self._score_hint(rows) if rows else ""
-        if hint:
-            label(304, 610, 1230, 32, hint, "font12", c["secondary"])
+            notes.append("+1 unrecognised" if unknown == 1 else "+{} unrecognised".format(unknown))
+        end = (xs[len(rows)] - self.SPLIT) if one_row and crew else 1848
+        room = end - 16 - 296
+        while notes and self._text_width(" \u00b7 ".join(notes), self.F_HINT) > room:
+            notes.pop(0)
+        if notes:
+            label(296, 620, room, 30, " \u00b7 ".join(notes), self.F_HINT, c["secondary"], exact=True)
         if not rows:
-            label(72, 700, 900, 40, "No one recognised in this frame", "font13", c["secondary"])
+            label(72, 700, 900, 40, "No one recognised in this frame", self.F_BUTTON, c["secondary"])
         for col, person in enumerate(rows):
-            actor = person.get("actor", {})
-            name = actor.get("name", "")
-            x = 72 + 300 * col
-            selectable("person", 0, col, x, 644, 276, 184, actor.get("id"), name)
-            possible = person.get("accepted") is False
-            photo(x + 104, 652, 68, 102, person.get("portrait"), dim=possible)
-            text, colour = self.score(person)
-            if possible:
-                label(x + 8, 652, 92, 22, "Possible", "font12", c["possible"])
-                text = text.replace("Possible \u00b7 ", "").replace("Possible", "")
-            if text and " \u00b7 " in text:  # statistics: two short lines beside the photo
-                sim, gap = text.split(" \u00b7 ")
-                label(x + 176, 652, 96, 22, sim, "font10", colour, self.RIGHT)
-                label(x + 176, 676, 96, 22, gap, "font10", colour, self.RIGHT)
-            elif text:
-                label(x + 180, 652, 88, 22, text, "font12", colour, self.RIGHT)
-            self._name(label, x + 8, 745, 260, 50, name, ("font30_title", "font25_title", "font12"), c["primary"])
-            roles = self._roles(person)
-            if roles:
-                self._name(label, x + 8, 795, 260, 30, roles, ("font12", "font10"), c["secondary"])
-        if crew:
-            label(72, 838, 220, 32, "Crew", "font25_title", c["primary"])
+            self._big_card(label, photo, selectable, 0, col, xs[col], 656, person)
+        if crew and one_row:
+            label(xs[len(rows)], 618, 220, 32, "Crew", self.F_SECTION, c["primary"], exact=True)
+            block(rule, 618, 2, 656 + self.BIG_H - 618, c["rule"])
+            for offset, member in enumerate(crew):
+                self._big_card(label, photo, selectable, 0, len(rows) + offset, xs[len(rows) + offset], 656,
+                               member, crew=True)
+        elif crew:
+            block(72, 874, 1776, 2, c["rule"])
+            label(72, 882, 220, 32, "Crew", self.F_SECTION, c["primary"], exact=True)
+            cx, _ = self._row_x(len(crew), 0)
             for col, member in enumerate(crew):
-                x = 72 + 300 * col
-                selectable("person", 1, col, x, 874, 276, 158, member.get("id"), member["name"])
-                photo(x + 110, 881, 56, 84, member.get("image"))
-                self._name(label, x + 8, 964, 260, 40, member["name"], ("font27", "font12", "font10"), c["primary"])
-                label(x + 12, 1003, 252, 26, " & ".join(member["jobs"]), "font12", c["secondary"], self.CENTER)
+                y = 918 if rows else 656
+                self._card(label, photo, selectable, "person", 1 if rows else 0, col, cx[col], y, self.CARD_W,
+                           member, crew=True, height=self.CREW_H)
         if focus is None:
-            # First person, or the All cast button when nobody was recognised.
-            focus = 1 if rows else 0
+            focus = self.HEAD if rows or crew else 0
         finish(focus)
 
-    # -- compact cards (strip and next-to-faces) ---------------------------
-    def _card(self, label, photo, selectable, kind, row, col, x, y, w, item, crew=False):
-        """A 98-104 px tall card: small portrait left, name, role or job, score."""
+    def _big_card(self, label, photo, selectable, row, col, x, y, item, crew=False):
+        """Bottom-panel card: portrait centred, score top-right, then name and role on their own lines."""
         c = self.PANEL
-        h = 98 if w == 276 else 104
+        w = self.CARD_W
+        if crew:
+            person_id, name, image = item.get("id"), item["name"], item.get("image")
+            sub, text, colour, possible = " & ".join(item["jobs"]), "", c["secondary"], False
+        else:
+            actor = item.get("actor", {})
+            person_id, name, image = actor.get("id"), actor.get("name", ""), item.get("portrait")
+            sub = self._roles(item)
+            text, colour = self.score(item)
+            possible = item.get("accepted") is False
+        selectable("person", row, col, x, y, w, self.BIG_H, person_id, name)
+        photo(x + (w - 60) // 2, y + 8, 60, 90, image, dim=possible)
+        if possible:
+            label(x + 10, y + 8, 120, 26, "Possible", self.F_SCORE, c["possible"], exact=True)
+            text = text.replace("Possible \u00b7 ", "").replace("Possible", "")
+        for line, part in enumerate(text.split(" \u00b7 ") if text else []):
+            label(x + w - 122, y + 8 + 26 * line, 112, 26, part, self.F_SCORE, colour, self.RIGHT, exact=True)
+        self._name(label, x + 12, y + 102, w - 24, 64, name, self.NAME, c["primary"], group="name")
+        if sub:
+            self._name(label, x + 12, y + 168, w - 24, 32, sub, self.ROLE, c["secondary"], group="role",
+                       max_lines=1)
+
+    # -- compact cards (strip, next to faces, bottom-panel crew row) ------
+    CARD_H = 140
+    CREW_H = 140
+
+    def _card(self, label, photo, selectable, kind, row, col, x, y, w, item, crew=False, height=None):
+        """Small portrait left; name (one or two lines), role or job, then the score: separate bands."""
+        c = self.PANEL
+        h = height or self.CARD_H
         if crew:
             person_id, name, image = item.get("id"), item["name"], item.get("image")
             sub, score, colour, possible = " & ".join(item["jobs"]), "", c["secondary"], False
@@ -392,93 +511,144 @@ class OverlayWindow:
         selectable(kind, row, col, x, y, w, h, person_id, name)
         text_x, text_w = x + 12, w - 24
         if self.settings.get("show_portrait") and image:
-            photo(x + 8, y + 7, 56, h - 14, image, dim=possible)
-            text_x, text_w = x + 72, w - 80
-        self._name(label, text_x, y + 4, text_w, 48, name, ("font27", "font12", "font10"), c["primary"],
-                   align=0)
+            photo(x + 10, y + 12, 64, 96, image, dim=possible)
+            text_x, text_w = x + 86, w - 98
+        self._name(label, text_x, y + 6, text_w, 64, name, self.NAME, c["primary"], align=0, group="card-name")
         if sub:
-            self._name(label, text_x, y + 52, text_w, 22, sub, ("font10",), c["secondary"], align=0)
+            self._name(label, text_x, y + 72, text_w, 30, sub, self.ROLE, c["secondary"], align=0,
+                       group="card-sub", max_lines=1)
         if score:
-            label(text_x, y + h - 26, text_w, 22, score, "font10", colour)
+            # Amber already says "possible"; the gap goes last when even that is too wide.
+            for option in (score, score.replace("Possible · ", ""), score.split(" · gap")[0]):
+                if self._text_width(option, self.F_SCORE) <= text_w:
+                    break
+            label(text_x, y + 104, text_w, 28, option, self.F_SCORE, colour, exact=True)
 
     def _items(self):
-        people = self._people[:6]
+        people = self._people[:self.PER_ROW * 2]
         crew = self.merged_crew(self.result.get("crew"))
         return people, crew
 
     def _draw_compact(self, focus):
-        """One 164 px dock above the subtitle area: On screen cards, then crew; pages of six."""
+        """One dock above the subtitle lane: On screen then Crew, a rule between; pages of five."""
         c = self.PANEL
         people, crew = self._items()
         entries = [("person", p) for p in people] + [("crew", m) for m in crew]
-        page_size = 6
+        size = self.PER_ROW
         page = getattr(self, "_compact_page", 0)
-        pages = max(1, (len(entries) + page_size - 1) // page_size)
+        pages = max(1, (len(entries) + size - 1) // size)
         page = max(0, min(page, pages - 1))
         self._compact_page, self._compact_entries = page, entries
         X, Y, label, block, photo, selectable, finish = self._helpers(0)
-        block(0, 724, 1920, 8, c["edge"])
-        block(0, 732, 1920, 172, c["body"])
-        self._header(label, selectable, block, 732, ("Arrows", "Down: crew", "Up: All cast", "Back: close"))
-        shown = entries[page * page_size:(page + 1) * page_size]
-        group = "On screen" if shown and shown[0][0] == "person" else "Crew"
+        top = 684
+        block(0, top - 8, 1920, 8, c["edge"])
+        block(0, top, 1920, 1080 - 120 - top, c["body"])
+        self._header(label, selectable, block, top, ("\u2190\u2192 more",) if pages > 1 else ())
+        shown = entries[page * size:(page + 1) * size]
+        cast_n = sum(1 for kind, _ in shown if kind == "person")
+        xs, rule = self._row_x(cast_n, len(shown) - cast_n)
+        if cast_n:
+            label(72, top + 58, 220, 30, "On screen", self.F_SECTION, c["primary"], exact=True)
+        if len(shown) > cast_n:
+            label(xs[cast_n], top + 58, 220, 30, "Crew", self.F_SECTION, c["primary"], exact=True)
+        if rule is not None:
+            block(rule, top + 58, 2, 32 + 4 + self.CARD_H, c["rule"])
         status = []
         if pages > 1:
-            status.append("{} · page {} of {}".format(group, page + 1, pages))
+            status.append("{}/{}".format(page + 1, pages))
         if self._unknown:
             status.append("+1 unrecognised" if self._unknown == 1 else "+{} unrecognised".format(self._unknown))
-        label(1112, 776, 736, 24, " · ".join(status), "font10", c["secondary"], self.RIGHT)
+        if status:
+            label(1248, top + 60, 600, 28, " \u00b7 ".join(status), self.F_HINT, c["secondary"], self.RIGHT)
         if not entries:
-            label(72, 800, 900, 40, "No one recognised in this frame", "font13", c["secondary"])
+            label(72, top + 100, 900, 40, "No one recognised in this frame", self.F_BUTTON, c["secondary"])
         for col, (kind, item) in enumerate(shown):
-            self._card(label, photo, selectable, "person", 0, col, 72 + 300 * col, 800, 276, item,
+            self._card(label, photo, selectable, "person", 0, col, xs[col], top + 94, self.CARD_W, item,
                        crew=kind == "crew")
         if focus is None:
-            focus = 1 if shown else 0
+            focus = self.HEAD if shown else 0
         finish(focus)
 
     # -- next to faces -----------------------------------------------------
     MAX_FACE_CARDS = 3
+    FACE_W = 376
 
     def _faces_fit(self, people):
         rects = [self._face_rect(p) for p in people]
-        return 0 < len(people) <= self.MAX_FACE_CARDS and all(rects)
+        if not (0 < len(people) <= self.MAX_FACE_CARDS and all(rects)):
+            return False
+        return self._face_layout(people) is not None
 
-    def _draw_faces(self, focus):
-        """Cards beside their faces with a short connector; crew and All cast in a dock below."""
-        c = self.PANEL
+    def _dock_top(self):
+        return 1080 - 58 - (self.CARD_H + 24 if self.merged_crew(self.result.get("crew")) else 0)
+
+    def _face_layout(self, people):
+        """Card spot per face, or None: a card never covers any face, another card or the dock."""
         width, height = self._size
         sx, sy = width / 1920.0, height / 1080.0
+        faces = []
+        for person in people:
+            fx, fy, fw, fh = self._face_rect(person)
+            faces.append((fx / sx, fy / sy, fw / sx, fh / sy))
+        pad = 12
+        guards = [(x - pad, y - pad, w + 2 * pad, h + 2 * pad) for x, y, w, h in faces]
+        bottom = self._dock_top() - 16
+        cw, ch, gap = self.FACE_W, self.CARD_H, 24
+
+        def clear(r, taken):
+            x, y, w, h = r
+            if x < 48 or y < 48 or x + w > 1872 or y + h > bottom:
+                return False
+            for gx, gy, gw, gh in guards + taken:
+                if x < gx + gw and gx < x + w and y < gy + gh and gy < y + h:
+                    return False
+            return True
+
+        spots, taken = [], []
+        for fx, fy, fw, fh in faces:
+            mid_y, mid_x = fy + fh / 2 - ch / 2, fx + fw / 2 - cw / 2
+            options = []
+            for side in ("right", "left"):
+                x = fx + fw + pad + gap if side == "right" else fx - pad - gap - cw
+                for dy in (0, -40, 40, -80, 80):
+                    options.append((side, (x, mid_y + dy, cw, ch)))
+            for side, y in (("above", fy - pad - gap - ch), ("below", fy + fh + pad + gap)):
+                for dx in (0, -80, 80):
+                    options.append((side, (mid_x + dx, y, cw, ch)))
+            spot = next(((side, r) for side, r in options if clear(r, taken)), None)
+            if spot is None:
+                return None
+            spots.append(spot)
+            taken.append(spot[1])
+        return list(zip(faces, spots))
+
+    def _draw_faces(self, focus):
+        """Cards beside their faces, never on one; crew and the buttons in a dock below."""
+        c = self.PANEL
         people = sorted(self._people, key=lambda p: self._face_rect(p)[0])
-        crew = self.merged_crew(self.result.get("crew"))[:6]
+        crew = self.merged_crew(self.result.get("crew"))[:self.PER_ROW]
         X, Y, label, block, photo, selectable, finish = self._helpers(0)
-        # Dock with All cast and crew (same look as the compact strip).
-        dock_top = 856 if crew else 960
+        dock_top = self._dock_top()
         block(0, dock_top - 8, 1920, 8, c["edge"])
         block(0, dock_top, 1920, 1080 - dock_top, c["body"])
-        self._header(label, selectable, block, dock_top, ("Arrows", "Down: crew", "Up: All cast", "Back: close"))
+        self._header(label, selectable, block, dock_top)
+        xs, _ = self._row_x(len(crew), 0)
         for col, member in enumerate(crew):
-            self._card(label, photo, selectable, "person", 1, col, 72 + 300 * col, dock_top + 52, 276, member,
+            self._card(label, photo, selectable, "person", 1, col, xs[col], dock_top + 58, self.CARD_W, member,
                        crew=True)
-        placed = []
-        for col, person in enumerate(people):
-            fx, fy, fw, fh = self._face_rect(person)
-            fx, fy, fw, fh = fx / sx, fy / sy, fw / sx, fh / sy  # back to 1920x1080 units
-            cw, ch = 300, 104
-            right = fx + fw + 24 + cw <= 1872
-            cx = fx + fw + 24 if right else max(48, fx - 24 - cw)
-            cy = min(max(64, fy + fh / 2 - ch / 2), dock_top - 24 - ch)
-            for other in placed:  # push down past cards already placed in the same column band
-                if abs(other[0] - cx) < cw and abs(other[1] - cy) < ch + 12:
-                    cy = other[1] + ch + 12
-            placed.append((cx, cy))
-            line_y = min(max(fy + fh / 2, cy + 12), cy + ch - 12)
-            x0, x1 = (fx + fw, cx) if right else (cx + cw, fx)
-            block(int(min(x0, x1)), int(line_y) - 1, int(abs(x1 - x0)) or 1, 3, c["focus"])
-            self._card(label, photo, selectable, "person", 0, col, int(cx), int(cy), cw, person)
+        for col, ((fx, fy, fw, fh), (side, (x, y, w, h))) in enumerate(self._face_layout(people) or []):
+            x, y = int(x), int(y)
+            if side in ("right", "left"):
+                line_y = int(min(max(fy + fh / 2, y + 12), y + h - 12))
+                x0, x1 = (fx + fw, x) if side == "right" else (x + w, fx)
+                block(int(x0), line_y - 1, max(1, int(x1 - x0)), 3, c["focus"])
+            else:
+                line_x = int(min(max(fx + fw / 2, x + 12), x + w - 12))
+                y0, y1 = (y + h, fy) if side == "above" else (fy + fh, y)
+                block(line_x - 1, int(y0), 3, max(1, int(y1 - y0)), c["focus"])
+            self._card(label, photo, selectable, "person", 0, col, x, y, w, people[col])
         if focus is None:
-            # Selectables: All cast button, crew cards, then the face cards.
-            focus = 1 + len(crew) if people else 0
+            focus = self.HEAD + len(crew) if people else 0
         finish(focus)
 
     def _draw_outlines(self):
@@ -553,9 +723,9 @@ class OverlayWindow:
     ACTION_STOP = 13
     # The panel owns the keys while it is up, so each function takes keys every
     # remote/keyboard has: Menu or Fast-forward (C, F), Info or Rewind (I, R).
-    ACTION_STYLE = (117, 77, 14)  # ContextMenu, FastForward, NextItem
+    ACTION_STYLE = (117,)  # ContextMenu (remote Menu, keyboard C); Kodi leaves it to the dialog
     STYLES = ("bottom", "compact", "faces")
-    ACTION_SCORE = (11, 78, 15)  # ShowInfo, Rewind, PreviousItem
+    ACTION_SCORE = ()  # Info/FF/RW are also handled by Kodi itself: score uses the header button
     SCORES = ("percentage", "statistics", "hidden")
 
     def _cycle_score(self):
@@ -572,7 +742,7 @@ class OverlayWindow:
         self._clear()
         self._draw_strip(focus=focus)
 
-    def _cycle_style(self):
+    def _cycle_style(self, focus=None):
         """Next panel style right away; remembered in the settings for next time."""
         order = list(self.STYLES)
         current = self.style if self.style in order else "bottom"
@@ -588,7 +758,7 @@ class OverlayWindow:
             pass
         self.style, self._compact_page = style, 0
         self._clear()
-        self._draw_strip(focus=None)
+        self._draw_strip(focus=focus)
 
     def _select(self, index):
         if not self.selectables:
@@ -619,41 +789,36 @@ class OverlayWindow:
                 self._turn_page(d_col, current["row"])
                 return
         else:
-            rows = sorted({e["row"] for e in self.selectables})
-            later = [r for r in rows if (r - current["row"]) * d_row > 0]
-            if not later:
-                return
-            next_row = min(later, key=lambda r: abs(r - current["row"]))
-            same_row = [(i, e) for i, e in enumerate(self.selectables) if e["row"] == next_row]
-            # Same column on the other row, or its last card.
-            target = [i for i, e in same_row if e["col"] == current["col"]] or [i for i, _ in same_row[-1:]]
+            target = self._nearest(current, d_row)
         if target:
             self._select(target[0])
 
+    def _nearest(self, current, direction):
+        """Up/Down by what is on screen: the closest card above or below, then the closest column."""
+        cx, cy = current["x"] + current["w"] / 2.0, current["y"] + current["h"] / 2.0
+        best = None
+        for index, entry in enumerate(self.selectables):
+            ex, ey = entry["x"] + entry["w"] / 2.0, entry["y"] + entry["h"] / 2.0
+            dy = (ey - cy) * direction
+            if dy <= 20:
+                continue
+            key = (round(dy / 60.0), abs(ex - cx))
+            if best is None or key < best[0]:
+                best = (key, index)
+        return [best[1]] if best else []
+
     def _compact_move(self, current, d_col, d_row):
-        """Compact strip: Left/Right page past the ends, Down jumps between On screen and Crew."""
-        entries, page = self._compact_entries, self._compact_page
-        index = page * 6 + current["col"]
-        if d_row > 0:
-            kinds = [kind for kind, _ in entries]
-            if kinds[index] == "person" and "crew" in kinds:
-                target = kinds.index("crew")
-            elif kinds[index] == "crew" and "person" in kinds:
-                target = 0
-            else:
-                return True
-        elif d_col:
-            target = index + d_col
-            if not 0 <= target < len(entries):
-                return True
-        else:
-            return False  # Up: All cast, handled by the row logic
-        self._clear()
-        self._compact_page = target // 6
-        self._draw_compact(target % 6 + 1)  # +1: the All cast button is selectable 0
-        if self.settings.get("face_outlines"):
-            self._draw_outlines()
-        return True
+        """Compact strip: Left/Right page past the row ends; Up/Down follow the screen."""
+        if not d_col:
+            return False
+        entries, page, size = self._compact_entries, self._compact_page, self.PER_ROW
+        target = page * size + current["col"] + d_col
+        if current["col"] + d_col in (-1, size) and 0 <= target < len(entries):
+            self._clear()
+            self._compact_page = target // size
+            self._draw_strip(target % size + self.HEAD)
+            return True
+        return False
 
     def _turn_page(self, direction, row):
         pages = max(1, (len(self.cast or []) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
@@ -706,8 +871,12 @@ class OverlayWindow:
             if not self.selectables:
                 return
             entry = self.selectables[self.selected]
-            if entry["kind"] == "button":
+            if entry["kind"] == "cast":
                 self._open_cast()
+            elif entry["kind"] == "style":
+                self._cycle_style(focus=1)
+            elif entry["kind"] == "score":
+                self._cycle_score()
             elif self.on_select:
                 self.on_select(entry["id"], entry["name"])
         elif action_id in self.ACTION_BACK:

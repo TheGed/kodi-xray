@@ -64,7 +64,7 @@ class RecognitionSettings(BaseModel):
     match_threshold: float = Field(0.48, ge=-1, le=1)
     # Screen mode: below the threshold, still offer the closest cast member as
     # a "possible" match (flagged accepted=false) when it is at least this close.
-    possible_threshold: float = Field(0.20, ge=-1, le=1)
+    possible_threshold: float = Field(0.30, ge=-1, le=1)
     match_margin: float = Field(0.10, ge=0, le=2)
     fast_match_threshold: float = Field(0.45, ge=-1, le=1)
     fast_match_margin: float = Field(0.14, ge=0, le=2)

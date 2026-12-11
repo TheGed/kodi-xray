@@ -179,7 +179,7 @@ class SceneAnalyzer:
         )
         people = []
         unknown = 0
-        for face in self.recognizer.detect(frame):
+        for face in self._distinct(self.recognizer.detect(frame)):
             if not self._facing_camera(face):
                 continue  # back of a head or hair: not a face anyone would ask about
             vector = self.recognizer.embed(self.recognizer.align(frame, face))
@@ -227,6 +227,24 @@ class SceneAnalyzer:
         response["source"] = "video" if request.pixel_format == "bgra" else "screen"
         response["crew"] = crew
         return response
+
+    @staticmethod
+    def _distinct(faces: list[FaceObservation]) -> list[FaceObservation]:
+        """One box per face: on close-ups the detector can return a box inside another."""
+        kept: list[FaceObservation] = []
+        for face in sorted(faces, key=lambda f: -f.detector_confidence):
+            x, y, w, h = face.bbox
+            inside = False
+            for other in kept:
+                ox, oy, ow, oh = other.bbox
+                ix = max(0.0, min(x + w, ox + ow) - max(x, ox))
+                iy = max(0.0, min(y + h, oy + oh) - max(y, oy))
+                if ix * iy > 0.5 * min(w * h, ow * oh):
+                    inside = True
+                    break
+            if not inside:
+                kept.append(face)
+        return kept
 
     def _facing_camera(self, face: FaceObservation) -> bool:
         if len(face.landmarks) < 2 or face.bbox[2] <= 0:

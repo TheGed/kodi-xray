@@ -117,9 +117,11 @@ class Engine:
     def stop(self):
         if self.process is None:
             return
+        # Kodi kills a service that takes 5 s to stop, which would leave the panel's
+        # input dialog orphaned and freeze the GUI: never wait long here.
         try:
             self.process.terminate()
-            self.process.wait(timeout=5)
+            self.process.wait(timeout=1.5)
         except Exception:
             try:
                 self.process.kill()
