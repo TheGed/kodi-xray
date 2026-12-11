@@ -44,6 +44,19 @@ def _keep_forever(obj):
         pass
 
 
+
+# A pronunciation in the opening brackets, as Wikipedia writes it: "(/tʃuːˈɛdʒioʊfɔːr/
+# CHOO-ə-tel EJ-ee-oh-for; born 10 July 1977)". Up to the semicolon, or the whole bracket.
+_PRONUNCIATION = re.compile(r"\(\s*/[^/()]+/[^;()]*(?:;\s*|(?=\)))")
+
+
+def plain_biography(text):
+    """The biography as one paragraph, without the pronunciation guide that TMDb copies
+    from Wikipedia (seen on the TV, 2026-12-12: Chiwetel Ejiofor's opened with it)."""
+    text = _PRONUNCIATION.sub("(", text).replace("()", "")
+    text = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+([,.;])", r"\1", text)
+
 class PanelInput(xbmcgui.WindowDialog):
     """Invisible dialog that only receives keys for the panel drawn on the
     fullscreen video window (so coordinates stay in the skin's resolution)."""
@@ -1839,7 +1852,7 @@ class OverlayWindow:
             label(bx, by, bw, bh, open_button[0], "font12", b["secondary"], self.CENTER, exact=True)
         # Biography: the opening; a long one scrolls (Right from Open, then Up/Down)
         label(self.I_BIO_X, py - 4, self.I_BIO_W, 36, "Biography", "font25_title", b["primary"], exact=True)
-        bio = re.sub(r"\s+", " ", data.get("biography") or "").strip()
+        bio = plain_biography(data.get("biography") or "")
         every = self._wrap(bio, self.I_BIO_W, "font12") if bio else []
         scrolls = len(every) > self.I_BIO_LINES
         info["bio_lines"] = every if scrolls else []

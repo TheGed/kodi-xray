@@ -856,3 +856,67 @@ def test_start_page_fits_without_scrolling(kodi):
     assert rows[1][2] == "Press F4 while a video plays." and "0.9.16" in rows[4][2]
     rows = home.menu_rows("key", "Add your TMDb key.", None, "", "0.9.16")
     assert rows[0][:2] == ("setup", "Finish Setup") and "Settings \u2192 Playback" in rows[1][2]
+
+
+# -- free space: X-Ray never fills the device ------------------------------------------
+
+def _free(monkeypatch, left):
+    space = importlib.import_module("resources.lib.space")
+    monkeypatch.setattr(space, "free", lambda path=None: left)
+    return space
+
+
+def test_engine_install_is_refused_when_space_is_short(download, monkeypatch):
+    _free(monkeypatch, 200 << 20)
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "error" and message.startswith("Not enough free space for the face engine")
+    assert "200 MB is free" in message
+    assert (download["live"] / "xray-engine").read_text() == "old"  # the old engine stays
+    assert [p.name for p in download["live"].parent.iterdir()] == ["xray-engine"]  # no download left behind
+
+
+def test_engine_install_goes_ahead_with_room(download, monkeypatch):
+    _free(monkeypatch, 2 << 30)
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert download["engine"].download_engine(force=True)[0] == "installed"
+
+
+def test_no_new_portraits_while_space_is_short(service, controller, monkeypatch, tmp_path):
+    space = _free(monkeypatch, 100 << 20)
+    downloads = []
+
+    class Api:
+        def download_portrait(self, actor_id, target):
+            downloads.append(actor_id)
+            open(target, "wb").write(b"x")
+
+    result = {"people": [{"actor": {"id": 7}}]}
+    controller.Controller._add_portraits(Api(), result)
+    assert downloads == [] and "portrait" not in result["people"][0]
+    monkeypatch.setattr(space, "free", lambda path=None: 5 << 30)
+    controller.Controller._add_portraits(Api(), result)
+    assert downloads == [7] and result["people"][0]["portrait"].endswith(".jpg")
+
+
+def test_low_space_warning_comes_once(service, monkeypatch):
+    _free(monkeypatch, 100 << 20)
+    service._warn_low_space()
+    service._warn_low_space()
+    warned = [t for t in service.toasts if "Under 300 MB free" in t]
+    assert len(warned) == 1
+
+
+def test_no_warning_with_room(service, monkeypatch):
+    _free(monkeypatch, 5 << 30)
+    service._warn_low_space()
+    assert not [t for t in service.toasts if "free" in t]
+
+
+def test_start_page_shows_free_space(kodi, monkeypatch, tmp_path):
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    _free(monkeypatch, int(11.9 * (1 << 30)))
+    assert maintenance.summary().endswith("\u00b7 11.9 GB free")
+    _free(monkeypatch, 250 << 20)
+    assert maintenance.summary().endswith("\u00b7 Only 250 MB free")

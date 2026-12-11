@@ -14,6 +14,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
+from . import space
 from .api import ApiError, XRayApi, close_all
 from .keymap import current_key, install_default_key, sync_key_name
 from .engine import STOP, Engine, download_engine, engine_asset, installed_version, internal_usable, stopping
@@ -791,6 +792,14 @@ class Controller:
             return "The X-Ray server took too long. Try a longer timeout."
         return default
 
+    def _warn_low_space(self):
+        """Once per Kodi session: the device is nearly full, so X-Ray saves nothing new."""
+        if getattr(self, "_space_warned", False) or not space.low():
+            return
+        self._space_warned = True
+        self._notify("Under 300 MB free: X-Ray isn\u2019t saving new cast photos. "
+                     "Free some space, or clear X-Ray\u2019s saved data.", warning=True, duration=6000)
+
     def _notify(self, message, warning=False, duration=None, progress=False):
         if progress and not self._bool_setting("progress_toasts", True):
             xbmc.log("Kodi X-Ray: quiet: {}".format(message), xbmc.LOGINFO)  # Progress messages are off
@@ -866,6 +875,7 @@ class Controller:
         media = current_media(include_file=False)
         if not media:
             return
+        self._warn_low_space()
         payload = {
             "client_id": self.client_id,
             "media": media,
@@ -1016,10 +1026,15 @@ class Controller:
 
         self._thread(work, "kodi-xray-{}".format(kind))
 
-    @staticmethod
-    def _add_portraits(api, result, cache_max=100):
+    LOW_SPACE_KEEP = 20  # portraits kept while the device is short of space
+
+    @classmethod
+    def _add_portraits(cls, api, result, cache_max=100):
         portrait_dir = xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
         os.makedirs(portrait_dir, exist_ok=True)
+        short = space.low(portrait_dir)
+        if short:
+            cache_max = min(cache_max, cls.LOW_SPACE_KEEP)
         for person in result.get("people", []):
             actor_id = person.get("actor", {}).get("id")
             if not actor_id:
@@ -1029,6 +1044,8 @@ class Controller:
             try:
                 if os.path.isfile(target):
                     os.utime(target)  # mark as recently used
+                elif short:
+                    continue  # no new files while space is short; the card shows no photo
                 else:
                     api.download_portrait(actor_id, target)
                 person["portrait"] = target

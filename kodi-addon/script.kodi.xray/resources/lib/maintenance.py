@@ -11,6 +11,7 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
+from . import space
 from .engine import ADDON_DATA
 
 PROPERTY, DONE = "XRay.Maintenance", "XRay.MaintenanceDone"
@@ -57,8 +58,12 @@ def perform(action):
 
 
 def summary():
-    """For the start page: "Face engine 480 MB · Saved data 120 MB"."""
-    return "Face engine {} · Saved data {}".format(human(size("remove_engine")), human(size("clear_data")))
+    """For the start page: "Face engine 280 MB · Saved data 4 MB · 11.9 GB free"."""
+    text = "Face engine {} \u00b7 Saved data {}".format(human(size("remove_engine")), human(size("clear_data")))
+    left = space.free()
+    if left is None:
+        return text
+    return text + " \u00b7 " + ("Only {} free".format(human(left)) if left < space.LOW else "{} free".format(human(left)))
 
 
 QUESTIONS = {

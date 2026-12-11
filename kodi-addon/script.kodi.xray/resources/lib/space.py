@@ -1,0 +1,35 @@
+"""Free space on this device: X-Ray never fills it.
+
+X-Ray writes three things here: the face engine (about 280 MB, plus the download while it
+installs), cast photos for the panel, and the engine's own small database. Each checks
+the free space first and stops short of LOW, so the device keeps room for Kodi itself.
+"""
+import shutil
+
+import xbmcvfs
+
+LOW = 300 << 20  # below this X-Ray saves nothing new
+ENGINE_UNKNOWN = 450 << 20  # what an engine install takes when GitHub doesn't give the size
+
+
+def free(path=None):
+    """Free bytes where X-Ray keeps its data, or None when the system can't tell."""
+    for candidate in (path, "special://profile/addon_data/script.kodi.xray/", "special://profile/"):
+        if not candidate:
+            continue
+        try:
+            return shutil.disk_usage(xbmcvfs.translatePath(candidate)).free
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def low(path=None):
+    left = free(path)
+    return left is not None and left < LOW
+
+
+def engine_need(download_size):
+    """Room an engine install needs: the archive, the unpacked engine beside the old one, and
+    LOW left over afterwards. The unpacked engine is about twice the archive."""
+    return (download_size * 3 if download_size else ENGINE_UNKNOWN) + LOW

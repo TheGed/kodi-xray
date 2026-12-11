@@ -18,6 +18,8 @@ import urllib.request
 import xbmc
 import xbmcvfs
 
+from . import space
+
 ADDON_DATA = "special://profile/addon_data/script.kodi.xray"
 
 
@@ -356,6 +358,14 @@ class _Cancelled(Exception):
     """The user cancelled the download, or Kodi is stopping."""
 
 
+def _size(count):
+    return "{:.1f} GB".format(count / float(1 << 30)) if count >= 1 << 30 else "{:.0f} MB".format(count / float(1 << 20))
+
+
+class _NoSpace(Exception):
+    """Installing would leave the device short of space."""
+
+
 def recover_engine():
     """An update that stopped between its two renames left only .old: that is the live engine."""
     live, old = os.path.join(engine_dir(), "xray-engine"), os.path.join(engine_dir(), ".old")
@@ -475,6 +485,10 @@ def download_engine(progress=None, force=False):
         with tempfile.NamedTemporaryFile(dir=target, suffix=".tar.gz", delete=False) as tmp:
             with urllib.request.urlopen(url, timeout=60) as response:
                 total = int(response.headers.get("Content-Length") or 0)
+                left, need = space.free(target), space.engine_need(total)
+                if left is not None and left < need:
+                    raise _NoSpace("Not enough free space for the face engine: it needs about {} "
+                                   "while installing, and {} is free.".format(_size(need), _size(left)))
                 done = 0
                 while True:
                     chunk = response.read(1 << 20)
@@ -517,6 +531,8 @@ def download_engine(progress=None, force=False):
         return "installed", "Face engine {} installed.".format(tag)
     except _Cancelled:
         return "cancelled", "Engine download cancelled."
+    except _NoSpace as exc:
+        return "error", str(exc)
     except urllib.error.HTTPError as exc:
         return "error", "Engine download failed (HTTP {}).".format(exc.code)
     except urllib.error.URLError:

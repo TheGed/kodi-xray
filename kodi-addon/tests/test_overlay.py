@@ -1534,3 +1534,14 @@ def test_known_for_long_title_is_never_cut_silently(overlay):
     assert len(title_lines) <= window.I_TILE_LINES and title_lines[-1].text.endswith("\u2026")
     for t in text:
         assert t.y + t.h <= second["y"] + second["h"]
+
+
+def test_biography_drops_the_pronunciation_guide():
+    from resources.lib.overlay import plain_biography
+    assert plain_biography("Chiwetel Umeadi Ejiofor CBE (/t\u0283u\u02d0\u02c8\u025bd\u0292io\u028af\u0254\u02d0r/ "
+                           "CHOO-\u0259-tel EJ-ee-oh-for; born 10 July 1977) is a British actor.") == \
+        "Chiwetel Umeadi Ejiofor CBE (born 10 July 1977) is a British actor."
+    assert plain_biography("Sean Bean (/\u0283\u0254\u02d0n bi\u02d0n/) is an English actor.") == \
+        "Sean Bean is an English actor."
+    assert plain_biography("Linda Emond (born May 22, 1959) is\n an actress.") == \
+        "Linda Emond (born May 22, 1959) is an actress."
