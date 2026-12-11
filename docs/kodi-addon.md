@@ -40,8 +40,9 @@ Some settings appear only at Kodi's *Advanced* or *Expert* settings level.
 
 **Panel → What to show**
 
-- *Panel style*: **Bottom** or **Faces (cards next to each face)**.
-- *Match score*: **Percent**, **Statistics** or **Hidden**.
+- *Panel style*: **Cards** or **Faces (cards next to each face)**. Either panel moves to the top of
+  the screen when that covers fewer faces.
+- *Match score*: **Percent** or **Statistics**. *Show match score* turns it on or off (so does the Score button).
 - *Panel opacity*: 50–100 %, default 90 %.
 - *Face outlines*: mark the corners of matched faces.
 - *Character names*, *Photos*, *Director and writers*: what the cards show.

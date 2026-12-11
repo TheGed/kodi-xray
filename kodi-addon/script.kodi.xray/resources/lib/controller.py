@@ -62,6 +62,8 @@ class Controller:
         self.next_ping = 0.0
         self.retry_generation = None  # X-Ray request already retried once (never twice)
         self.retry_pending = False    # repeat it once the restarted engine answers
+        self.loading = None           # cast photos still coming: the frame to ask about again
+        self.last_payload = None
         self.engine_failures = 0      # in a row; at 2 automatic restarts stop (see _engine_failed)
         self.engine_notified = False  # one toast per run of failures
         self.engine_message = None    # why the engine last failed to start
@@ -87,6 +89,7 @@ class Controller:
             "timeout": self._timeout(),
             "panel_style": self.addon.getSetting("panel_style") or "bottom",
             "match_score": self.addon.getSetting("match_score") or "percentage",
+            "show_score": self._bool_setting("show_score", True),
             "panel_opacity": self._int_setting("panel_opacity", 90, 50, 100),
             "colours": self.addon.getSetting("colours") or "estuary",
             "show_character": self._bool_setting("show_character", True),
@@ -445,9 +448,12 @@ class Controller:
         self.return_watch = {"prefix": prefix, "seen": False, "at": time.monotonic()}
         xbmc.executebuiltin('ActivateWindow(Videos,"{}",return)'.format(url))
 
+    LOADING_EVERY, LOADING_GIVE_UP = 3.0, 120.0
+
     def tick(self):
         self._track_browsing()
         self._watch_return()
+        self._loading_tick()
         if HOME.getProperty("XRay.RestartEngine") == "true":
             HOME.clearProperty("XRay.RestartEngine")
             self._engine_reset()
@@ -495,9 +501,10 @@ class Controller:
                     self.session_warned = False
                     HOME.setProperty("XRay.Ready", "true")
                     queued = (result or {}).get("gallery_queued", 0)
-                    if queued:
-                        # Only when photos are really being fetched (first time for a title).
-                        self._notify("Getting cast photos ({})…".format(queued), duration=3000)
+                    if queued and self.loading is None:
+                        # Only when photos are really being fetched (first time for a title), and
+                        # not over the loading panel, which already shows the progress.
+                        self._notify("Getting cast photos ({})…".format(queued), duration=3000, progress=True)
                 continue
             if generation != self.generation or not xbmc.getCondVisibility("Player.Paused"):
                 continue
@@ -512,7 +519,7 @@ class Controller:
                         # the request (or ends it with the real failure).
                         self.retry_generation = self.generation
                         self.retry_pending = True
-                        self._notify("Engine starting…", duration=3000)
+                        self._notify("Engine starting…", duration=3000, progress=True)
                         continue
                     restarted = self._restart_engine("failed a request", quiet=True)
                 if restarted:
@@ -520,7 +527,7 @@ class Controller:
                     # and only one per X-Ray request.
                     self.retry_generation = self.generation
                     self.retry_pending = True
-                    self._notify("Engine restarting\u2026", duration=3000)
+                    self._notify("Engine restarting\u2026", duration=3000, progress=True)
                     continue
                 self._set_state("unavailable", active=False, count=0)
                 if restarted is None:
@@ -530,7 +537,57 @@ class Controller:
                 continue
             # The panel itself says who was found: no toast on top of it.
             self.session_warned = False
+            if int((result or {}).get("gallery_queued") or 0) and self._loading_step(result):
+                continue
+            self.loading = None
             self._show(result)
+
+    # -- F5 before the cast photos are in: a loading panel, then the real one ------------
+    def _loading_step(self, result):
+        """Show (or update) the loading panel and ask again in a few seconds. False when it is
+        time to show what there is (given up, or asked to)."""
+        now = time.monotonic()
+        loading = self.loading
+        if loading is None or loading["generation"] != self.generation:
+            if not self.last_payload:
+                return False
+            loading = self.loading = {"generation": self.generation, "started": now, "payload": self.last_payload}
+        if now - loading["started"] > self.LOADING_GIVE_UP:
+            return False
+        loading["last"] = result
+        loading["next_at"] = now + self.LOADING_EVERY
+        ready, queued = int(result.get("gallery_ready") or 0), int(result.get("gallery_queued") or 0)
+        overlay = self.overlay
+        if overlay is not None and getattr(overlay, "view", None) == "loading" and not overlay.closed:
+            overlay.update_loading(ready, queued)
+            return True
+        self.close_overlay()
+        if stopping():
+            return True
+        self._adapter = load_adapter()
+        self.overlay = create_overlay({"loading": (ready, queued), "people": [], "crew": []},
+                                      self._adapter, self.settings())
+        self.overlay.show()
+        self.overlay.activate(self.open_person, self._overlay_closed)
+        self.overlay.on_show_now = self._loading_show_now
+        self._set_state("loading", active=True, count=0)
+        return True
+
+    def _loading_tick(self):
+        loading = self.loading
+        if not loading or loading.get("next_at") is None or time.monotonic() < loading["next_at"]:
+            return
+        if loading["generation"] != self.generation or self.overlay is None \
+                or not xbmc.getCondVisibility("Player.Paused"):
+            self.loading = None  # closed, played on, or a new press
+            return
+        loading["next_at"] = None  # until this answer is back
+        self._spawn("xray", self.generation, "/api/v1/xray/frame", loading["payload"])
+
+    def _loading_show_now(self):
+        loading, self.loading = self.loading, None
+        if loading and loading.get("last") is not None:
+            self._show(loading["last"])
 
     def _error_message(self, error, default):
         """An actionable toast for a failed request; `default` when there is nothing better to say.
@@ -551,7 +608,10 @@ class Controller:
             return "The X-Ray server took too long. Try a longer timeout."
         return default
 
-    def _notify(self, message, warning=False, duration=None):
+    def _notify(self, message, warning=False, duration=None, progress=False):
+        if progress and not self._bool_setting("progress_toasts", True):
+            xbmc.log("Kodi X-Ray: quiet: {}".format(message), xbmc.LOGINFO)  # Progress messages are off
+            return
         icon = xbmcgui.NOTIFICATION_WARNING if warning else xbmcgui.NOTIFICATION_INFO
         duration = duration or (3000 if warning else 1800)
         xbmc.log("Kodi X-Ray: toast: {}".format(message), xbmc.LOGINFO)  # what the user saw, for support
@@ -625,7 +685,8 @@ class Controller:
             "height": height,
             "color": video_color(),
         }
-        self._notify("Analysing faces…", duration=1000)
+        self.last_payload, self.loading = payload, None
+        self._notify("Analysing faces…", duration=1000, progress=True)
         self._set_state("analyzing", active=False, count=0)
         self._spawn("xray", self.generation, "/api/v1/xray/frame", payload)
 
@@ -965,10 +1026,23 @@ def run_service():
                 if repr(exc) != tick_error:
                     tick_error = repr(exc)
                     xbmc.log("Kodi X-Ray: service step failed: {}".format(tick_error), xbmc.LOGWARNING)
-            if monitor.waitForAbort(0.1):
+            if _wait(monitor, controller.overlay is not None):
                 break
     finally:
         _shutdown(controller)
+
+
+def _wait(monitor, panel_open):
+    """0.1 s between service steps. Kodi runs the panel's key callbacks only between the slices of
+    a wait (up to 100 ms each), so while the panel is up the wait is cut in 20 ms slices: a key
+    lands within a slice instead of up to 100 ms later (most felt at 23.976/24/25 Hz, where every
+    shown change already waits for a slower frame)."""
+    if not panel_open:
+        return monitor.waitForAbort(0.1)
+    for _ in range(5):
+        if monitor.waitForAbort(0.02):
+            return True
+    return False
 
 
 def _shutdown(controller):

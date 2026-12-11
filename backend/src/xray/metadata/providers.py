@@ -554,6 +554,17 @@ class CompositeMetadataProvider(MetadataProvider):
         fallback += [{"id": None, "name": name, "job": "Writer"} for name in media.writer]
         return fallback[:8]
 
+    def series_cast(self, media: MediaPayload) -> list[PersonMetadata]:
+        """Everyone credited anywhere in the series of this episode (TMDb), [] otherwise."""
+        identity = episode_identity(media)
+        if media.media_type != "episode" and identity is None:
+            return []
+        try:
+            show_id = media.show_unique_ids.get("tmdb") or self.tmdb._search_tv_id(identity)
+            return list(self.tmdb.reference_cast(str(show_id))) if show_id and self.tmdb.token else []
+        except httpx.HTTPError:
+            return []
+
     def get_cast(self, media: MediaPayload) -> list[PersonMetadata]:
         kodi_cast = self.kodi.get_cast(media)
         try:

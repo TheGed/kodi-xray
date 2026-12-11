@@ -112,6 +112,10 @@ class Database:
     def initialize(self) -> None:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(roles)")}
+            if "series" not in columns:
+                # 1 = credited elsewhere in the series, not in this episode: recognised, not listed.
+                connection.execute("ALTER TABLE roles ADD COLUMN series INTEGER NOT NULL DEFAULT 0")
             connection.execute(
                 "INSERT OR IGNORE INTO person_aliases(external_id,person_id) SELECT external_id,id FROM people"
             )
@@ -193,16 +197,22 @@ class Database:
                 "SELECT external_id FROM person_aliases WHERE person_id=? ORDER BY external_id", (person_id,)
             )]
 
-    def set_roles(self, media_id: int, person_id: int, roles: list[str]) -> None:
+    def set_roles(self, media_id: int, person_id: int, roles: list[str], series: bool = False) -> None:
         with self.connect() as connection:
             changed = False
             for role in roles:
                 if role.strip():
                     cursor = connection.execute(
-                        "INSERT OR IGNORE INTO roles(media_id,person_id,role) VALUES(?,?,?)",
-                        (media_id, person_id, role.strip()),
+                        "INSERT OR IGNORE INTO roles(media_id,person_id,role,series) VALUES(?,?,?,?)",
+                        (media_id, person_id, role.strip(), 1 if series else 0),
                     )
                     changed = changed or cursor.rowcount > 0
+                    if not series:  # credited in this episode after all
+                        cursor = connection.execute(
+                            "UPDATE roles SET series=0 WHERE media_id=? AND person_id=? AND role=? AND series=1",
+                            (media_id, person_id, role.strip()),
+                        )
+                        changed = changed or cursor.rowcount > 0
             if changed:
                 connection.execute("DELETE FROM analyses WHERE media_id=?", (media_id,))
 
@@ -301,7 +311,7 @@ class Database:
         with self.connect() as connection:
             rows = connection.execute(
                 """SELECT p.id person_id,p.external_id,p.name,p.portrait_path,e.vector,e.dimension,
-                          GROUP_CONCAT(DISTINCT r.role) roles
+                          GROUP_CONCAT(DISTINCT r.role) roles,MIN(r.series) series
                    FROM roles r JOIN people p ON p.id=r.person_id
                    JOIN embeddings e ON e.person_id=p.id
                    WHERE r.media_id=? AND e.model_id=? AND e.model_version=?
@@ -316,6 +326,7 @@ class Database:
                 "name": row["name"],
                 "portrait_path": row["portrait_path"],
                 "roles": (row["roles"] or "").split(",") if row["roles"] else [],
+                "series": bool(row["series"]),
                 "vector": np.frombuffer(row["vector"], dtype=np.float32, count=row["dimension"]).copy(),
             }
             for row in rows
@@ -393,7 +404,7 @@ class Database:
                           MIN(r.id) billing,g.urls_json
                    FROM roles r JOIN people p ON p.id=r.person_id
                    LEFT JOIN gallery_jobs g ON g.person_id=p.id AND g.media_id=r.media_id
-                   WHERE r.media_id=? GROUP BY p.id ORDER BY billing""",
+                   WHERE r.media_id=? AND r.series=0 GROUP BY p.id ORDER BY billing""",
                 (media[0],),
             ).fetchall()
         cast = []
@@ -404,6 +415,15 @@ class Database:
             cast.append({"id": row["external_id"], "name": row["name"], "roles": roles,
                          "portrait": bool(row["portrait_path"]), "image": image})
         return cast
+
+    def media_cast_by_id(self, media_id: int) -> list[dict[str, Any]]:
+        """External ids of this title's own (non-series) cast."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT DISTINCT p.external_id id FROM roles r JOIN people p ON p.id=r.person_id
+                   WHERE r.media_id=? AND r.series=0""", (media_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def portrait(self, external_id: str) -> Path | None:
         with self.connect() as connection:
@@ -424,11 +444,16 @@ class Database:
         with self.connect() as connection:
             ready = connection.execute(
                 """SELECT COUNT(DISTINCT r.person_id) FROM roles r JOIN embeddings e ON e.person_id=r.person_id
-                   WHERE r.media_id=? AND e.model_id=? AND e.model_version=?""",
+                   WHERE r.media_id=? AND r.series=0 AND e.model_id=? AND e.model_version=?""",
                 (media_id, model_id, model_version),
             ).fetchone()[0]
+            # Photos of this title's own cast; the rest of a series is fetched behind them.
             queued = connection.execute(
-                "SELECT COUNT(*) FROM gallery_jobs WHERE media_id=? AND state IN ('queued','running')", (media_id,)
+                """SELECT COUNT(*) FROM gallery_jobs g WHERE g.media_id=? AND g.state IN ('queued','running')
+                     AND NOT (EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
+                                      AND r.person_id=g.person_id AND r.series=1)
+                              AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
+                                              AND r.person_id=g.person_id AND r.series=0))""", (media_id,)
             ).fetchone()[0]
         return int(ready), int(queued)
 

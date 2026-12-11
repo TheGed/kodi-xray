@@ -120,6 +120,10 @@ class XRayResponse(BaseModel):
     unknown_boxes: list[dict[str, float]] = Field(default_factory=list)
     cache_hit: bool = False
     latency_ms: float
+    # Screen mode: cast members with reference photos, and photo jobs still queued. While any
+    # are queued the answer may miss people; clients can show progress and ask again.
+    gallery_ready: int = 0
+    gallery_queued: int = 0
     source: Literal["file", "screen", "video"] = "file"
     crew: list[CrewResponse] = Field(default_factory=list)
 

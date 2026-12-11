@@ -170,9 +170,15 @@ class SceneAnalyzer:
         started = time.monotonic()
         media_id, media_key = self.register_screen_media(request.media)
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
-        cached = self.database.get_cached(media_id, bucket, self._cache_id)
+        # While cast photos are still being fetched the answer is incomplete: never served from
+        # or kept in the cache, and the client is told how many are left (it can look again).
+        ready, queued = self.database.gallery_counts(
+            media_id, self.recognizer.model_id, self.recognizer.model_version
+        )
+        cached = self.database.get_cached(media_id, bucket, self._cache_id) if not queued else None
         crew = self.crew_for(media_id, request.media)
         if cached:
+            cached["gallery_ready"], cached["gallery_queued"] = ready, 0
             cached["cache_hit"] = True
             cached["source"] = "video" if request.pixel_format == "bgra" else "screen"
             cached["crew"] = crew
@@ -203,7 +209,9 @@ class SceneAnalyzer:
                 people.append(self._person(view, match, frame.shape))
             elif weak:
                 continue  # an unsure detection is only worth showing as a sure match
-            elif match.candidate_person is not None and self._possible(match):
+            elif match.candidate_person is not None and self._possible(match) \
+                    and not match.candidate_person.get("series"):
+                # (someone from elsewhere in the series is only shown as a sure match)
                 # Low score: show the closest cast member, flagged as possible.
                 possible = MatchResult(
                     match.candidate_person, match.best, match.second, match.margin, False,
@@ -226,10 +234,12 @@ class SceneAnalyzer:
         people = unique
         unknown = len(unknown_boxes)
         response = self._store_response(
-            request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes
+            request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
+            store=not queued,
         )
         response["source"] = "video" if request.pixel_format == "bgra" else "screen"
         response["crew"] = crew
+        response["gallery_ready"], response["gallery_queued"] = ready, queued
         return response
 
     def _possible(self, match: MatchResult) -> bool:
@@ -353,6 +363,7 @@ class SceneAnalyzer:
         unknown: int,
         started: float,
         unknown_boxes: list[dict[str, float]] | None = None,
+        store: bool = True,
     ) -> dict[str, Any]:
         latency = round((time.monotonic() - started) * 1000, 2)
         response = {
@@ -365,14 +376,15 @@ class SceneAnalyzer:
             "cache_hit": False,
             "latency_ms": latency,
         }
-        self.database.put_analysis(
-            media_id,
-            request.playback.position,
-            bucket,
-            self._cache_id,
-            response,
-            latency,
-        )
+        if store:
+            self.database.put_analysis(
+                media_id,
+                request.playback.position,
+                bucket,
+                self._cache_id,
+                response,
+                latency,
+            )
         return response
 
     def _sync_cast(self, media_id: int, cast: list[Any]) -> None:
@@ -387,6 +399,21 @@ class SceneAnalyzer:
 
     def sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         self._sync_metadata_cast(media_id, cast)
+
+    def sync_series_cast(self, media_id: int, cast: list[Any]) -> int:
+        """The rest of a series' cast (TMDb aggregate credits), so a face from a recap or a
+        flashback is still known. Kept apart from this episode's cast: not listed in All cast,
+        and photos are fetched after the episode's own. Returns how many were added."""
+        listed = {row["id"] for row in (self.database.media_cast_by_id(media_id) or [])}
+        added = 0
+        for person in cast:
+            if person.external_id in listed:
+                continue
+            person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
+            self.database.set_roles(media_id, person_id, person.roles or ["Series cast"], series=True)
+            self.database.enqueue_gallery(media_id, person_id, person.image_urls)
+            added += 1
+        return added
 
     def _sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         for person in cast:

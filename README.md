@@ -15,7 +15,7 @@ project. This fork adds a way to use it with **any** video source.
 > similarity-score display were designed with OpenAI Codex. Everything was
 > directed and tested by the maintainer on real hardware.
 
-![Bottom style: who is on screen, with the crew on the right](docs/images/panel-bottom.jpg)
+![Cards style: who is on screen, with the crew on the right](docs/images/panel-bottom.jpg)
 
 | Faces style | All cast | Colours: Oxblood |
 |---|---|---|
@@ -34,10 +34,10 @@ project. This fork adds a way to use it with **any** video source.
 - **One key.** F5 by default; any key or remote colour button can be
   assigned from the add-on settings. It pauses at once, captures, and shows
   the panel. Press it again (or Play) to continue watching.
-- **Bottom panel.** "On screen" cards (portrait, actor in large type,
+- **Cards panel.** "On screen" cards (portrait, actor in large type,
   character underneath, similarity score), "Crew" cards (Director, Writer, or
   "Director & Writer" on one card), and an **All cast** view in billing order
-  (pages of 10). Navigate with the arrow keys and press OK on a person to
+  that scrolls a row at a time. Navigate with the arrow keys and press OK on a person to
   open their page (see *Person pages* below).
 - **Possible matches.** When a face scores below the match threshold, the
   closest cast member is still shown, labelled *Possible*, with a dimmed
@@ -52,20 +52,30 @@ project. This fork adds a way to use it with **any** video source.
 
 ## The panel
 
-- **Two styles.** *Bottom*: a strip at the bottom of the screen with cast and
-  crew cards. *Faces*: a card beside each recognised face, with a thin frame
-  around the face; the crew sits in a dock. Switch with the **Style** button
+- **Two styles.** *Cards*: a strip with cast and crew cards. *Faces*: a card
+  beside each recognised face, with a thin frame around the face; the crew
+  sits in a dock. Both sit at the bottom of the screen and move to the top
+  when that hides clearly less of the faces (a recognised face counts most,
+  a *Possible* one less, an unmatched one least; on a tie they stay down); at the top they leave room for Kodi's own
+  paused bar, and the Cards buttons move below the cards. Switch with the **Style** button
   on the panel or the Menu key (**C** on a keyboard); the default is set in
   *Settings → Panel → Panel style*.
-- **Match score.** *Percent*, *Statistics* (similarity and the gap to the next
-  actor) or *Hidden*; the **Score** button on the panel switches it.
+- **Cast photos still coming.** Pressed X-Ray before the cast photos of a new
+  title were in? A slim *Getting cast photos* bar shows the progress and the
+  panel opens by itself when they are ready (OK shows what there is now).
+- **Progress messages.** Small notices like *Analysing faces…* can be turned
+  off in *Settings → Panel → Progress messages*; warnings always show.
+- **Match score.** The **Score** button on the panel turns it on or off. How
+  it is written, *Percent* or *Statistics* (similarity and the gap to the next
+  actor), is chosen in *Settings → Panel → Match score*.
 - **Possible.** An uncertain match: the closest cast member, shown in amber.
 - **Panel opacity.** 50–100 %, default 90 %. At 100 % nothing behind the
   panel (such as subtitles) shows through.
 - **Colours.** *Estuary* (default, matches Kodi's own skin), *Oxblood*,
   *Violet Dusk* and *Pine Shadow*: *Settings → Panel → Colours*.
 - **Cards.** Every card type has one fixed portrait size, with the text
-  centred beside it; long names wrap onto two lines instead of being cut.
+  centred beside it; long names wrap instead of being cut, and a middle name
+  gets a third line before the type gets smaller.
   Crew cards carry their job (Director, Writer, Director & Writer) on a band
   across the top, so they never look like cast cards. The crew sits on the
   right in film order, the same in both styles, and can be hidden with
@@ -118,6 +128,10 @@ of seconds to minutes per face.
 - Small or distant faces are detected from about 28 px, but anything under
   42 px is only ever shown as *Possible*.
 - Each recognition uses a single paused frame.
+- Series: the rest of the show's cast (TMDb) is fetched in the background
+  after the episode's own, so a face from a recap or flashback is still
+  known. Those people are shown only as a sure match and are not listed in
+  All cast.
 
 The score is the cosine similarity between the face and the actor's
 reference photos. It is not a probability.
@@ -159,25 +173,30 @@ Early and in active development. Not yet published:
 
 - engine builds for ARM, Windows and macOS.
 
-### What was tested (0.9.5)
+### What was tested (0.9.6)
 
-On one LibreELEC 13 box (Kodi 22, Estuary skin, x86-64), engine on the
-device and on a Debian 12 server:
+On one LibreELEC 13 box (Kodi 22, Estuary skin, x86-64, display at 23.98 Hz),
+engine on the device (engine-v7) and on a Debian 12 server:
 
-- both panel styles, All cast paging, the four colour palettes, every
-  setting in the add-on (each one switched and checked on screen);
+- both panel styles, the top dock, Score on/off, All cast scrolling, the
+  four colour palettes, every setting in the add-on;
+- the loading panel on a new title (progress, opening by itself, OK: Show
+  Now, Back), on the device and on the server;
+- series: the rest of a show's cast fetched in the background and kept out
+  of All cast (Silo, on the server);
+- key response with the panel up at 23.98 Hz (measured);
 - person pages in POV, TMDb Helper and your library, from cast and crew
   cards; *Auto* picking POV or TMDb Helper after browsing them;
 - the messages for a missing add-on (Fen, Umbrella), a rejected token and
   an unreachable server;
-- the engine download, its update to the v6 build, and the switch between
+- the engine download and its update to the v7 build, and the switch between
   the device and a server.
 
 Not tested yet:
 
-- Fen and Umbrella pages (not installed on the test box), and a real
-  debrid stream from POV (the source detection was checked with a local
-  stream instead);
+- Fen and Umbrella pages (not installed on the test box);
+- a recap face actually recognised from the series cast (the photos are
+  fetched; no recap scene was at hand);
 - skins other than Estuary: the panel uses Estuary's font names, so other
   skins may show different sizes;
 - Linux desktops, other x86-64 hardware, and any ARM device.

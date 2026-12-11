@@ -158,6 +158,9 @@ def session_start(request: SessionStartRequest) -> dict:
         # Same as file mode: merge Kodi's cast with TMDb/TVmaze credits once per
         # playback start; the worker then fetches extra reference portraits.
         svc.analyzer.sync_metadata_cast(media_id, svc.metadata.get_cast(request.media))
+        series = getattr(svc.metadata, "series_cast", None)
+        if series:  # an episode: the rest of the series too, in the background
+            svc.analyzer.sync_series_cast(media_id, series(request.media))
         svc.database.set_media_crew(media_id, svc.metadata.get_crew(request.media))
         gallery_ready, gallery_queued = svc.database.gallery_counts(
             media_id, svc.recognizer.model_id, svc.recognizer.model_version

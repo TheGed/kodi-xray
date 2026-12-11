@@ -214,7 +214,7 @@ def test_show_closes_instead_of_activating_when_stopping(service, controller, mo
     stop = {"now": False}
     monkeypatch.setattr(controller, "stopping", lambda: stop["now"])
     monkeypatch.setattr(controller, "create_overlay", lambda *_: Overlay())
-    monkeypatch.setattr(controller, "load_adapter", lambda: None)
+    monkeypatch.setattr(controller, "load_adapter", lambda: _Adapter())
     service._show({"people": [], "media_key": "m"})
     assert calls == ["show", "close"] and service.overlay is None
 
@@ -487,3 +487,80 @@ def test_browsing_an_add_on_root_is_remembered(service, kodi, monkeypatch):
     c.last_plugin, c._browse_at = "plugin.video.themoviedb.helper", 0.0
     c._track_browsing()
     assert c.last_plugin == "plugin.video.pov"
+
+
+# -- F5 before the cast photos are in: a loading panel that asks again --------------
+
+class _Adapter:
+    @staticmethod
+    def visibility_condition():
+        return "Player.Paused"
+
+
+class _LoadingPanel:
+    def __init__(self, result):
+        self.result, self.closed, self.view = result, False, "loading" if result.get("loading") else "strip"
+        self.updates = []
+
+    def show(self):
+        pass
+
+    def activate(self, *_args):
+        pass
+
+    def update_loading(self, ready, queued):
+        self.updates.append((ready, queued))
+
+    def close(self):
+        self.closed = True
+
+
+def test_early_press_shows_loading_then_the_panel_once_photos_are_in(service, controller, monkeypatch):
+    c = service
+    panels, shown, spawned = [], [], []
+    monkeypatch.setattr(controller, "create_overlay", lambda result, *_: panels.append(_LoadingPanel(result)) or panels[-1])
+    monkeypatch.setattr(controller, "load_adapter", lambda: _Adapter())
+    c._show = shown.append
+    c._spawn = lambda kind, generation, path, payload: spawned.append((kind, path, payload))
+    c.generation, c.last_payload = 7, {"frame": 1}
+    feed(c, ("xray", 7, {"people": [], "gallery_ready": 3, "gallery_queued": 9}, None))
+    assert len(panels) == 1 and panels[0].result["loading"] == (3, 9) and not shown
+    c.overlay = panels[0]
+    c.loading["next_at"] = 0  # a few seconds later
+    c.tick()
+    assert spawned == [("xray", "/api/v1/xray/frame", {"frame": 1})]
+    feed(c, ("xray", 7, {"people": [], "gallery_ready": 8, "gallery_queued": 4}, None))
+    assert panels[0].updates == [(8, 4)] and len(panels) == 1
+    feed(c, ("xray", 7, {"people": [{"name": "A"}], "gallery_ready": 12, "gallery_queued": 0}, None))
+    assert shown and shown[-1]["people"] == [{"name": "A"}] and c.loading is None
+
+
+def test_show_now_opens_what_there_is_and_progress_toasts_can_be_turned_off(service, controller, kodi,
+                                                                           monkeypatch):
+    c = service
+    panels, shown = [], []
+    monkeypatch.setattr(controller, "create_overlay", lambda result, *_: panels.append(_LoadingPanel(result)) or panels[-1])
+    monkeypatch.setattr(controller, "load_adapter", lambda: _Adapter())
+    c._show = shown.append
+    c.generation, c.last_payload = 2, {"frame": 1}
+    feed(c, ("xray", 2, {"people": [{"name": "B"}], "gallery_ready": 1, "gallery_queued": 5}, None))
+    panels[0].on_show_now()
+    assert shown[-1]["people"] == [{"name": "B"}] and c.loading is None
+    before = len(kodi.toasts)
+    kodi.settings["progress_toasts"] = "false"
+    c._notify("Getting cast photos (5)…", progress=True)
+    c._notify("Face analysis failed", warning=True)
+    assert len(kodi.toasts) == before + 1 and "failed" in kodi.toasts[-1]
+
+
+def test_open_panel_waits_in_short_slices_so_keys_land_sooner(controller):
+    waits = []
+
+    class Monitor:
+        def waitForAbort(self, seconds):
+            waits.append(seconds)
+            return False
+
+    assert controller._wait(Monitor(), False) is False and waits == [0.1]
+    waits.clear()
+    assert controller._wait(Monitor(), True) is False and waits == [0.02] * 5

@@ -43,7 +43,7 @@ msgid "Faces (cards next to each face)"
 msgstr ""
 
 msgctxt "#32027"
-msgid "Bottom"
+msgid "Cards"
 msgstr ""
 
 msgctxt "#32028"
@@ -271,7 +271,7 @@ msgid "Match score"
 msgstr ""
 
 msgctxt "#32113"
-msgid "Face similarity as a percentage, as statistics (similarity and gap to the next actor), or not at all. Possible matches are always marked. On the panel, the Score button switches."
+msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor)."
 msgstr ""
 
 msgctxt "#32114"
@@ -356,4 +356,20 @@ msgstr ""
 
 msgctxt "#32134"
 msgid "Pine Shadow"
+msgstr ""
+
+msgctxt "#32135"
+msgid "Show match score"
+msgstr ""
+
+msgctxt "#32136"
+msgid "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
+msgstr ""
+
+msgctxt "#32137"
+msgid "Progress messages"
+msgstr ""
+
+msgctxt "#32138"
+msgid "Small notices such as “Analysing faces…” and “Getting cast photos…”. Warnings are always shown."
 msgstr ""

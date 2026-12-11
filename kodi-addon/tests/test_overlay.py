@@ -207,8 +207,25 @@ def test_style_and_score_buttons_switch(overlay):
     assert window.style == "faces"
     window._cycle_style()
     assert window.style == "bottom"
+    assert "Score: On" in [t.text for t in labels(window)]
+    window._cycle_score()  # on/off; Percent or Statistics stays a setting
+    assert window.settings["show_score"] is False and window.settings["match_score"] == "percentage"
+    assert "Score: Off" in [t.text for t in labels(window)]
+    assert not any(t.text.endswith("%") for t in labels(window))
     window._cycle_score()
-    assert window.settings["match_score"] == "statistics"
+    assert window.settings["show_score"] is True and any(t.text.endswith("%") for t in labels(window))
+
+
+def test_old_hidden_score_reads_as_off_and_turning_it_on_shows_percent(overlay):
+    window = overlay.OverlayWindow()
+    settings = {"colours": "arctic", "panel_style": "bottom", "match_score": "hidden", "show_portrait": True,
+                "show_character": True, "show_unknown": False, "face_outlines": False, "person_page": "pov",
+                "key_name": "F5"}
+    window.configure(RESULT, None, settings)
+    assert "Score: Off" in [t.text for t in labels(window)]
+    window._cycle_score()
+    assert window.settings["match_score"] == "percentage" and window.settings["show_score"] is True
+    assert "Score: On" in [t.text for t in labels(window)]
 
 
 def test_face_cards_never_cover_a_face(overlay):
@@ -709,13 +726,13 @@ def test_faces_navigation(overlay):
 
 def test_bottom_docks_at_the_top_when_a_face_is_low(overlay):
     low = bottom(overlay, [face_person("Jessica Chastain", (820, 690, 230, 290))], C1_CREW)
-    assert min(t.y for t in labels(low)) < 40 and max(t.y + t.h for t in labels(low)) <= 284
+    assert min(t.y for t in labels(low)) >= 76 and max(t.y + t.h for t in labels(low)) <= 376  # under Kodi's OSD
     high = bottom(overlay, F2, C1_CREW)
     assert min(t.y for t in labels(high)) >= 796
     unknown = overlay.OverlayWindow()
     unknown.configure({"source": "screen", "people": [], "crew": C1_CREW,
                        "unknown_boxes": [at(820, 690, 230, 290)]}, None, {"panel_style": "bottom"})
-    assert min(t.y for t in labels(unknown)) < 40
+    assert min(t.y for t in labels(unknown)) < 376
 
 
 # -- text blocks centred by their real size, whole roles, clipped markers, opacity ----
@@ -903,18 +920,44 @@ def test_dialog_id_only_from_the_python_dialog_range(overlay, monkeypatch):
     assert BUILTINS == [("ClearProperty(XRay.Panel,home)", False)]
 
 
-def test_top_dock_backdrop_meets_the_edge_with_content_inset(overlay):
+def test_top_dock_keeps_kodis_osd_clear_and_puts_the_buttons_below_the_cards(overlay):
     low = [face_person("Matt Damon", (800, 820, 200, 240))]
     window = bottom(overlay, low, C1_CREW, face_outlines=True)
-    assert window._bottom_shift == 16 - 796
+    assert window._bottom_shift == 92 - 852
+    shift = window._bottom_shift
     images = [c for c in window.window.controls if isinstance(c, Image)]
     backdrop = next(c for c in images if c.w == 1920 and c.h > 100)
-    assert (backdrop.y, backdrop.h) == (0, 300)
+    assert (backdrop.y, backdrop.h) == (0, 376)
     rule = next(c for c in images if c.w == 1920 and c.h == 2)
-    assert rule.y == 298
+    assert rule.y == 374
+    texts = labels(window)
+    assert min(t.y for t in texts) >= 76  # Kodi's Paused / time / Chapter line and seek bar
+    cards_ = [e for e in window.selectables if e["kind"] == "person"]
     buttons = [e for e in window.selectables if e["kind"] != "person"]
-    assert min(e["y"] for e in buttons) >= 16 + 4
-    assert all(c.y >= 300 or c.y + c.h <= 0 for c in frame_parts_any(window))
+    assert {e["y"] + shift for e in cards_} == {124}
+    assert {e["y"] + shift for e in buttons} == {328}  # below the cards
+    tint = [c for c in images if c.color == window.BOTTOM["dock_tint"]]
+    assert (tint[0].y, tint[0].y + tint[0].h, tint[0].x + tint[0].w) == (0, 320, 1920)
+    assert all(c.y >= 376 or c.y + c.h <= 0 for c in frame_parts_any(window))
+    assert "Style: Cards" in [t.text for t in texts]
+
+
+def test_faces_dock_goes_up_when_faces_are_low(overlay):
+    low = [face_person("Matt Damon", (860, 700, 200, 260))]
+    window = faces(overlay, low)
+    assert window.style == "faces" and window._faces_top
+    images = [c for c in window.window.controls if isinstance(c, Image)]
+    backdrop = next(c for c in images if c.w == 1920 and c.h > 100)
+    assert (backdrop.y, backdrop.h) == (0, 320)
+    texts = labels(window)
+    dock = [t for t in texts if t.y < 320]
+    assert dock and min(t.y for t in dock) >= 76
+    card = next(e for e in window.selectables if e["kind"] == "person" and e.get("section") != "crew")
+    assert card["y"] >= 320 + 16 and card["y"] + card["h"] <= 1080 - 48
+    crew = [e for e in window.selectables if e.get("section") == "crew"]
+    assert crew and {e["y"] for e in crew} == {124}
+    high = faces(overlay, F2)
+    assert not high._faces_top
 
 
 def frame_parts_any(window):
@@ -966,9 +1009,91 @@ def test_all_cast_never_cuts_names_or_characters(overlay):
         assert person["name"].replace(" ", "") in letters  # whole, a giant word broken between letters
     assert "Teddy\"" in joined and "Sanders" in joined
     hint = next(t.text for t in texts if "Back:" in t.text)
-    assert "Back: Return to X-Ray" in hint and "Back: Close" not in hint and hint.startswith("Left/Right: More")
+    assert "Back: Return to X-Ray" in hint and "Back: Close" not in hint and hint.startswith("Up/Down: Scroll")
     tiles = [e for e in window.selectables if e["kind"] == "person"]
     assert len(tiles) == 10 and all(e["y"] + e["h"] <= 1080 and e["x"] + e["w"] <= 1848 for e in tiles)
     for i, a in enumerate(texts):
         for b in texts[i + 1:]:
             assert not overlaps(a, b), (a.text, b.text)
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_long_crew_name_wraps_to_three_lines_instead_of_being_cut(overlay, style):
+    """Seen on TV: "Destin Da..." — two words too wide for one 126 px line even in the smallest font."""
+    crew = [crew_member("Destin Daniel Cretton", "Director", 30), crew_member("Erik Sommers", "Writer", 31),
+            crew_member("Chris McKenna", "Writer", 32)]
+    window = bottom(overlay, C1_CAST[:1], crew) if style == "bottom" else faces(overlay, F2, crew=crew)
+    tile = next(e for e in window.selectables if e.get("section") == "crew")
+    texts = card_texts(window, dict(tile, y=tile["y"] + 36, h=148))
+    assert " ".join(t.text for t in texts) == "Destin Daniel Cretton"
+    assert all(window._text_width(t.text, t.font) <= t.w for t in texts)
+    assert {t.font for t in texts} == {"font25_title"}  # three lines rather than a smaller font
+
+
+def test_middle_names_take_a_third_line_before_the_type_shrinks(overlay):
+    name = "Mary Elizabeth Winstead"
+    person = face_person(name, (850, 248, 136, 200), role="Ramona Flowers", pid=40)
+    for window in (bottom(overlay, [person] + C1_CAST[1:2], C1_CREW), faces(overlay, [person])):
+        card = next(e for e in window.selectables if e["name"] == name)
+        texts = card_texts(window, card)
+        lines = [t for t in texts if t.text in ("Mary", "Elizabeth", "Winstead", "Mary Elizabeth", "Elizabeth Winstead")]
+        assert " ".join(t.text for t in lines) == name
+        assert {t.font for t in lines} == {"font25_title"}
+        assert all(window._text_width(t.text, t.font) <= t.w + 1 for t in texts)
+        assert all(card["y"] <= t.y and t.y + t.h <= card["y"] + card["h"] for t in texts)
+
+
+def _docked_up(overlay, people, unknown=()):
+    window = overlay.OverlayWindow()
+    settings = {"colours": "arctic", "panel_style": "bottom", "match_score": "percentage", "show_portrait": True,
+                "show_character": True, "show_unknown": False, "face_outlines": True, "person_page": "pov",
+                "key_name": "F5"}
+    window.configure({"source": "screen", "people": people, "crew": C1_CREW,
+                      "unknown_boxes": [at(*b) for b in unknown]}, None, settings)
+    return window._bottom_shift < 0
+
+
+def test_two_faces_one_high_one_low_the_panel_spares_the_one_that_matters(overlay):
+    high, low = (700, 90, 200, 260), (1100, 800, 200, 260)
+    # a recognised face high, an unmatched one low: the panel covers the unmatched one
+    assert not _docked_up(overlay, [face_person("Jessica Chastain", high, pid=1)], unknown=[low])
+    # a recognised face low, an unmatched one high: the panel goes up
+    assert _docked_up(overlay, [face_person("Jessica Chastain", low, pid=1)], unknown=[high])
+    # recognised high, Possible low: the Possible one is covered
+    assert not _docked_up(overlay, [face_person("Jessica Chastain", high, pid=1),
+                                    face_person("Benedict Wong", low, accepted=False, pid=3)])
+    # both recognised and both hidden whichever way: no clear winner, the panel stays down
+    assert not _docked_up(overlay, [face_person("Jessica Chastain", high, pid=1),
+                                    face_person("Chiwetel Ejiofor", low, pid=2)])
+    # a small face fully hidden at the bottom counts more than the chin of a big face at the top
+    big_high, small_low = (600, 120, 420, 360), (1300, 860, 90, 120)
+    assert _docked_up(overlay, [face_person("Jessica Chastain", big_high, pid=1),
+                                face_person("Chiwetel Ejiofor", small_low, pid=2)])
+
+
+def test_all_cast_scrolls_a_row_at_a_time_instead_of_pages(overlay):
+    window = render(overlay, "bottom")
+    window.cast = [{"id": "tmdb:{}".format(100 + i), "name": "Actor {}".format(i), "roles": ["Role"], "image": None}
+                   for i in range(23)]
+    window._open_cast()
+    first = lambda: sorted({e["name"] for e in window.selectables}, key=lambda n: int(n.split()[1]))[0]
+    assert window.cast_page == 0 and first() == "Actor 0" and len(window.selectables) == 10
+    window._move(0, 1)  # row 2, still on screen
+    assert window.cast_page == 0 and window.selectables[window.selected]["name"] == "Actor 5"
+    window._move(0, 1)  # row 3: the list moves up one row
+    assert window.cast_page == 1 and first() == "Actor 5"
+    assert window.selectables[window.selected]["name"] == "Actor 10"
+    for _ in range(4):
+        window._move(1, 0)
+    window._move(1, 0)  # past the row end: the next row's first tile, one more row scrolled
+    assert window.cast_page == 2 and window.selectables[window.selected]["name"] == "Actor 15"
+    for _ in range(4):
+        window._move(1, 0)
+    window._move(0, 1)  # the short last row has no tile below Actor 19: its last tile
+    assert window.selectables[window.selected]["name"] == "Actor 22" and window.cast_page == 3
+    window._move(0, 1)
+    assert window.cast_page == 3
+    assert "16\u201323 of 23" in [t.text for t in labels(window)]
+    for _ in range(4):
+        window._move(0, -1)
+    assert window.cast_page == 0

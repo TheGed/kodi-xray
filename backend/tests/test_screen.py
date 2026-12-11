@@ -605,3 +605,48 @@ def test_lying_down_face_is_found_in_a_frame_turned_counter_clockwise(tmp_path):
     # x = 640 - (200 + 100) = 340, y = 100, w = 100, h = 80.
     assert (round(box["x"] * 640), round(box["y"] * 360), round(box["w"] * 640), round(box["h"] * 360)) \
         == (340, 100, 100, 80)
+
+
+def test_answer_while_cast_photos_are_queued_says_so_and_is_not_cached(tmp_path):
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    late = database.upsert_person("tmdb:3085", "Al Pacino")
+    database.set_roles(media_id, late, ["Michael Corleone"])
+    database.enqueue_gallery(media_id, late, ["https://image.tmdb.org/t/p/w185/pacino.jpg"])
+
+    first = analyzer.analyze_frame(request, png())
+    assert (first["gallery_ready"], first["gallery_queued"]) == (1, 1)
+    again = analyzer.analyze_frame(request, png())
+    assert again["cache_hit"] is False  # an incomplete answer is never served from the cache
+
+    with database.connect() as connection:
+        connection.execute("UPDATE gallery_jobs SET state='done'")
+    done = analyzer.analyze_frame(request, png())
+    assert done["gallery_queued"] == 0 and done["cache_hit"] is False
+    cached = analyzer.analyze_frame(request, png())
+    assert cached["cache_hit"] is True and cached["gallery_queued"] == 0
+
+
+def test_series_cast_is_recognised_but_not_listed_and_does_not_hold_the_panel(tmp_path):
+    from xray.metadata.providers import PersonMetadata
+
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, media_key = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)  # this episode's cast: Marlon Brando
+    recap = PersonMetadata(external_id="tmdb:5064", name="Meryl Streep", roles=["Miranda"],
+                           image_urls=["https://image.tmdb.org/t/p/w185/streep.jpg"])
+    again = PersonMetadata(external_id="tmdb:3084", name="Marlon Brando", roles=["Don Vito Corleone"], image_urls=[])
+    assert analyzer.sync_series_cast(media_id, [recap, again]) == 1
+    # not in All cast, and its photo job does not make the panel wait
+    assert [p["name"] for p in database.media_cast(media_key)] == ["Marlon Brando"]
+    assert database.gallery_counts(media_id, "test-model", "1") == (1, 0)
+    streep = database.upsert_person("tmdb:5064", "Meryl Streep")
+    database.add_embedding(streep, np.asarray([0.0, 1.0], dtype=np.float32), "test-model", "1", "tmdb", 1.0)
+    gallery = database.gallery_for_media(media_id, "test-model", "1")
+    assert {g["name"]: g["series"] for g in gallery} == {"Marlon Brando": False, "Meryl Streep": True}
+    # credited in a later episode sync after all: listed again
+    database.set_roles(media_id, streep, ["Miranda"])
+    assert [p["name"] for p in database.media_cast(media_key)] == ["Marlon Brando", "Meryl Streep"]

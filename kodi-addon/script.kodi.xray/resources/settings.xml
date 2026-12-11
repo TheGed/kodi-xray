@@ -147,9 +147,10 @@
         <setting id="match_score" type="string" label="32112" help="32113">
           <level>0</level>
           <default>percentage</default>
-          <constraints><options><option label="32114">percentage</option><option label="32115">statistics</option><option label="32116">hidden</option></options></constraints>
+          <constraints><options><option label="32114">percentage</option><option label="32115">statistics</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
+        <setting id="show_score" type="boolean" label="32135" help="32136"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="panel_opacity" type="integer" label="32127" help="32128">
           <level>0</level>
           <default>90</default>
@@ -174,6 +175,7 @@
         <setting id="show_character" type="boolean" label="32029" help="32099"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_portrait" type="boolean" label="32030" help="32100"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_crew" type="boolean" label="32034" help="32101"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="progress_toasts" type="boolean" label="32137" help="32138"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_unknown" type="boolean" label="32031" help="32089"><level>1</level><default>false</default><control type="toggle"/></setting>
         <setting id="portrait_cache_max" type="integer" label="32052" help="32053">
           <level>2</level>
