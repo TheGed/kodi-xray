@@ -1515,3 +1515,22 @@ def test_biography_reached_from_the_titles_without_an_open_button(overlay):
     open_on(window, "Chiwetel Ejiofor")
     assert window.selectables[window.selected]["kind"] == "title" and hint(window) == "Up: Read Biography"
     assert press(window, overlay, "U")["kind"] == "bio"
+
+
+def test_known_for_long_title_is_never_cut_silently(overlay):
+    """Seen on the TV (2026-12-12): "Law & Order: Special Victims Unit" showed as "Law & Order: Special"."""
+    known = [dict(INFO["known_for"][0], title="Law & Order: Special Victims Unit"),
+             dict(INFO["known_for"][1], title="Night of the Day of the Dawn of the Son of the Bride of the Return "
+                                                "of the Revenge of the Terror of the Attack of the Evil Mutant "
+                                                "Alien Flesh Eating Hellbound Zombified Living Dead")]
+    window, _ = info_panel(overlay, data=dict(INFO, known_for=known))
+    open_on(window, "Chiwetel Ejiofor")
+    tile = window.selectables[1]  # the first title tile
+    inside = [t.text for t in labels(window) if tile["x"] <= t.x < tile["x"] + tile["w"] and t.y >= tile["y"]]
+    assert "Victims Unit" in " ".join(inside) or "Unit" in " ".join(inside)
+    second = window.selectables[2]
+    text = [t for t in labels(window) if second["x"] <= t.x < second["x"] + second["w"] and t.y >= second["y"]]
+    title_lines = [t for t in text if "Film" not in t.text and "Series" not in t.text]
+    assert len(title_lines) <= window.I_TILE_LINES and title_lines[-1].text.endswith("\u2026")
+    for t in text:
+        assert t.y + t.h <= second["y"] + second["h"]

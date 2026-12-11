@@ -1759,13 +1759,27 @@ class OverlayWindow:
 
     I_TILE_FONTS = ("font25_title", "font12", "font10")
 
+    I_TILE_LINES = 3  # a long title ("Law & Order: Special Victims Unit") takes a third line
+
     def _tiles_font(self, titles, width):
-        """One font for every Known For title: the largest that shows each whole in two lines."""
-        for font in self.I_TILE_FONTS:
-            if all(len(self._wrap(t, width, font)) <= 2 and
-                   all(self._text_width(word, font) <= width for word in t.split()) for t in titles):
-                return font
+        """One font for every Known For title: the largest that shows each whole in two lines,
+        else in three (seen on the TV, 2026-12-12: the third line used to be dropped)."""
+        for lines in (2, self.I_TILE_LINES):
+            for font in self.I_TILE_FONTS:
+                if all(len(self._wrap(t, width, font)) <= lines and
+                       all(self._text_width(word, font) <= width for word in t.split()) for t in titles):
+                    return font
         return self.I_TILE_FONTS[-1]
+
+    def _tile_lines(self, title, width, font):
+        """The title in at most three lines; a longer one ends with an ellipsis, never just stops."""
+        lines = self._wrap(title, width, font)
+        if len(lines) <= self.I_TILE_LINES:
+            return lines
+        last = " ".join(lines[self.I_TILE_LINES - 1:])
+        while last and self._text_width(last + "\u2026", font) > width:
+            last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]
+        return lines[:self.I_TILE_LINES - 1] + [last.rstrip(",;:") + "\u2026"]
 
     def _draw_info(self, focus):
         b = self.BOTTOM
@@ -1867,7 +1881,7 @@ class OverlayWindow:
             else:
                 block(x + ox, self.I_TILE_Y + oy, ow, oh, b["portrait"])
             text_x, font = x + ox + ow + 8, tile_font
-            names = self._wrap(title.get("title") or "", text_w, font)[:2]
+            names = self._tile_lines(title.get("title") or "", text_w, font)
             kind = "Series" if title.get("media_type") == "tv" else "Film"
             sub = "{} \u00b7 {}".format(title["year"], kind) if title.get("year") else kind
             block_h = 32 * len(names) + 4 + 30
