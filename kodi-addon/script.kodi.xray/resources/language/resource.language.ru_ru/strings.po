@@ -167,11 +167,11 @@ msgid "Local engine port"
 msgstr "Порт движка"
 
 msgctxt "#32069"
-msgid "Download face engine"
+msgid "Download or update face engine"
 msgstr "Скачать / обновить движок"
 
 msgctxt "#32070"
-msgid "Download or update the engine (about 135 MB)."
+msgid "Installs the face engine (about 135 MB) or updates it when a newer one is published."
 msgstr "Скачивает движок с GitHub (около 135 МБ) и проверяет SHA-256."
 
 msgctxt "#32071"

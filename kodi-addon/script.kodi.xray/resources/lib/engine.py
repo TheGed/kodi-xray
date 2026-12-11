@@ -128,7 +128,7 @@ class Engine:
         self.process = None
 
 
-RELEASE_BASE = "https://github.com/TheGed/kodi-xray/releases/latest/download/"
+RELEASES_API = "https://api.github.com/repos/TheGed/kodi-xray/releases?per_page=20"
 
 
 def engine_asset():
@@ -141,8 +141,40 @@ def engine_asset():
     return None
 
 
-def download_engine(progress=None):
-    """Download, verify (sha256) and unpack the engine into addon_data. Returns an error text or None."""
+def engine_dir():
+    return os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine")
+
+
+def installed_version():
+    try:
+        with open(os.path.join(engine_dir(), "version.txt"), encoding="utf-8") as handle:
+            return handle.read().strip() or None
+    except OSError:
+        return None
+
+
+def latest_release(asset):
+    """Newest published engine release that has this device's build: (tag, asset url, sha256 url)."""
+    request = urllib.request.Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
+                                                             "User-Agent": "kodi-xray"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        releases = json.loads(response.read().decode("utf-8"))
+    for release in releases:
+        if release.get("draft") or not str(release.get("tag_name", "")).startswith("engine-"):
+            continue
+        urls = {item["name"]: item["browser_download_url"] for item in release.get("assets", [])}
+        if asset in urls and asset + ".sha256" in urls:
+            return release["tag_name"], urls[asset], urls[asset + ".sha256"]
+    return None
+
+
+def download_engine(progress=None, force=False):
+    """Install or update the engine. Returns (state, message): state is "installed", "current" or "error".
+
+    The new build is unpacked next to the old one and swapped in at the end,
+    so there is never a moment without an engine (the old one keeps running
+    until the service restarts it).
+    """
     import hashlib
     import shutil
     import tarfile
@@ -150,16 +182,24 @@ def download_engine(progress=None):
 
     asset = engine_asset()
     if not asset:
-        return "No engine build for this device yet; use an external server."
-    target = os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine")
+        return "error", "No engine build for this device yet. Use an X-Ray server on your home network."
+    target = engine_dir()
     os.makedirs(target, exist_ok=True)
     tmp = None
+    staging = os.path.join(target, ".staging")
     try:
-        with urllib.request.urlopen(RELEASE_BASE + asset + ".sha256", timeout=30) as response:
+        found = latest_release(asset)
+        if not found:
+            return "error", "No engine has been published for this device yet. Use an X-Ray server, or try again later."
+        tag, url, sha_url = found
+        current = installed_version()
+        if current == tag and not force and os.path.isfile(default_engine_path()):
+            return "current", "The face engine is up to date ({}).".format(tag)
+        with urllib.request.urlopen(sha_url, timeout=30) as response:
             expected = response.read().decode("utf-8").split()[0].lower()
         digest = hashlib.sha256()
         with tempfile.NamedTemporaryFile(dir=target, suffix=".tar.gz", delete=False) as tmp:
-            with urllib.request.urlopen(RELEASE_BASE + asset, timeout=60) as response:
+            with urllib.request.urlopen(url, timeout=60) as response:
                 total = int(response.headers.get("Content-Length") or 0)
                 done = 0
                 while True:
@@ -173,22 +213,30 @@ def download_engine(progress=None):
                         raise RuntimeError("cancelled")
         if digest.hexdigest() != expected:
             raise RuntimeError("checksum mismatch")
-        shutil.rmtree(os.path.join(target, "xray-engine"), ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)
+        os.makedirs(staging)
         with tarfile.open(tmp.name) as archive:
             for member in archive.getmembers():
                 if member.name.startswith(("/", "..")) or ".." in member.name.split("/"):
                     raise RuntimeError("unsafe archive")
-            archive.extractall(target)
-        return None
+            archive.extractall(staging)
+        live, old = os.path.join(target, "xray-engine"), os.path.join(target, ".old")
+        shutil.rmtree(old, ignore_errors=True)
+        if os.path.isdir(live):
+            os.rename(live, old)
+        os.rename(os.path.join(staging, "xray-engine"), live)
+        shutil.rmtree(old, ignore_errors=True)
+        with open(os.path.join(target, "version.txt"), "w", encoding="utf-8") as handle:
+            handle.write(tag)
+        return "installed", "Face engine {} installed.".format(tag)
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return "No engine has been published for this device yet. Use an X-Ray server, or try again later."
-        return "Engine download failed (HTTP {}).".format(exc.code)
+        return "error", "Engine download failed (HTTP {}).".format(exc.code)
     except urllib.error.URLError:
-        return "Can’t reach GitHub. Check the internet connection."
+        return "error", "Can\u2019t reach GitHub. Check the internet connection."
     except Exception as exc:
-        return "Engine download failed: {}".format(exc)
+        return "error", "Engine download failed: {}".format(exc)
     finally:
+        shutil.rmtree(staging, ignore_errors=True)
         try:
             if tmp is not None:
                 os.unlink(tmp.name)

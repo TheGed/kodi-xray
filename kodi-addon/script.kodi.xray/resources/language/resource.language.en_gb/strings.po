@@ -167,12 +167,12 @@ msgid "Local engine port"
 msgstr "Local engine port"
 
 msgctxt "#32069"
-msgid "Download face engine"
-msgstr "Download face engine"
+msgid "Download or update face engine"
+msgstr "Download or update face engine"
 
 msgctxt "#32070"
-msgid "Download or update the engine (about 135 MB)."
-msgstr "Download or update the engine (about 135 MB)."
+msgid "Installs the face engine (about 135 MB) or updates it when a newer one is published."
+msgstr "Installs the face engine (about 135 MB) or updates it when a newer one is published."
 
 msgctxt "#32071"
 msgid "When I select a person"

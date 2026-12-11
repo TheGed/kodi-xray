@@ -551,26 +551,29 @@ class XRayPlayer(xbmc.Player):
         self.controller.stop()
 
 
-def install_engine():
-    """Download the engine with a progress dialog. Returns an error text or None."""
+def install_engine(force=False):
+    """Install or update the engine with a progress dialog. Returns an error text or None."""
     dialog = xbmcgui.DialogProgress()
-    dialog.create("Kodi X-Ray", "Downloading the recognition engine...")
+    dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
 
     def progress(percent):
-        dialog.update(percent)
+        dialog.update(percent, "Downloading the face engine\u2026")
         return dialog.iscanceled()
 
+    HOME.setProperty("XRay.Downloading", "true")
     try:
-        error = download_engine(progress)
+        state, message = download_engine(progress, force=force)
     finally:
+        HOME.clearProperty("XRay.Downloading")
         dialog.close()
-    if not error:
+    if state == "installed":
         HOME.setProperty("XRay.RestartEngine", "true")  # picked up by the service
-    if error:
-        xbmcgui.Dialog().ok("Kodi X-Ray", error)
+        xbmcgui.Dialog().notification("Kodi X-Ray", message, xbmcgui.NOTIFICATION_INFO, 4000)
+    elif state == "current":
+        xbmcgui.Dialog().ok("Kodi X-Ray", message)
     else:
-        xbmcgui.Dialog().notification("Kodi X-Ray", "Engine installed", xbmcgui.NOTIFICATION_INFO, 4000)
-    return error
+        xbmcgui.Dialog().ok("Kodi X-Ray", message)
+    return message if state == "error" else None
 
 
 class XRayMonitor(xbmc.Monitor):

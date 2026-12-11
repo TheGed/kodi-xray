@@ -38,6 +38,8 @@ def _healthy(url):
 def check(addon):
     """Return (step, text): step is None when ready, else what to do next."""
     mode = addon.getSetting("engine_mode") or "internal"
+    if xbmcgui.Window(10000).getProperty("XRay.Downloading") == "true":
+        return "starting", "Downloading the face engine\u2026"
     if mode == "internal" and not internal_supported():
         return "server", "Android needs an X-Ray server on your home network."
     if mode == "internal":
