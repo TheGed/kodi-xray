@@ -15,6 +15,14 @@ project. This fork adds a way to use it with **any** video source.
 > similarity-score display were designed with OpenAI Codex. Everything was
 > directed and tested by the maintainer on real hardware.
 
+![Bottom style: who is on screen, with the crew on the right](docs/images/panel-bottom.jpg)
+
+| Faces style | All cast | Colours: Oxblood |
+|---|---|---|
+| ![A card beside each recognised face](docs/images/panel-faces.jpg) | ![The whole cast in billing order](docs/images/all-cast.jpg) | ![The Oxblood palette](docs/images/colours-oxblood.jpg) |
+
+*Screenshots from a LibreELEC 13 box (Kodi 22, Estuary), with the film paused.*
+
 ## What this fork adds
 
 - **Screen mode.** Upstream reads the media file on the server through an NFS
@@ -29,9 +37,8 @@ project. This fork adds a way to use it with **any** video source.
 - **Bottom panel.** "On screen" cards (portrait, actor in large type,
   character underneath, similarity score), "Crew" cards (Director, Writer, or
   "Director & Writer" on one card), and an **All cast** view in billing order
-  (pages of 12). Navigate with the arrow keys and press OK on a person to
-  see your library's films and shows with them, or, if you choose so in the
-  settings, their page in POV or Fen, or their films in Umbrella or TMDb Helper.
+  (pages of 10). Navigate with the arrow keys and press OK on a person to
+  open their page (see *Person pages* below).
 - **Possible matches.** When a face scores below the match threshold, the
   closest cast member is still shown, labelled *Possible*, with a dimmed
   portrait and a warning-coloured score.
@@ -55,6 +62,31 @@ project. This fork adds a way to use it with **any** video source.
 - **Possible.** An uncertain match: the closest cast member, shown in amber.
 - **Panel opacity.** 50–100 %, default 90 %. At 100 % nothing behind the
   panel (such as subtitles) shows through.
+- **Colours.** *Estuary* (default, matches Kodi's own skin), *Oxblood*,
+  *Violet Dusk* and *Pine Shadow*: *Settings → Panel → Colours*.
+- **Cards.** Every card type has one fixed portrait size, with the text
+  centred beside it; long names wrap onto two lines instead of being cut.
+  Crew cards carry their job (Director, Writer, Director & Writer) on a band
+  across the top, so they never look like cast cards. The crew sits on the
+  right in film order, the same in both styles, and can be hidden with
+  *Settings → Panel → Director and writers*.
+
+### Person pages
+
+Press OK on a person to open their page. *Settings → Playback → When I select
+a person*:
+
+- **Auto** (default): the add-on you were watching from. Browse POV,
+  Fen, Umbrella or TMDb Helper, play something, and OK opens the person in
+  that add-on. For your own videos it uses the second setting,
+  *Person page for local videos* (Kodi library by default).
+- **Kodi library**: your films and shows with that person.
+- **POV**, **Fen**: the person's page. **Umbrella**, **TMDb Helper**: their
+  films and shows. People from your library's cast (no TMDb id) are looked up
+  by name.
+- **Nothing**.
+
+Back returns to the paused video.
 
 ## Where it runs
 
@@ -126,6 +158,29 @@ on a server in Docker: [step by step](docs/install.md#option-a-docker-compose-li
 Early and in active development. Not yet published:
 
 - engine builds for ARM, Windows and macOS.
+
+### What was tested (0.9.5)
+
+On one LibreELEC 13 box (Kodi 22, Estuary skin, x86-64), engine on the
+device and on a Debian 12 server:
+
+- both panel styles, All cast paging, the four colour palettes, every
+  setting in the add-on (each one switched and checked on screen);
+- person pages in POV, TMDb Helper and your library, from cast and crew
+  cards; *Auto* picking POV or TMDb Helper after browsing them;
+- the messages for a missing add-on (Fen, Umbrella), a rejected token and
+  an unreachable server;
+- the engine download, its update to the v6 build, and the switch between
+  the device and a server.
+
+Not tested yet:
+
+- Fen and Umbrella pages (not installed on the test box), and a real
+  debrid stream from POV (the source detection was checked with a local
+  stream instead);
+- skins other than Estuary: the panel uses Estuary's font names, so other
+  skins may show different sizes;
+- Linux desktops, other x86-64 hardware, and any ARM device.
 
 Issues and pull requests are welcome.
 

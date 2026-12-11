@@ -333,3 +333,27 @@ msgstr "Panel opacity"
 msgctxt "#32128"
 msgid "How solid the panel background is. At 100% nothing behind it (such as subtitles) shows through."
 msgstr "How solid the panel background is. At 100% nothing behind it (such as subtitles) shows through."
+
+msgctxt "#32129"
+msgid "Colours"
+msgstr "Colours"
+
+msgctxt "#32130"
+msgid "Panel colours. Estuary matches Kodi's default skin."
+msgstr "Panel colours. Estuary matches Kodi's default skin."
+
+msgctxt "#32131"
+msgid "Estuary"
+msgstr "Estuary"
+
+msgctxt "#32132"
+msgid "Oxblood"
+msgstr "Oxblood"
+
+msgctxt "#32133"
+msgid "Violet Dusk"
+msgstr "Violet Dusk"
+
+msgctxt "#32134"
+msgid "Pine Shadow"
+msgstr "Pine Shadow"

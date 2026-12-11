@@ -79,6 +79,7 @@ class OverlayWindow:
         self.result = result
         self.adapter = adapter
         self.settings = settings
+        self._apply_palette(settings.get("colours", "estuary"))
         addon_path = xbmcvfs.translatePath(xbmcaddon.Addon().getAddonInfo("path"))
         self.dark_texture = os.path.join(addon_path, "resources", "media", "dark.png")
         self.accent_texture = os.path.join(addon_path, "resources", "media", "accent.png")
@@ -218,7 +219,8 @@ class OverlayWindow:
 
     # -- shared text helpers --------------------------------------------
     FONT_SIZES = {"font10": (23, False), "font12": (25, False), "font13": (30, False), "font14": (33, False),
-                  "font27": (27, False), "font25_title": (25, True), "font30_title": (30, True)}
+                  "font27": (27, False), "font20_title": (20, True), "font25_title": (25, True),
+                  "font30_title": (30, True)}
     _font_file = None
     SHRINK = {"font30_title": ("font25_title", "font12", "font10"), "font27": ("font12", "font10"),
               "font25_title": ("font12", "font10"), "font14": ("font13", "font12", "font10"),
@@ -317,7 +319,7 @@ class OverlayWindow:
         "rule": "FF3A5362", "tile": "FF344E5B", "silhouette": "FFA0AFB6", "possible": "FFFFD08A",
     }
     CENTER, RIGHT = 0x00000002, 0x00000001  # Kodi XBFONT_* label alignment
-    PAGE_SIZE = 12
+    PAGE_SIZE, A_COLS = 10, 5         # All cast: 5 x 2 per page
 
     @staticmethod
     def merged_crew(crew):
@@ -431,20 +433,21 @@ class OverlayWindow:
         self._pending, self._pending_focus = [], None
 
     # -- strip view ------------------------------------------------------
-    OPEN_LABELS = {"library": "OK: your films", "pov": "OK: open in POV", "fen": "OK: open in Fen",
-                   "umbrella": "OK: open in Umbrella",
-                   "tmdbhelper": "OK: open in TMDb Helper", "none": None}
+    # Key hints in Title Case (the owner's choice, 2026-12-11)
+    OPEN_LABELS = {"library": "OK: Your Films", "pov": "OK: Open in POV", "fen": "OK: Open in Fen",
+                   "umbrella": "OK: Open in Umbrella",
+                   "tmdbhelper": "OK: Open in TMDb Helper", "none": None}
 
     def _hint_items(self, *parts):
         """Short key hints: what OK does, Back, the style key, the resume key."""
-        opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: open")
+        opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: Open")
         items = list(parts)
         if opener:
             items.insert(0, opener)
-        items.append("Back: return to X-Ray" if self.view == "cast" else "Back: close")
+        items.append("Back: Return to X-Ray" if self.view == "cast" else "Back: Close")
         if self.view == "strip":
-            items.append("{}: style".format(self._key_label("style", "Menu")))
-        items.append("{}: play".format(self.settings.get("key_name") or "Play"))
+            items.append("{}: Style".format(self._key_label("style", "Menu")))
+        items.append("{}: Play".format(self.settings.get("key_name") or "Play"))
         return items
 
     def _hint(self, *parts):
@@ -500,15 +503,40 @@ class OverlayWindow:
     SCORE_NAMES = {"percentage": "Percent", "statistics": "Stats", "hidden": "Hidden"}
 
     # -- design C1 "Arctic Slate": colours and fonts of both strip styles ------
-    BOTTOM = {
-        "backdrop": "E6111B24",  # the only translucent colour; alpha from the Panel opacity setting
-        "card": "FF1A303C", "card_focus": "FF294656",
-        "crew": "FF242B41", "band": "FF303B55", "crew_focus": "FF353F60",
-        "focus": "FF8AD6DA", "primary": "FFEDF3F5", "secondary": "FFBACAD2", "accent": "FF8AD6DA",
-        "tag": "FF493323", "possible": "FFFFD498", "rule": "FF51616F",
-        "empty": "FF172631", "empty_accent": "FF536F81",
-        "portrait": "FF5A6B74", "silhouette": "FF111B24", "dark": "FF111B24",
+    # Colours setting (sol, 2026-12-11). Every colour is opaque except backdrop (alpha from
+    # the Panel opacity setting) and dock_tint (the Crew dock, drawn over the backdrop).
+    PALETTE_TOKENS = ("backdrop", "card", "card_focus", "crew", "band", "crew_focus", "focus", "primary",
+                      "secondary", "accent", "tag", "possible", "rule", "empty", "empty_accent", "portrait",
+                      "silhouette", "dark", "dock_tint")
+    PALETTES = {
+        "estuary": ("E6141C26", "FF202B36", "FF203747", "FF222D3B", "FF303D4D", "FF263949", "FF12A0C7",
+                    "FFFFFFFF", "FFB8BDC4", "FF63C9E5", "FF48331D", "FFFFD18A", "FF526273", "FF1B2530",
+                    "FF8C9FB2", "FF586979", "FF141C26", "FF0C1118", "8C29384B"),
+        # the former C1 colours: tests and design previews only (not in Settings)
+        "arctic": ("E6111B24", "FF1A303C", "FF294656", "FF242B41", "FF303B55", "FF353F60", "FF8AD6DA",
+                   "FFEDF3F5", "FFBACAD2", "FF8AD6DA", "FF493323", "FFFFD498", "FF51616F", "FF172631",
+                   "FF536F81", "FF5A6B74", "FF111B24", "FF111B24", "992A3650"),
+        "oxblood": ("E6231018", "FF3A1C25", "FF512632", "FF42202A", "FF522A34", "FF582933", "FFFF687A",
+                    "FFFFF3F5", "FFE5BCC4", "FFFF9DA9", "FF57351C", "FFFFD18A", "FF82505B", "FF2B151D",
+                    "FFC37A88", "FF8C5662", "FF341922", "FF170A0E", "9951212D"),
+        "violet": ("E619171F", "FF272530", "FF373047", "FF2D2738", "FF3D334B", "FF3C304C", "FFC2AAF7",
+                   "FFF6F2FA", "FFC5BACD", "FFCDBAF9", "FF48331E", "FFFFD38C", "FF665B73", "FF221E2A",
+                   "FFA698B9", "FF685D74", "FF19171F", "FF100D16", "993B304C"),
+        "pine": ("E6121D1B", "FF1E302B", "FF274038", "FF23352E", "FF30443A", "FF2D4439", "FF84E0B1",
+                 "FFF1F7F3", "FFB9CEC3", "FF9CE7C0", "FF46341E", "FFFFD38D", "FF526D60", "FF192923",
+                 "FF8EA99A", "FF546D61", "FF121D1B", "FF0B1511", "992C423A"),
     }
+    BOTTOM = dict(zip(PALETTE_TOKENS, PALETTES["estuary"]))
+
+    def _apply_palette(self, name):
+        """The Colours setting: the panel's colours for this panel (class defaults stay Estuary)."""
+        b = dict(zip(self.PALETTE_TOKENS, self.PALETTES.get(name) or self.PALETTES["estuary"]))
+        self.BOTTOM = b
+        self.MARK = {"accepted": b["focus"], "possible": b["possible"]}
+        self.PANEL = dict(OverlayWindow.PANEL, card=b["card"], card_focus=b["card_focus"], focus=b["focus"],
+                          brand=b["accent"], primary=b["primary"], secondary=b["secondary"], rule=b["rule"],
+                          tile=b["portrait"], silhouette=b["silhouette"], possible=b["possible"])
+
     B_TOP, B_ROW_Y, B_ROW_H = 796, 884, 184
     B_TOP_PAD = 16                    # content inset when the panel docks at the top
     B_LEFT = 72
@@ -561,7 +589,8 @@ class OverlayWindow:
             block(0, 1078, 1920, 2, b["rule"])
         else:
             block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
-        self._bottom_header(label, selectable, block)
+        rule_end = self._crew_left(len(crew)) - self.C_DOCK_PAD - 16 if crew else 1848
+        self._bottom_header(label, selectable, block, rule_end)
         y = self.B_ROW_Y
         slots = min(len(self._people), self.B_CAST_N)
         full = self.B_CAST_N * self.B_CAST_W + (self.B_CAST_N - 1) * self.B_GAP
@@ -574,17 +603,7 @@ class OverlayWindow:
         else:
             self._bottom_empty(label, block, self.B_LEFT, y, full, self.B_ROW_H)
         if crew:
-            crew_x = cast_end + self.B_CREW_X
-            block(cast_end + self.B_SEP - 1, 864, 2, 1068 - 864, b["rule"])
-            self._section_title(label, crew_x, 852, 30, "Crew", crew_page, crew_pages)
-            rows = max(self._crew_names(crew, self.B_CREW_W - 8))
-            portrait_h = self._crew_portrait_h(rows, self.B_ROW_H, 32, 96)  # one photo size per row
-            for slot, member in enumerate(crew):
-                x = crew_x + slot * (self.B_CREW_W + self.B_GAP)
-                selectable("person", 0, len(cast) + slot, x, y, self.B_CREW_W, self.B_ROW_H, member.get("id"),
-                           member["name"], fill=b["crew"], focus_fill=b["crew_focus"], section="crew", slot=slot)
-                self._crew_tile(X, Y, label, block, x, y, self.B_CREW_W, self.B_ROW_H, member, (64, 96), 32, 8,
-                                portrait_h)
+            self._crew_dock(X, Y, label, block, selectable, crew, crew_page, crew_pages, 0, len(cast))
         if focus is None:
             focus = self.HEAD if cast else 0  # nobody matched: All cast is the next step
         finish(focus)
@@ -598,13 +617,13 @@ class OverlayWindow:
             selectable(kind, row, col, x, y, w, 36, fill=b["crew"], focus_fill=b["crew_focus"])
             label(x + 4, y, w - 8, 36, text, "font12", b["primary"], self.CENTER)
 
-    def _bottom_header(self, label, selectable, block):
-        """X-RAY, the three buttons, key hints right, a thin rule below."""
+    def _bottom_header(self, label, selectable, block, rule_end=1848):
+        """X-RAY, the three buttons, key hints right, a thin rule below (it stops before the Crew dock)."""
         b = self.BOTTOM
         label(72, 808, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
         self._buttons(label, selectable, -1, 808, ((184, 128), (320, 192), (520, 208)))
         label(744, 808, 1104, 36, self._hint(), self.B_SMALL, b["secondary"], self.RIGHT)
-        block(72, 852, 1776, 1, b["rule"])
+        block(72, 852, rule_end - 72, 1, b["rule"])
 
     def _section_title(self, label, x, y, h, text, page, pages, below=False):
         """Section title; "1/2" beside it (or below it) when the section pages."""
@@ -647,7 +666,28 @@ class OverlayWindow:
 
     # Text blocks: name, character and score lines stacked with fixed gaps and centred
     # vertically by their real height (no reserved empty lines).
-    GAP_ROLE, GAP_SCORE, GAP_ROWS = 6, 10, 4
+    GAP_ROLE, GAP_SCORE, GAP_ROWS = 6, 8, 4
+    # One text rhythm everywhere (sol): each line in a box of this height, text centred in it.
+    LINE_BOX = {"font10": 28, "font12": 30, "font25_title": 30, "font27": 34, "font13": 36,
+                "font30_title": 36, "font14": 40}
+    CHIP_W, CHIP_H, CHIP_GAP = 96, 26, 8   # the Possible tag and the space before the score
+
+    def _stack(self, label, x, y, w, h, groups, gaps=None, align=None):
+        """Groups of lines [(lines, font, colour), ...] as one block centred in (x, y, w, h);
+        each line centred in its box; GAP_ROLE before the second group, GAP_SCORE after."""
+        gaps = list(gaps or (self.GAP_ROLE, self.GAP_SCORE))
+        groups = [g for g in groups if g[0]]
+        height = sum(len(lines) * self.LINE_BOX.get(font, 30) for lines, font, _ in groups)
+        height += sum(gaps[min(i, len(gaps) - 1)] for i in range(len(groups) - 1))
+        top = y + (h - height) // 2
+        for i, (lines, font, colour) in enumerate(groups):
+            if i:
+                top += gaps[min(i - 1, len(gaps) - 1)]
+            box = self.LINE_BOX.get(font, 30)
+            for line in lines:
+                label(x, top, w, box, line, font, colour, self.CENTER if align is None else align, exact=True)
+                top += box
+        return height
 
     def _role_lines(self, options, column):
         """One line; else two lines; a single word wider than the column stays whole."""
@@ -670,7 +710,7 @@ class OverlayWindow:
             return possible, "", None, 1 if possible else 0
         options = [(option, font) for option in (text, text.split(" \u00b7 gap")[0])
                    for font in (self.B_SCORE, self.B_SMALL)]
-        room = column - (112 if possible else 0)
+        room = column - ((self.CHIP_W + self.CHIP_GAP) if possible else 0)
         for option, font in options:
             if self._text_width(option, font) <= room:
                 return possible, option, font, 1
@@ -691,32 +731,41 @@ class OverlayWindow:
 
     def _draw_block(self, label, block, x, top, column, names, name_font, name_h, roles, role_h, score, score_h,
                     score_column=None, gaps=None):
+        """Name, character and score lines, each centred in the column; the Possible tag and the
+        score centred together as one row (or the tag above the score when they don't fit)."""
         b = self.BOTTOM
         gap_role, gap_score = gaps or (self.GAP_ROLE, self.GAP_SCORE)
         y = top
         for text in names:
-            label(x, y, column, name_h, text, name_font, b["primary"], exact=True)
+            label(x, y, column, name_h, text, name_font, b["primary"], self.CENTER, exact=True)
             y += name_h
         if roles:
             y += gap_role
             for text in roles:
-                label(x, y, column, role_h, text, self.B_ROLE, b["secondary"], exact=True)
+                label(x, y, column, role_h, text, self.B_ROLE, b["secondary"], self.CENTER, exact=True)
                 y += role_h
         possible, text, font, rows = score
         if not rows:
             return
         y += gap_score
-        sx = x
+        column = score_column or column
+        text_w = int(self._text_width(text, font)) + 4 if text else 0
+
+        def chip(cx, cy):
+            tag_y = cy + (score_h - self.CHIP_H) // 2
+            block(cx, tag_y, self.CHIP_W, self.CHIP_H, b["tag"])
+            label(cx, tag_y, self.CHIP_W, self.CHIP_H, "Possible", "font10", b["possible"], self.CENTER, exact=True)
+
+        if possible and text and rows == 1:
+            start = x + (column - (self.CHIP_W + self.CHIP_GAP + text_w)) // 2
+            chip(start, y)
+            label(start + self.CHIP_W + self.CHIP_GAP, y, text_w, score_h, text, font, b["accent"], exact=True)
+            return
         if possible:
-            tag_y = y + (score_h - 32) // 2
-            block(x, tag_y, 104, 32, b["tag"])
-            label(x, tag_y, 104, 32, "Possible", self.B_SMALL, b["possible"], self.CENTER, exact=True)
-            if rows == 2:
-                y += score_h + self.GAP_ROWS
-            else:
-                sx = x + 112
+            chip(x + (column - self.CHIP_W) // 2, y)
+            y += score_h + self.GAP_ROWS
         if text:
-            label(sx, y, x + (score_column or column) - sx, score_h, text, font, b["accent"], exact=True)
+            label(x, y, column, score_h, text, font, b["accent"], self.CENTER, exact=True)
 
     def _bottom_card(self, X, Y, label, block, selectable, col, x, y, item):
         """Cast card: name, character and score as one block centred beside the portrait."""
@@ -726,8 +775,8 @@ class OverlayWindow:
         name = actor.get("name", "")
         selectable("person", 0, col, x, y, w, h, actor.get("id"), name, fill=b["card"],
                    focus_fill=b["card_focus"], section="cast", slot=col)
-        self._portrait(X, Y, block, x + 196, y + 38, 72, 108, item.get("portrait"), dim=item.get("accepted") is False)
-        tx, tw = x + 16, 172  # text column, left of the portrait
+        self._portrait(X, Y, block, x + 184, y + 29, 84, 126, item.get("portrait"), dim=item.get("accepted") is False)
+        tx, tw = x + 12, 164  # text column, left of the portrait
         if self._recording is not None:
             self._recording.setdefault("b-name", []).append((name, tw, self.B_NAME, 2))
             return
@@ -740,7 +789,7 @@ class OverlayWindow:
         score_column = tw
         # Normal spacing; tighter when the block is tall (two-line name, Possible tag above the
         # statistics); as a last resort the score row may run under the portrait.
-        for name_h, role_h, gaps in ((32, 28, None), (30, 26, (4, 6))):
+        for name_h, role_h, gaps in ((self.LINE_BOX.get(font, 30), 28, None), (28, 26, (4, 6))):
             height = self._block_height(names, name_h, roles, role_h, score, 30, gaps)
             if height <= h - 16:
                 break
@@ -748,40 +797,54 @@ class OverlayWindow:
             score_column = w - 28
             score = self._score_fit(item, score_column)
             height = self._block_height(names, name_h, roles, role_h, score, 30, gaps)
-        self._draw_block(label, block, tx, y + (h - height) // 2, tw, names, font, name_h, roles, role_h, score, 30,
-                         score_column, gaps)
+        self._draw_block(label, block, tx, y + 8 + (h - 16 - height) // 2, tw, names, font, name_h, roles, role_h,
+                         score, 30, score_column, gaps)
 
-    def _crew_portrait_h(self, names_rows, tile_h, portrait_y, portrait_h, line_h=28, clear=8):
-        """Portrait height that leaves the name `clear` px above and below in the space under it."""
-        need = names_rows * line_h + 2 * clear
-        room = tile_h - portrait_y - portrait_h
-        return portrait_h - max(0, need - room)
+    C_W, C_H = 220, 184               # one crew tile for both styles (sol)
+    C_BAND, C_INSET = 36, 14          # job band; the portrait's inset on the left, top and bottom
+    C_PHOTO = (80, 120)               # (184 - 36 - 2 * 14) = 120 tall
+    C_TEXT = 220 - 14 - 80            # 126: the area right of the portrait, name centred in it
+    C_NAME = ("font25_title", "font12", "font10", "font20_title")
 
-    def _crew_names(self, crew, width):
-        """Line counts of the crew names of a row (in the font their group shares)."""
-        font = (self._group_font or {}).get("crew-name") or self.B_NAME[0]
-        return [min(2, len(self._lines(member["name"], width, font))) for member in crew]
-
-    def _crew_tile(self, X, Y, label, block, x, y, w, h, member, portrait, portrait_y, name_pad, portrait_h):
-        """Crew tile: job band, portrait centred, the name centred in the space under the portrait."""
+    def _crew_tile(self, X, Y, label, block, x, y, member):
+        """Crew tile, unlike a cast card: the job on a band across the top, the portrait on the
+        left and the name left-aligned beside it (sol). One 72x108 portrait on every tile."""
         b = self.BOTTOM
-        ph = portrait_h
-        pw = int(round(ph * 2 / 3.0))
-        block(x, y, w, 28, b["band"])
-        label(x + 8, y, w - 16, 28, " & ".join(member["jobs"]), self.B_SMALL, b["secondary"], self.CENTER)
-        self._portrait(X, Y, block, x + (w - pw) // 2, y + portrait_y, pw, ph, member.get("image"))
-        column = w - name_pad
+        block(x, y, self.C_W, self.C_BAND, b["band"])
+        label(x + 8, y + 4, self.C_W - 16, 28, " & ".join(member["jobs"]), "font10", b["primary"], self.CENTER,
+              exact=True)
+        pw, ph = self.C_PHOTO
+        self._portrait(X, Y, block, x + self.C_INSET, y + self.C_BAND + self.C_INSET, pw, ph, member.get("image"))
         if self._recording is not None:
-            self._recording.setdefault("crew-name", []).append((member["name"], column, self.B_NAME, 2))
+            self._recording.setdefault("crew-name", []).append((member["name"], self.C_TEXT, self.C_NAME, 2))
             return
-        font = (self._group_font or {}).get("crew-name") or self.B_NAME[0]
-        lines = self._lines(member["name"], column, font)
+        font = (self._group_font or {}).get("crew-name") or self.C_NAME[0]
+        lines = self._lines(member["name"], self.C_TEXT, font)
         if len(lines) > 2:
-            font, lines = self.fit_text(member["name"], column, self.B_NAME)
-        space_top = y + portrait_y + ph
-        top = space_top + (y + h - space_top - 28 * len(lines[:2])) // 2
-        for i, line in enumerate(lines[:2]):
-            label(x + name_pad // 2, top + 28 * i, column, 28, line, font, b["primary"], self.CENTER, exact=True)
+            font, lines = self.fit_text(member["name"], self.C_TEXT, self.C_NAME)
+        self._stack(label, x + self.C_INSET + pw, y + self.C_BAND, self.C_TEXT, self.C_H - self.C_BAND,
+                    [(lines[:2], font, b["primary"])])
+
+    def _crew_dock(self, X, Y, label, block, selectable, crew, page, pages, row, first_col):
+        """Credits dock (sol V2), the same in both styles: crew flush with the right margin in
+        film order, on a tint that runs to the screen edge. Returns its left edge (T)."""
+        b = self.BOTTOM
+        left = self._crew_left(len(crew))
+        pad = self.C_DOCK_PAD  # an edge-anchored corner (sol): 12 px left of and above the title and
+        block(left - pad, 852 - pad, 1920 - (left - pad), 1080 - (852 - pad), b["dock_tint"])  # tiles,
+        # then to the right and bottom screen edges, so it reads as part of the panel
+        self._section_title(label, left, 852, 30, "Crew", page, pages)
+        for slot, member in enumerate(crew):
+            x = left + slot * (self.C_W + self.B_GAP)
+            selectable("person", row, first_col + slot, x, 884, self.C_W, self.C_H, member.get("id"),
+                       member["name"], fill=b["crew"], focus_fill=b["crew_focus"], section="crew", slot=slot)
+            self._crew_tile(X, Y, label, block, x, 884, member)
+        return left - pad
+
+    C_DOCK_PAD = 12                   # Crew dock: 12 px left of and above its title and tiles
+
+    def _crew_left(self, count):
+        return 1856 - (self.C_W + self.B_GAP) * count
 
     def _bottom_empty(self, label, block, x, y, w, h):
         """Where the cast cards would be: says plainly that nobody was recognised (not selectable)."""
@@ -800,20 +863,19 @@ class OverlayWindow:
         label(tx, top + 41, tw, 30, second, self.B_SMALL, b["secondary"], exact=True)
 
     # -- faces style: design F2 "Arctic Slate / Split dock" -----------------
-    F_CARD_W, F_CARD_MAX, F_CARD_H, F_WIDEN = 254, 334, 128, 16
+    F_CARD_W, F_CARD_MAX, F_CARD_H, F_WIDEN = 202, 282, 138, 16  # compact; the 84x126 photo is the anchor
     F_PAD, F_MARGIN = 12, 48           # around faces; screen margin
     F_SLIDES = (0, -24, 24, -48, 48, -72, 72, -96, 96, -120, 120)
     F_MAX_CARDS = 3
-    F_DOCK_H, F_DOCK_H_NO_CREW = 192, 144  # crew tiles 176 high: portraits stay 48x72 with two-line names
-    F_TILE_W, F_TILE_H, F_TILE_GAP, F_TILE_X = 263, 176, 12, 760
-    F_HINT_W = 580
+    F_DOCK_H, F_DOCK_H_NO_CREW = 240, 144  # with crew: 12 px above the Crew title as below the tiles
 
     def _faces_dock_top(self):
         crew = self.merged_crew(self.result.get("crew"))
         return 1080 - (self.F_DOCK_H if crew else self.F_DOCK_H_NO_CREW)
 
-    F_LINE, F_WORD_MAX = 28, 420
-    F_GAPS = (4, 6)  # name->character, character->score: tighter than the bottom card (F2 is 128 high)
+    F_LINE, F_WORD_MAX = 30, 420
+    F_PHOTO = 98                       # 84 px portrait + 8 right inset + 6 gap
+    F_GAPS = (4, 6)  # compact card (sol)
 
     def _face_layout(self, person):
         """(w, h, name lines, role lines, score fit) of a face card. Name two lines at most, the
@@ -825,7 +887,7 @@ class OverlayWindow:
         options = self._role_options(person)
 
         def fit(w, roles_max):
-            column = w - 24 - (56 if portrait else 0)
+            column = w - 16 - (self.F_PHOTO if portrait else 0)
             names = self._lines(name, column, "font25_title")
             roles = self._role_lines(options, column)
             if len(names) > 2 or any(self._text_width(r, self.B_ROLE) > column for r in roles):
@@ -833,8 +895,8 @@ class OverlayWindow:
             if len(roles) > roles_max and not (len(roles) == 2 and len(names) == 1):
                 return None
             score = self._score_fit(person, column)
-            height = self._block_height(names, self.F_LINE, roles, 26, score, 26, self.F_GAPS)
-            return w, max(self.F_CARD_H, height + 10), names, roles, score
+            height = self._block_height(names, self.F_LINE, roles, 28, score, 30, self.F_GAPS)
+            return w, max(126, height) + 12, names, roles, score
 
         steps = list(range(self.F_CARD_W, self.F_CARD_MAX + 1, self.F_WIDEN))
         wide = list(range(self.F_CARD_MAX + self.F_WIDEN, self.F_WORD_MAX, self.F_WIDEN)) + [self.F_WORD_MAX]
@@ -843,12 +905,12 @@ class OverlayWindow:
                 layout = fit(w, roles_max)
                 if layout:
                     return layout
-        column = self.F_WORD_MAX - 24 - (56 if portrait else 0)
+        column = self.F_WORD_MAX - 16 - (self.F_PHOTO if portrait else 0)
         names = self.fit_text(name, column, ("font25_title",))[1][:2]
         roles = self._role_lines(options, column)
         score = self._score_fit(person, column)
-        height = self._block_height(names, self.F_LINE, roles, 26, score, 26, self.F_GAPS)
-        return self.F_WORD_MAX, max(self.F_CARD_H, height + 10), names, roles, score
+        height = self._block_height(names, self.F_LINE, roles, 28, score, 30, self.F_GAPS)
+        return self.F_WORD_MAX, max(126, height) + 12, names, roles, score
 
     def _place_cards(self):
         """One card spot per face, or None. Computed once per render; independent of the
@@ -886,7 +948,7 @@ class OverlayWindow:
 
     # -- face marker M2 "Fine Frame" -------------------------------------
     FRAME_GAP, FRAME_T, FRAME_EDGE = 4, 7, 2   # clear picture, whole frame, each dark rail (colour: 3)
-    MARK = {"accepted": "FF8AD6DA", "possible": "FFFFD498"}
+    MARK = {"accepted": "FF8AD6DA", "possible": "FFFFD498"}  # Arctic; the Colours setting replaces it
 
     def _frame_box(self, face):
         """Outer edge of the frame around a face (design units, whole pixels)."""
@@ -984,22 +1046,16 @@ class OverlayWindow:
         crew, page, pages = self._page("crew", self.merged_crew(self.result.get("crew")), self.B_CREW_N)
         top = self._faces_dock_top()
         block(0, top, 1920, 1080 - top, self._backdrop_colour())
-        label(72, top + 25, 92, 36, "X-RAY", "font30_title", b["primary"], exact=True)
-        self._buttons(label, selectable, 1, top + 25, ((168, 108), (284, 164), (456, 196)))
-        hint_w = self.F_HINT_W if crew else 1776
-        for i, line in enumerate(self._two_lines(self._hint_items(), hint_w)):
-            label(72, top + 74 + 30 * i, hint_w, 30, line, self.B_SMALL, b["secondary"])
+        # X-RAY, the buttons and two hint lines centred in the space left of the crew dock
+        right = self._crew_left(len(crew)) - self.C_DOCK_PAD if crew else 1920
+        group = 52 + 30 + 26  # X-RAY row, then two hint lines
+        left, y0 = right // 2 - 330, top + (1080 - top - group) // 2  # centred top to bottom
+        label(left, y0, 108, 36, "X-RAY", "font30_title", b["primary"], self.CENTER, exact=True)
+        self._buttons(label, selectable, 1, y0, ((left + 116, 128), (left + 252, 192), (left + 452, 208)))
+        for i, line in enumerate(self._two_lines(self._hint_items(), 660)):
+            label(left, y0 + 52 + 30 * i, 660, 26, line, self.B_SMALL, b["secondary"], self.CENTER)
         if crew:
-            block(663, top + 8, 2, self.F_TILE_H, b["rule"])
-            self._section_title(label, 676, top + 25, 36, "Crew", page, pages, below=True)
-            rows = max(self._crew_names(crew, self.F_TILE_W - 16))
-            portrait_h = self._crew_portrait_h(rows, self.F_TILE_H, 30, 72)
-            for slot, member in enumerate(crew):
-                x = self.F_TILE_X + slot * (self.F_TILE_W + self.F_TILE_GAP)
-                selectable("person", 1, 3 + slot, x, top + 8, self.F_TILE_W, self.F_TILE_H, member.get("id"),
-                           member["name"], fill=b["crew"], focus_fill=b["crew_focus"], section="crew", slot=slot)
-                self._crew_tile(X, Y, label, block, x, top + 8, self.F_TILE_W, self.F_TILE_H, member, (48, 72), 30, 16,
-                                portrait_h)
+            self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, 3)
         for col, (person, face, side, card, layout) in enumerate(placed):
             self._face_card(X, Y, label, block, selectable, col, card, person, layout)
             self.selectables[-1]["attach"] = side
@@ -1026,18 +1082,18 @@ class OverlayWindow:
         actor = person.get("actor", {})
         selectable("person", 0, col, x, y, w, h, actor.get("id"), actor.get("name", ""), fill=b["card"],
                    focus_fill=b["card_focus"])
-        tx, tw = x + 12, w - 24
+        tx, tw = x + 8, w - 16
         if self.settings.get("show_portrait") and person.get("portrait"):
-            self._portrait(X, Y, block, x + w - 60, y + (h - 72) // 2, 48, 72, person.get("portrait"),
+            self._portrait(X, Y, block, x + w - 92, y + (h - 126) // 2, 84, 126, person.get("portrait"),
                            dim=person.get("accepted") is False)
-            tw -= 56
-        height = self._block_height(names, self.F_LINE, roles, 26, score, 26, self.F_GAPS)
-        self._draw_block(label, block, tx, y + (h - height) // 2, tw, names, "font25_title", self.F_LINE,
-                         roles, 26, score, 26, gaps=self.F_GAPS)
+            tw -= self.F_PHOTO
+        height = self._block_height(names, self.F_LINE, roles, 28, score, 30, self.F_GAPS)
+        self._draw_block(label, block, tx, y + 6 + (h - 12 - height) // 2, tw, names, "font25_title", self.F_LINE,
+                         roles, 28, score, 30, gaps=self.F_GAPS)
 
     # -- all cast view ---------------------------------------------------
     # -- all cast view: design C1 (sol), 12 per page in a 6 x 2 grid ---------
-    A_TOP, A_TILE_W, A_TILE_H, A_COL, A_ROW, A_GRID_Y = 484, 276, 240, 300, 252, 580
+    A_TOP, A_TILE_W, A_TILE_H, A_COL, A_ROW, A_GRID_Y = 484, 344, 240, 358, 252, 580
     A_NAME = ("font30_title", "font25_title", "font12", "font10")  # bold first; regular only for a giant word
     A_ROLE = ("font12", "font10")
 
@@ -1056,9 +1112,18 @@ class OverlayWindow:
         return fonts[-1], self._wrap(options[-1], width, fonts[-1])
 
     def _wrap(self, text, width, font):
-        """Greedy word wrap; a single word wider than `width` keeps a line of its own."""
+        """Greedy word wrap; a single word wider than `width` is broken between letters."""
         lines = []
+        words = []
         for word in text.split():
+            while self._text_width(word, font) > width and len(word) > 1:
+                cut = len(word) - 1
+                while cut > 1 and self._text_width(word[:cut], font) > width:
+                    cut -= 1
+                words.append(word[:cut])
+                word = word[cut:]
+            words.append(word)
+        for word in words:
             if lines and self._text_width(lines[-1] + " " + word, font) <= width:
                 lines[-1] += " " + word
             else:
@@ -1091,7 +1156,7 @@ class OverlayWindow:
         label(184, top + 12, 128, 36, "All cast", self.B_SCORE, b["primary"], self.CENTER, exact=True)
         hint = self._hint()
         if pages > 1:
-            hint = "Left/Right: more \u00b7 " + hint
+            hint = "Left/Right: More \u00b7 " + hint
         label(330, top + 12, 1518, 36, hint, self.B_SMALL, b["secondary"], self.RIGHT)
         block(72, top + 56, 1776, 1, b["rule"])
         if not cast:
@@ -1103,26 +1168,20 @@ class OverlayWindow:
         label(72, top + 62, 600, 30, "Billing order", "font25_title", b["primary"])
         label(1248, top + 62, 600, 30, "Page {} of {} \u00b7 {}\u2013{} of {}".format(
             page + 1, pages, first + 1, first + len(shown), len(cast)), self.B_SCORE, b["secondary"], self.RIGHT)
-        column = self.A_TILE_W - 24
+        column = 204  # text left of the portrait (sol: photo and text side by side, both centred)
         for i, person in enumerate(shown):
-            row, col = divmod(i, 6)
+            row, col = divmod(i, self.A_COLS)
             x, y = 72 + self.A_COL * col, self.A_GRID_Y + self.A_ROW * row
             selectable("person", row, col, x, y, self.A_TILE_W, self.A_TILE_H, person.get("id"),
                        person.get("name", ""), fill=b["card"], focus_fill=b["card_focus"])
-            self._portrait(X, Y, block, x + 110, y + 8, 56, 84, person.get("image"))
+            self._portrait(X, Y, block, x + 228, y + 42, 104, 156, person.get("image"))
             if self._recording is not None:
                 continue
-            fit = column - 24  # bold text renders wider than measured: wrap before Kodi cuts it
-            font, names = self._two_line_fit([person.get("name", "")], fit, self.A_NAME)
-            step = 36 if len(names) <= 2 else 24
-            band = y + 96 + max(0, (72 - step * len(names)) // 2)
-            for k, line in enumerate(names[:3]):
-                label(x + 12, band + step * k, column, step, line, font, b["primary"], self.CENTER, exact=True)
-            font, roles = self._two_line_fit(self._cast_role_options(person), fit, self.A_ROLE)
-            step = 32 if len(roles) <= 2 else 22  # three lines only in the smallest font
-            band = y + 170 + max(0, (66 - step * len(roles)) // 2)
-            for k, line in enumerate(roles[:3]):
-                label(x + 12, band + step * k, column, step, line, font, b["secondary"], self.CENTER, exact=True)
+            fit = column - 12  # bold text renders wider than measured: wrap before Kodi cuts it
+            name_font, names = self._two_line_fit([person.get("name", "")], fit, self.A_NAME)
+            role_font, roles = self._two_line_fit(self._cast_role_options(person), fit, self.A_ROLE)
+            self._stack(label, x + 12, y + 12, column, 216,
+                        [(names[:3], name_font, b["primary"]), (roles[:3], role_font, b["secondary"])])
         finish(min(focus, len(shown) - 1))
 
     def _show_view(self, view, focus=0, page=0):
@@ -1271,10 +1330,11 @@ class OverlayWindow:
             return
         first = page * self.PAGE_SIZE
         count = len(self.cast[first:first + self.PAGE_SIZE])
-        rows = (count + 5) // 6
+        n = self.A_COLS
+        rows = (count + n - 1) // n
         row = min(row, rows - 1)
-        col = 0 if direction > 0 else min(5, count - 1 - row * 6)
-        self._show_view("cast", row * 6 + col, page)
+        col = 0 if direction > 0 else min(n - 1, count - 1 - row * n)
+        self._show_view("cast", row * n + col, page)
 
     def activate(self, on_select, on_closed, cast_loader=None):
         """Take key input while the panel is up, so a row can be chosen

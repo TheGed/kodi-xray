@@ -22,6 +22,7 @@ class Control:
         self.x, self.y, self.w, self.h = x, y, w, h
         self.text = args[0] if args and isinstance(args[0], str) and not args[0].endswith((".png", ".jpg")) else None
         self.font = kwargs.get("font")
+        self.align = kwargs.get("alignment", 0)
         self.color = kwargs.get("colorDiffuse") or kwargs.get("textColor")
         self.colors = [self.color]
         window = CURRENT[0]
@@ -153,7 +154,7 @@ RESULT = {
 
 def render(overlay, style, score="percentage"):
     window = overlay.OverlayWindow()
-    settings = {"panel_style": style, "match_score": score, "show_portrait": True, "show_character": True,
+    settings = {"colours": "arctic", "panel_style": style, "match_score": score, "show_portrait": True, "show_character": True,
                 "show_unknown": True, "face_outlines": True, "person_page": "pov", "key_name": "F5"}
     window.configure(dict(RESULT), None, settings)
     return window
@@ -224,7 +225,7 @@ def test_face_cards_never_cover_a_face(overlay):
 
 def test_close_up_falls_back_to_bottom(overlay):
     window = overlay.OverlayWindow()
-    settings = {"panel_style": "faces", "match_score": "percentage", "show_portrait": True, "show_character": True,
+    settings = {"colours": "arctic", "panel_style": "faces", "match_score": "percentage", "show_portrait": True, "show_character": True,
                 "show_unknown": False, "face_outlines": True, "person_page": "pov", "key_name": "F5"}
     close_up = dict(RESULT, people=[dict(RESULT["people"][0], bbox={"x": 0.05, "y": 0.05, "w": 0.9, "h": 0.8})])
     window.configure(close_up, None, settings)
@@ -234,7 +235,7 @@ def test_close_up_falls_back_to_bottom(overlay):
 @pytest.mark.parametrize("stored", ["faces", "compact", "nonsense"])
 def test_no_one_recognised_or_old_style_uses_bottom(overlay, stored):
     window = overlay.OverlayWindow()
-    settings = {"panel_style": stored, "match_score": "percentage", "show_portrait": True, "show_character": True,
+    settings = {"colours": "arctic", "panel_style": stored, "match_score": "percentage", "show_portrait": True, "show_character": True,
                 "show_unknown": True, "face_outlines": True, "person_page": "pov", "key_name": "F5"}
     window.configure(dict(RESULT, people=[]), None, settings)
     assert window.style == "bottom"
@@ -247,7 +248,7 @@ def test_no_one_recognised_or_old_style_uses_bottom(overlay, stored):
 @pytest.mark.parametrize("style", ["bottom", "faces"])
 def test_hint_always_names_the_resume_key(overlay, style):
     window = render(overlay, style)
-    assert any("F5: play" in t.text for t in labels(window))
+    assert any("F5: Play" in t.text for t in labels(window))
 
 
 # -- bottom style (design C1) ------------------------------------------------
@@ -277,7 +278,7 @@ def bottom(overlay, people, crew, score="percentage", unknown=0, window_class=No
     if window_class:
         window.window = window_class()
     CURRENT[0] = window
-    settings = {"panel_style": "bottom", "match_score": score, "show_portrait": True, "show_character": True,
+    settings = {"colours": "arctic", "panel_style": "bottom", "match_score": score, "show_portrait": True, "show_character": True,
                 "show_unknown": True, "face_outlines": False, "person_page": "pov", "key_name": "F5"}
     settings.update(extra)
     window.configure({"source": "screen", "unknown_faces": unknown, "people": people, "crew": crew},
@@ -340,11 +341,30 @@ def test_bottom_empty_state_is_not_selectable(overlay):
     assert "Crew" not in [t.text for t in labels(alone)]
 
 
-def test_bottom_fewer_people_crew_follows_the_cast_used(overlay):
+def test_bottom_crew_sits_on_the_right_dock_in_film_order(overlay):
     window = bottom(overlay, C1_CAST[:1], C1_CREW[:2])
     crew_cards = [e for e in cards(window) if e["section"] == "crew"]
-    assert crew_cards[0]["x"] == 72 + 280 + 32
-    assert [t for t in labels(window) if t.text == "Crew"][0].x == 72 + 280 + 32
+    assert [e["x"] for e in crew_cards] == [1400, 1628] and crew_cards[-1]["x"] + 220 == 1848
+    assert [e["name"] for e in crew_cards] == [m["name"] for m in window.merged_crew(C1_CREW[:2])]
+    assert [t for t in labels(window) if t.text == "Crew"][0].x == 1400
+    tint = [c for c in window.window.controls if "992A3650" in c.colors]
+    # a corner sheet: 12 px left of and above the Crew title and tiles, then to the screen edges
+    assert len(tint) == 1 and (tint[0].x, tint[0].y) == (1400 - 12, 852 - 12)
+    assert tint[0].x + tint[0].w == 1920 and tint[0].y + tint[0].h == 1080
+
+
+def test_bottom_full_row_keeps_its_place_on_the_dock(overlay):
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    crew_cards = [e for e in cards(window) if e["section"] == "crew"]
+    assert [e["x"] for e in crew_cards] == [944, 1172, 1400, 1628]
+
+
+@pytest.mark.parametrize("name", ["estuary", "arctic", "violet", "pine"])
+def test_every_palette_defines_every_colour_and_estuary_is_the_default(overlay, name):
+    window = overlay.OverlayWindow
+    assert len(window.PALETTES[name]) == len(window.PALETTE_TOKENS)
+    assert all(len(c) == 8 for c in window.PALETTES[name])
+    assert window.BOTTOM["focus"] == "FF12A0C7"  # Estuary's own focus blue
 
 
 def press(window, overlay, *keys):
@@ -394,7 +414,8 @@ def test_bottom_colours_opaque_except_backdrop(overlay, scene):
         window._select(index)
     colours = [c for control in window.window.controls for c in control.colors if c]
     translucent = [c for c in colours if not c.upper().startswith("FF")]
-    assert translucent == ["E6111B24"]  # the backdrop at the default 90 % opacity
+    # the backdrop at the default 90 % opacity, and the Crew dock tint when there is crew
+    assert set(translucent) <= {"E6111B24", "992A3650"} and "E6111B24" in translucent
 
 
 def test_bottom_focus_frame_and_fill(overlay):
@@ -411,7 +432,7 @@ def test_bottom_focus_frame_and_fill(overlay):
 def test_measuring_pass_creates_no_controls(overlay, style):
     window = overlay.OverlayWindow()
     CURRENT[0] = window
-    settings = {"panel_style": style, "match_score": "percentage", "show_portrait": True, "show_character": True,
+    settings = {"colours": "arctic", "panel_style": style, "match_score": "percentage", "show_portrait": True, "show_character": True,
                 "show_unknown": True, "face_outlines": True, "person_page": "pov", "key_name": "F5"}
     window.configure(dict(RESULT), None, settings)
     assert CREATED and not any(CREATED)
@@ -494,7 +515,7 @@ THREE = [face_person("Jessica Chastain", (300, 200, 200, 250), pid=1),
 def faces(overlay, people, crew=C1_CREW, unknown_boxes=None, **extra):
     window = overlay.OverlayWindow()
     CURRENT[0] = window
-    settings = {"panel_style": "faces", "match_score": "percentage", "show_portrait": True, "show_character": True,
+    settings = {"colours": "arctic", "panel_style": "faces", "match_score": "percentage", "show_portrait": True, "show_character": True,
                 "show_unknown": True, "face_outlines": False, "person_page": "pov", "key_name": "F5"}
     settings.update(extra)
     result = {"source": "screen", "unknown_faces": len(unknown_boxes or []), "people": people, "crew": crew}
@@ -529,7 +550,7 @@ def test_faces_cards_clear_every_face_card_and_the_dock(overlay, people):
     for i, card in enumerate(rects):
         assert 48 <= card[0] and card[0] + card[2] <= 1872 and 48 <= card[1]
         assert card[1] + card[3] <= window._faces_dock_top()
-        assert 254 <= card[2] <= 334 and card[3] == 128
+        assert 202 <= card[2] <= 420 and card[3] >= 138  # wider than 282 only when the text needs it
         own = next(j for j, p in enumerate(people) if p["actor"]["name"] == cards[i]["name"])
         for j, b in enumerate(boxes):  # its own face: the card only meets the frame (4 + 7 px)
             assert not hit(card, padded(b, 11 if j == own else 12)), (card, b)
@@ -655,7 +676,7 @@ def test_bottom_outlines_use_the_same_frame(overlay):
 def test_faces_dock_capacity_paging_and_no_crew(overlay):
     window = faces(overlay, F2, crew=MORE_CREW)
     tiles = [e for e in window.selectables if e.get("section") == "crew"]
-    assert [e["x"] for e in tiles] == [760, 1035, 1310, 1585] and {e["w"] for e in tiles} == {263}
+    assert [e["x"] for e in tiles] == [944, 1172, 1400, 1628] and {e["w"] for e in tiles} == {220}
     assert "1/2" in [t.text for t in labels(window)]
     window._select(window.selectables.index(tiles[-1]))
     assert press(window, overlay, "R")["name"] == "Simon Kinberg"
@@ -664,7 +685,7 @@ def test_faces_dock_capacity_paging_and_no_crew(overlay):
     bare = faces(overlay, F2, crew=[])
     texts = [t.text for t in labels(bare)]
     assert "Crew" not in texts and bare._faces_dock_top() == 1080 - 144
-    hints = [t for t in labels(bare) if "play" in t.text or "Back" in t.text]
+    hints = [t for t in labels(bare) if "Play" in t.text or "Back" in t.text]
     assert len(hints) == 2 and all(t.y >= 936 for t in hints)
 
 
@@ -721,7 +742,9 @@ def test_bottom_text_block_is_centred_without_reserved_lines(overlay):
     assert role.y == name.y + name.h + 6  # no empty second name line
     texts = labels(window)
     assert "…" not in "".join(t.text for t in texts)
-    assert {t.font for t in texts if t.text in ("Ed Helms", "Christopher", "Mintz-Plasse")} == {"font25_title"}
+    cast_names = [t for t in card_texts(window, dict(x=72, y=884, w=856, h=184))
+                  if t.text in ("Ed Helms", "Christopher", "Mintz-Plasse")]
+    assert len({t.font for t in cast_names}) == 1  # one name font for the cast row
 
 
 def test_faces_text_block_is_centred(overlay):
@@ -739,19 +762,35 @@ def portrait_of(window, tile):
 
 @pytest.mark.parametrize("style", ["bottom", "faces"])
 @pytest.mark.parametrize("crew", [C1_CREW[:2], C1_CREW])
-def test_crew_name_centred_under_the_portrait(overlay, style, crew):
+def test_crew_tile_photo_and_text_are_centred(overlay, style, crew):
     window = bottom(overlay, C1_CAST, crew) if style == "bottom" else faces(overlay, F2, crew=crew)
     tiles = [e for e in window.selectables if e.get("section") == "crew"]
-    sizes = set()
     for tile in tiles:
         photo = portrait_of(window, tile)
-        sizes.add((photo.w, photo.h))
-        space_top, space_bottom = photo.y + photo.h, tile["y"] + tile["h"]
-        texts = card_texts(window, dict(tile, y=space_top, h=space_bottom - space_top))
+        body_mid = tile["y"] + 36 + (tile["h"] - 36) / 2.0  # below the job band
+        assert (photo.w, photo.h) == (80, 120)  # one size on every tile
+        inset = photo.x - tile["x"]  # the same gap on the left, above and below the photo
+        assert inset == photo.y - (tile["y"] + 36) == tile["y"] + tile["h"] - (photo.y + photo.h) == 14
+        area = dict(tile, x=photo.x + photo.w, w=tile["x"] + tile["w"] - photo.x - photo.w, y=tile["y"] + 36, h=148)
+        texts = card_texts(window, area)
         top, bottom_ = min(t.y for t in texts), max(t.y + t.h for t in texts)
-        assert abs((top + bottom_) / 2.0 - (space_top + space_bottom) / 2.0) <= 2, tile["name"]
-        assert top - space_top >= 8, tile["name"]
-    assert len(sizes) == 1  # one photo size per row
+        assert abs((top + bottom_) / 2.0 - body_mid) <= 1, tile["name"]
+        for t in texts:  # centred left-right in the area beside the photo, never cut
+            assert (t.x, t.w) == (area["x"], area["w"]) and t.align & 2
+            assert window._text_width(t.text, t.font) <= t.w + 1, t.text
+        band = card_texts(window, dict(tile, h=36))
+        assert [t.text for t in band] in (["Director"], ["Writer"], ["Director & Writer"])
+
+
+def test_director_and_writer_is_one_tile_with_both_jobs_on_its_band(overlay):
+    crew = [crew_member("Taika Waititi", "Director", 20), crew_member("Taika Waititi", "Writer", 20),
+            crew_member("Andy Weir", "Writer", 13)]
+    for window in (bottom(overlay, C1_CAST, crew), faces(overlay, F2, crew=crew)):
+        tiles = [e for e in window.selectables if e.get("section") == "crew"]
+        assert [e["name"] for e in tiles] == ["Taika Waititi", "Andy Weir"]
+        band = card_texts(window, dict(tiles[0], h=36))
+        assert [t.text for t in band] == ["Director & Writer"]
+        assert window._text_width("Director & Writer", band[0].font) <= band[0].w
 
 
 ROLES = ["Mitch Henderson", "Commander Melissa Lewis", "Dr. Vincent Kapoor / NASA Director of Mars Missions"]
@@ -887,9 +926,9 @@ def test_faces_dock_crew_portraits_keep_full_size_with_two_line_names(overlay):
     crew = [dict(c) for c in C1_CREW]
     window = faces(overlay, F2, crew=crew)
     tops = [e for e in window.selectables if e.get("section") == "crew"]
-    assert tops and all(e["h"] == 176 for e in tops)
-    assert window._faces_dock_top() == 1080 - 192
-    assert window._crew_portrait_h(2, 176, 30, 72) == 72
+    assert tops and all((e["w"], e["h"], e["y"]) == (220, 184, 884) for e in tops)  # as in Bottom
+    assert window._faces_dock_top() == 852 - 12  # 12 px above the Crew title, as below the tiles
+    assert all((portrait_of(window, e).w, portrait_of(window, e).h) == (80, 120) for e in tops)
 
 
 def test_focused_face_card_has_one_outline_where_it_meets_the_frame(overlay):
@@ -922,13 +961,14 @@ def test_all_cast_never_cuts_names_or_characters(overlay):
     for t in texts:
         assert window._text_width(t.text, t.font) <= t.w + 1, t.text
     joined = " ".join(t.text for t in texts)
-    for person in LONG_CAST[:12]:
-        assert all(word in joined for word in person["name"].split())
+    letters = "".join(t.text for t in texts).replace(" ", "")
+    for person in LONG_CAST[:10]:
+        assert person["name"].replace(" ", "") in letters  # whole, a giant word broken between letters
     assert "Teddy\"" in joined and "Sanders" in joined
     hint = next(t.text for t in texts if "Back:" in t.text)
-    assert "Back: return to X-Ray" in hint and "Back: close" not in hint and hint.startswith("Left/Right: more")
+    assert "Back: Return to X-Ray" in hint and "Back: Close" not in hint and hint.startswith("Left/Right: More")
     tiles = [e for e in window.selectables if e["kind"] == "person"]
-    assert len(tiles) == 12 and all(e["y"] + e["h"] <= 1080 for e in tiles)
+    assert len(tiles) == 10 and all(e["y"] + e["h"] <= 1080 and e["x"] + e["w"] <= 1848 for e in tiles)
     for i, a in enumerate(texts):
         for b in texts[i + 1:]:
             assert not overlaps(a, b), (a.text, b.text)

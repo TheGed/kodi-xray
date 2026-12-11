@@ -88,6 +88,7 @@ class Controller:
             "panel_style": self.addon.getSetting("panel_style") or "bottom",
             "match_score": self.addon.getSetting("match_score") or "percentage",
             "panel_opacity": self._int_setting("panel_opacity", 90, 50, 100),
+            "colours": self.addon.getSetting("colours") or "estuary",
             "show_character": self._bool_setting("show_character", True),
             "show_portrait": self._bool_setting("show_portrait", False),
             "show_unknown": self._bool_setting("show_unknown", False),
@@ -354,7 +355,7 @@ class Controller:
         if now - self._browse_at < 0.5 or xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
             return
         self._browse_at = now
-        if xbmc.getCondVisibility("Window.IsMediaWindow"):
+        if xbmc.getCondVisibility("Window.IsMedia"):
             match = self.PLUGIN.match(xbmc.getInfoLabel("Container.FolderPath"))
             self.last_plugin = match.group(1).lower() if match else None
             return
@@ -553,6 +554,7 @@ class Controller:
     def _notify(self, message, warning=False, duration=None):
         icon = xbmcgui.NOTIFICATION_WARNING if warning else xbmcgui.NOTIFICATION_INFO
         duration = duration or (3000 if warning else 1800)
+        xbmc.log("Kodi X-Ray: toast: {}".format(message), xbmc.LOGINFO)  # what the user saw, for support
         xbmcgui.Dialog().notification("Kodi X-Ray", message, icon, duration, False)
 
     def manual_trigger(self):
@@ -699,10 +701,14 @@ class Controller:
         """TMDb Helper: the person's films and shows (works with any skin)."""
         if self._missing("plugin.video.themoviedb.helper", "TMDb Helper"):
             return
-        if not (person_id and str(person_id).startswith("tmdb:")):
+        params = {"info": "stars_in_both", "tmdb_type": "person"}
+        if person_id and str(person_id).startswith("tmdb:"):
+            params["tmdb_id"] = str(person_id)[5:]
+        elif name:  # library cast has no TMDb id: TMDb Helper looks the name up itself
+            params["query"] = name
+        else:
             self._notify("No TMDb id for {}".format(name), warning=True)
             return
-        params = {"info": "stars_in_both", "tmdb_type": "person", "tmdb_id": str(person_id)[5:]}
         self._open_videos("plugin://plugin.video.themoviedb.helper/?" + urllib.parse.urlencode(params),
                           "plugin://plugin.video.themoviedb.helper")
 

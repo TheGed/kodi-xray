@@ -459,3 +459,31 @@ def test_prereleases_are_skipped(kodi, monkeypatch):
 
     monkeypatch.setattr(engine.urllib.request, "urlopen", lambda *_a, **_k: Response(json.dumps(releases).encode()))
     assert engine.latest_release(asset)[0] == "engine-v9"
+
+
+# -- person pages: library cast has kodi: ids, every app must still open ---------
+
+def test_tmdb_helper_opens_library_cast_by_name(service, kodi, monkeypatch):
+    c = service
+    opened = []
+    monkeypatch.setattr(c, "_open_videos", lambda url, prefix: opened.append(url))
+    kodi.true.add("System.HasAddon(plugin.video.themoviedb.helper)")
+    c._open_in_tmdbhelper("kodi:0123abcd", "Chiwetel Ejiofor")
+    c._open_in_tmdbhelper("tmdb:5294", "Chiwetel Ejiofor")
+    assert opened[0].endswith("tmdb_type=person&query=Chiwetel+Ejiofor")
+    assert opened[1].endswith("tmdb_type=person&tmdb_id=5294")
+    assert not kodi.toasts
+
+
+def test_browsing_an_add_on_root_is_remembered(service, kodi, monkeypatch):
+    """Kodi has Window.IsMedia (not IsMediaWindow); at an add-on's root the focused
+    item is ".." with the path "plugin://", so only the folder path names the add-on."""
+    c = service
+    xbmc = sys.modules["xbmc"]
+    labels = {"Container.FolderPath": "plugin://plugin.video.pov/", "ListItem.FolderPath": "plugin://"}
+    monkeypatch.setattr(xbmc, "getInfoLabel", lambda name: labels.get(name, ""))
+    kodi.true.discard("Window.IsActive(fullscreenvideo)")
+    kodi.true.add("Window.IsMedia")
+    c.last_plugin, c._browse_at = "plugin.video.themoviedb.helper", 0.0
+    c._track_browsing()
+    assert c.last_plugin == "plugin.video.pov"

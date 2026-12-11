@@ -156,6 +156,19 @@
           <constraints><minimum>50</minimum><step>5</step><maximum>100</maximum></constraints>
           <control type="slider" format="percentage"><popup>false</popup></control>
         </setting>
+        <setting id="colours" type="string" label="32129" help="32130">
+          <level>0</level>
+          <default>estuary</default>
+          <constraints>
+            <options>
+              <option label="32131">estuary</option>
+              <option label="32133">violet</option>
+              <option label="32134">pine</option>
+              <option label="32132">oxblood</option>
+            </options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
         <setting id="face_outlines" type="boolean" label="32032" help="32117"><level>1</level><default>false</default><control type="toggle"/></setting>
         <setting id="show_actor" type="boolean" label="32028" help="32098"><level>4</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_character" type="boolean" label="32029" help="32099"><level>0</level><default>true</default><control type="toggle"/></setting>
