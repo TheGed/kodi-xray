@@ -388,6 +388,28 @@ def test_archive_with_links_is_refused(download, kind):
     assert (download["live"] / "xray-engine").read_text() == "old"
 
 
+@pytest.mark.parametrize("target", ["../../etc/passwd", "../../outside.so"])
+def test_archive_with_a_link_out_of_the_engine_is_refused(download, target):
+    link = tarfile.TarInfo("xray-engine/_internal/lib.so")
+    link.type, link.linkname = tarfile.SYMTYPE, target
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine"), (link, None)])
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "error" and "unsafe archive" in message
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+def test_archive_with_pyinstaller_library_links_installs(download):
+    """The real engine build links _internal/lib.so to pkg.libs/lib.so (engine-v6 has 17)."""
+    link = tarfile.TarInfo("xray-engine/_internal/libz.so")
+    link.type, link.linkname = tarfile.SYMTYPE, "numpy.libs/libz.so"
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new"),
+                                    file_member("xray-engine/_internal/numpy.libs/libz.so", b"lib"), (link, None)])
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "installed", message
+    assert (download["live"] / "xray-engine").read_bytes() == b"new"
+    assert (download["live"] / "_internal" / "libz.so").read_bytes() == b"lib"
+
+
 def test_failed_rename_rolls_the_old_engine_back(download, monkeypatch):
     engine = download["engine"]
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])

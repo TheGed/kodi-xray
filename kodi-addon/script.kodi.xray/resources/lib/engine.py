@@ -492,8 +492,17 @@ def download_engine(progress=None, force=False):
             for member in archive.getmembers():
                 if member.name.startswith(("/", "..")) or ".." in member.name.split("/"):
                     raise RuntimeError("unsafe archive")
-                if member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                    raise RuntimeError("unsafe archive (links or special files)")
+                if member.issym():
+                    # PyInstaller links bundled libraries (lib.so -> pkg.libs/lib.so): allowed
+                    # only as relative links that stay inside the engine folder.
+                    import posixpath
+
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))
+                    if member.linkname.startswith("/") or not resolved.startswith("xray-engine/"):
+                        raise RuntimeError("unsafe archive (a link points outside the engine)")
+                    continue
+                if member.islnk() or not (member.isfile() or member.isdir()):
+                    raise RuntimeError("unsafe archive (hard links or special files)")
             archive.extractall(staging)
         new = os.path.join(staging, "xray-engine")
         if not os.path.isdir(new):
