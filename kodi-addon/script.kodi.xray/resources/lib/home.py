@@ -15,7 +15,7 @@ import xbmcgui
 
 from .engine import default_engine_path, engine_asset, internal_supported
 from . import maintenance, updates
-from .keymap import assign_key, current_key
+from .keymap import current_key
 
 HELP = (
     "Play a film or episode. Press your X-Ray button ({key}) to see who\u2019s on screen. "
@@ -122,21 +122,29 @@ def finish_setup(addon, step):
         xbmc.sleep(1500)
 
 
+MENU_ROWS = 5  # Estuary's select dialog shows five detailed rows (630 px list, 125 px rows): no scrolling
+
+
+def menu_rows(step, status, key, storage, version):
+    """The start page rows (owner, 2026-12-12: no scrolling). The X-Ray button is set in
+    Settings \u2192 Playback; the help row says which button it is."""
+    return [
+        ("setup" if step else "status", "Finish Setup" if step else "Status", status),
+        ("help", "How to Use X-Ray", "Press {} while a video plays.".format(key) if key
+         else "Set your X-Ray button in Settings \u2192 Playback."),
+        ("settings", "Settings", "Change recognition, controls or the panel."),
+        ("storage", "Storage", storage),
+        ("updates", "Check for Updates", "Installed {} \u00b7 Kodi installs updates.".format(version)),
+    ]
+
+
 def show():
     while True:
         addon = xbmcaddon.Addon()
         icon = addon.getAddonInfo("icon")
         step, status = check(addon)
         key = current_key()
-        rows = [
-            ("setup" if step else "status", "Finish setup" if step else "Status", status),
-            ("key", "X-Ray button: {}".format(key or "Not set"), "Choose a remote button or keyboard key."),
-            ("help", "How to use X-Ray", "See who\u2019s on screen while you watch."),
-            ("settings", "Settings", "Change recognition, controls or the panel."),
-            ("storage", "Storage", maintenance.summary()),
-            ("updates", "Check for Updates",
-             "Installed {} \u00b7 Kodi installs updates.".format(addon.getAddonInfo("version"))),
-        ]
+        rows = menu_rows(step, status, key, maintenance.summary(), addon.getAddonInfo("version"))
         items = []
         for _id, label, label2 in rows:
             item = xbmcgui.ListItem(label, label2)
@@ -148,10 +156,6 @@ def show():
         choice = rows[index][0]
         if choice == "setup":
             finish_setup(addon, step)
-        elif choice == "key":
-            assign_key()
-            if current_key():
-                xbmcgui.Dialog().ok("Kodi X-Ray", "Play a film or episode, then press {}.".format(current_key()))
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":

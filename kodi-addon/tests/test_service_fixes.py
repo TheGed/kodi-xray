@@ -845,3 +845,14 @@ def test_check_for_updates_without_the_repository_or_internet(updater, kodi):
     assert "Install the Kodi X-Ray Repository" in updater["ok"][0]
     updater["served"] = None
     assert updater["updates"].run() is False and "Can\u2019t reach the update server" in updater["ok"][1]
+
+
+def test_start_page_fits_without_scrolling(kodi):
+    """Owner, 2026-12-12: Check for Updates made the start page scroll; it keeps five rows."""
+    home = importlib.import_module("resources.lib.home")
+    rows = home.menu_rows(None, "Ready", "F4", "120 MB", "0.9.16")
+    assert len(rows) == home.MENU_ROWS == 5
+    assert [r[1] for r in rows] == ["Status", "How to Use X-Ray", "Settings", "Storage", "Check for Updates"]
+    assert rows[1][2] == "Press F4 while a video plays." and "0.9.16" in rows[4][2]
+    rows = home.menu_rows("key", "Add your TMDb key.", None, "", "0.9.16")
+    assert rows[0][:2] == ("setup", "Finish Setup") and "Settings \u2192 Playback" in rows[1][2]
