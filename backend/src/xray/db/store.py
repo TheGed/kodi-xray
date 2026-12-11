@@ -428,7 +428,7 @@ class Database:
                 (media_id, model_id, model_version),
             ).fetchone()[0]
             queued = connection.execute(
-                "SELECT COUNT(*) FROM gallery_jobs WHERE media_id=? AND state!='done'", (media_id,)
+                "SELECT COUNT(*) FROM gallery_jobs WHERE media_id=? AND state IN ('queued','running')", (media_id,)
             ).fetchone()[0]
         return int(ready), int(queued)
 

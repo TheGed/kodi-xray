@@ -299,11 +299,11 @@ msgid "Change the panel’s appearance."
 msgstr ""
 
 msgctxt "#32104"
-msgid "Draw boxes around detected faces."
+msgid "Draw a box and the score around each recognised face (for testing)."
 msgstr ""
 
 msgctxt "#32105"
-msgid "Record extra troubleshooting details."
+msgid "Write every recognition result to the Kodi log (for testing)."
 msgstr ""
 
 msgctxt "#32106"

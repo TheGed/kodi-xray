@@ -102,7 +102,7 @@
     </category>
     <category id="display" label="32087">
       <group id="1" label="32094">
-        <setting id="show_actor" type="boolean" label="32028" help="32098"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="show_actor" type="boolean" label="32028" help="32098"><level>4</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_character" type="boolean" label="32029" help="32099"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_portrait" type="boolean" label="32030" help="32100"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_crew" type="boolean" label="32034" help="32101"><level>0</level><default>true</default><control type="toggle"/></setting>

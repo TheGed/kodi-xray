@@ -101,7 +101,6 @@ class Controller:
 
         def ready():
             if ENGINE.wait_ready():
-                self._notify("Engine ready", duration=1500)
                 if active_video_player_id() is not None:
                     self.session_start()
             else:
@@ -180,8 +179,10 @@ class Controller:
                     self._notify("Face recognition unavailable", warning=True)
                 else:
                     HOME.setProperty("XRay.Ready", "true")
-                    total = (result or {}).get("gallery_ready", 0) + (result or {}).get("gallery_queued", 0)
-                    self._notify("Ready · {} cast".format(total) if total else "Ready")
+                    queued = (result or {}).get("gallery_queued", 0)
+                    if queued:
+                        # Only when photos are really being fetched (first time for a title).
+                        self._notify("Getting cast photos ({})…".format(queued), duration=3000)
                 continue
             if generation != self.generation or not xbmc.getCondVisibility("Player.Paused"):
                 continue
@@ -425,6 +426,11 @@ class Controller:
                 timeout = max(settings["timeout"], 30) if kind == "session" else settings["timeout"]
                 api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
                 result = api.post(path, payload)
+                if kind == "xray" and self._bool_setting("debug_logging", False):
+                    xbmc.log("Kodi X-Ray: result {} people, {} unknown, {} ms: {}".format(
+                        len(result.get("people", [])), result.get("unknown_faces", 0), result.get("latency_ms"),
+                        [(p.get("actor", {}).get("name"), p.get("similarity"), p.get("accepted"))
+                         for p in result.get("people", [])]), xbmc.LOGINFO)
                 if kind == "xray" and settings["show_portrait"]:
                     self._add_portraits(api, result, settings["portrait_cache_max"])
                 self.results.put((kind, generation, result, None))
@@ -589,7 +595,8 @@ def run_service():
         xbmc.log("Kodi X-Ray: default key not installed: {}".format(exc), xbmc.LOGWARNING)
     controller.start_engine()
     try:
-        if active_video_player_id() is not None:
+        # In internal mode the engine thread starts the session once it answers.
+        if active_video_player_id() is not None and controller.engine_mode() != "internal":
             controller.session_start()
             if xbmc.getCondVisibility("Player.Paused"):
                 controller.pause()

@@ -88,7 +88,9 @@ class OverlayWindow:
         if requested_mode == "inline" and not nonlinear:
             use_side = False
         if use_side:
-            self._render_side_panel(people, self.result.get("unknown_faces", 0), width, height)
+            self._render_side_panel(people, unknown, width, height)
+            if self.settings.get("debug"):
+                self._render_face_boxes(people, width, height)
             return
         self._render_crew(width, height)
         frame = self.result.get("frame", {"width": 1920, "height": 1080})
@@ -344,7 +346,7 @@ class OverlayWindow:
                     colour = c["possible"]
                 label(x + 180, 652, 88, 22, "{}%".format(int(similarity * 100)), "font12", colour, self.RIGHT)
             label(x + 12, 755, 252, 38, name, "font30_title", c["primary"], self.CENTER)
-            roles = " / ".join(person.get("roles", []))
+            roles = " / ".join(person.get("roles", [])) if self.settings.get("show_character", True) else ""
             if roles:
                 label(x + 12, 793, 252, 30, roles, "font12", c["secondary"], self.CENTER)
         if crew:
@@ -501,10 +503,29 @@ class OverlayWindow:
                 self.close()
         elif action_id in self.ACTION_PLAY_PAUSE:
             self.close()
-            xbmc.Player().pause()
+            # Kodi often handles Play itself as well; pause() toggles, so only
+            # resume if playback is still paused a moment later.
+            xbmc.sleep(250)
+            if xbmc.getCondVisibility("Player.Paused"):
+                xbmc.Player().pause()
         elif action_id == self.ACTION_STOP:
             self.close()
             xbmc.Player().stop()
+
+    def _render_face_boxes(self, people, width, height):
+        """Face outlines for the bottom panel (screen captures map 1:1 onto the GUI)."""
+        color = self.PANEL["focus"]
+        for person in people:
+            box = person.get("bbox")
+            if not box:
+                continue
+            x, y = int(box["x"] * width), int(box["y"] * height)
+            w, h = max(4, int(box["w"] * width)), max(4, int(box["h"] * height))
+            for rect in ((x, y, w, 3), (x, y + h - 3, w, 3), (x, y, 3, h), (x + w - 3, y, 3, h)):
+                self._add(xbmcgui.ControlImage(*rect, self.white_texture, colorDiffuse=color))
+            text = "{} {:.0f}%".format(person.get("actor", {}).get("name", ""), person.get("similarity", 0) * 100)
+            self._add(xbmcgui.ControlLabel(x, max(0, y - 30), max(w, 320), 28, text, font="font12",
+                                           textColor=color))
 
     def _render_debug(self, placements, width, height):
         for placement in placements:

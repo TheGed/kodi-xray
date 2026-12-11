@@ -299,12 +299,12 @@ msgid "Change the panel’s appearance."
 msgstr "Change the panel’s appearance."
 
 msgctxt "#32104"
-msgid "Draw boxes around detected faces."
-msgstr "Draw boxes around detected faces."
+msgid "Draw a box and the score around each recognised face (for testing)."
+msgstr "Draw a box and the score around each recognised face (for testing)."
 
 msgctxt "#32105"
-msgid "Record extra troubleshooting details."
-msgstr "Record extra troubleshooting details."
+msgid "Write every recognition result to the Kodi log (for testing)."
+msgstr "Write every recognition result to the Kodi log (for testing)."
 
 msgctxt "#32106"
 msgid "Current X-Ray button"
