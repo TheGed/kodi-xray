@@ -798,7 +798,22 @@ class OverlayWindow:
         key = self._key_prefix(index)
         kw = int(self._text_width(key, self.KEY_FONT)) + 6 if key else 0
         edge = 4 if self._has_edge(index) else 0
-        return edge + 14 + kw + int(self._text_width(text, "font12")) + 18
+        pad = self.BOX_STEPS[self._box_step()][0]
+        return edge + pad + kw + int(self._text_width(text, "font12"))
+
+    # (padding inside a box, gap between boxes): normal, then two squeezes for a long header row
+    BOX_STEPS = ((32, 8), (22, 8), (16, 4))
+
+    def _box_step(self):
+        return getattr(self, "_tight_boxes", 0) or 0
+
+    def _fit_boxes(self, room):
+        """The first box step whose row fits in `room` (the last one if none does)."""
+        for step in range(len(self.BOX_STEPS)):
+            self._tight_boxes = step
+            if self._buttons_width() <= room:
+                return step
+        return step
 
     def _key_box_text(self, label, block, index, x, y, w, text, colour):
         """F keys: "F1:" before the label; colour buttons: the coloured left edge. Centred."""
@@ -822,7 +837,8 @@ class OverlayWindow:
                 "Score: " + ("On" if self._score_on() else "Off"), "Play")
 
     def _buttons_width(self):
-        return sum(self._box_width(i, t) for i, t in enumerate(self._button_texts())) + 8 * 3
+        gap = self.BOX_STEPS[self._box_step()][1]
+        return sum(self._box_width(i, t) for i, t in enumerate(self._button_texts())) + gap * 3
 
     def _buttons(self, label, selectable, row, y, x, block):
         """All cast, Style, Score, Play: reachable with the arrows and OK, or F1-F4 / the colour
@@ -832,8 +848,8 @@ class OverlayWindow:
             w = self._box_width(col, text)
             selectable(kind, row, col, x, y, w, 36, fill=b["crew"], focus_fill=b["crew_focus"])
             self._key_box_text(label, block, col, x, y, w, text, self.PANEL["brand"] if kind == "play" else b["primary"])
-            x += w + 8
-        return x - 8
+            x += w + self.BOX_STEPS[self._box_step()][1]
+        return x - self.BOX_STEPS[self._box_step()][1]
 
     def _bottom_header(self, label, selectable, block, rule_end=1848, y=808, crew=0):
         """X-RAY, Back, the three buttons, key hints right, a thin rule below (it stops before the
@@ -841,7 +857,15 @@ class OverlayWindow:
         b = self.BOTTOM
         label(72, y, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
         back, right = self._key_pairs()
-        x = self._key_hints(label, block, [back], 184, y) + 24
+        # The row stops 16 px before the Crew dock. Too long for that (four crew, F4: Play, Episode
+        # Cast), Back: Close joins the hints over the dock and the buttons follow X-RAY.
+        limit = self._crew_left(crew) - self.C_DOCK_PAD - 16 if crew else 1848
+        self._tight_boxes = 0
+        if 184 + self._pairs_width([back]) + 24 + self._buttons_width() <= limit:
+            x = self._key_hints(label, block, [back], 184, y) + 24
+        else:
+            x, right = 188, [back] + right
+            self._fit_boxes(limit - 188)  # then less padding in each box
         end = self._buttons(label, selectable, -1, y, x, block)
         # Over the Crew dock the hints sit in the strip between the panel's top and the dock's tint,
         # centred in it (equal space above and below; owner, 2026-12-11). At the top dock (no rule)
@@ -1315,11 +1339,24 @@ class OverlayWindow:
         group = 52 + 36  # X-RAY row, then one row of key hints
         back, pairs = self._key_pairs()
         back_w = self._pairs_width([back]) + 24
-        width = 116 + back_w + self._buttons_width()
+        self._tight_boxes = 0
+        buttons_w = self._buttons_width()
+        room = right - 2 * self.F_MARGIN  # a margin to the screen edge and to the dock
+        stacked = False
+        if 116 + back_w + buttons_w > room:  # squeeze 1: Back: Close joins the hint line below
+            pairs, back_w = [back] + pairs, 0
+            if 116 + buttons_w > room:  # squeeze 2: the buttons get a row of their own
+                stacked, group = True, 52 + 52 + 36
+        width = max(116 + back_w, buttons_w) if stacked else 116 + back_w + buttons_w
         left, y0 = right // 2 - width // 2, area + (end - area - group) // 2  # centred top to bottom
-        label(left, y0, 108, 36, "X-RAY", "font30_title", b["primary"], self.CENTER, exact=True)
-        self._key_hints(label, block, [back], left + 116, y0)
-        self._buttons(label, selectable, 1, y0, left + 116 + back_w, block)
+        label(left, y0, 108, 36, "X-RAY", "font30_title", b["primary"], 0 if stacked else self.CENTER, exact=True)
+        if back_w:
+            self._key_hints(label, block, [back], left + 116, y0)
+        if stacked:
+            self._buttons(label, selectable, 1, y0 + 52, left, block)
+            y0 += 52
+        else:
+            self._buttons(label, selectable, 1, y0, left + 116 + back_w, block)
         self._key_hints(label, block, pairs, left + (width - self._pairs_width(pairs)) // 2, y0 + 52)
         if crew:
             if up:

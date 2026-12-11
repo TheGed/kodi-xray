@@ -1254,3 +1254,21 @@ def test_show_level_credits_say_so_and_films_have_no_tabs(overlay):
     film._open_cast()
     assert not [e for e in film.selectables if e["kind"] == "tab"]
     assert "All Cast" in [t.text for t in labels(film)]
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("keys", ["fkeys", "colours"])
+def test_header_never_runs_into_four_crew_or_off_screen(overlay, style, keys):
+    window = overlay.OverlayWindow()
+    CURRENT[0] = window
+    settings = {"colours": "arctic", "panel_style": style, "match_score": "percentage", "show_portrait": True,
+                "show_character": True, "show_unknown": True, "face_outlines": False, "person_page": "pov",
+                "key_name": "F4", "shortcut_keys": keys}
+    window.configure({"source": "screen", "unknown_faces": 0, "people": C1_CAST, "crew": C1_CREW,
+                      "cast_scope": "episode"}, None, settings)
+    dock = window._crew_left(4) - window.C_DOCK_PAD
+    boxes = [e for e in window.selectables if e["kind"] in window.BOX_KINDS]
+    assert len(boxes) == 4 and all(e["x"] >= 0 and e["x"] + e["w"] <= dock - 16 for e in boxes)
+    texts = [t for t in labels(window) if t.text in ("X-RAY", "Back: Close")]
+    assert all(t.x >= 0 for t in texts) and any(t.text == "X-RAY" for t in texts)
+    assert any("Back: Close" in t.text for t in labels(window))  # moved, never dropped
