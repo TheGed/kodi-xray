@@ -4,15 +4,15 @@ Press one key while a video plays in Kodi to see **who is on screen**. X-Ray pau
 
 It works with anything Kodi can play: your own library, add-on streams and debrid links.
 
-![Faces style: a card beside each of the four people on screen, the crew on the right](docs/images/series-faces.jpg)
+![Cards style: four people recognised in a wide shot, with the crew on the right](docs/images/panel-cards.jpg)
 
-| Cards style | X-Ray Info |
+| Faces style | X-Ray Info |
 |---|---|
-| ![Cards in a strip, with the page counter and arrow](docs/images/series-cards.jpg) | ![Biography, age and Known For](docs/images/person-info.jpg) |
-| **A wide shot** | **All Cast** |
-| ![Four people recognised in a busy meeting room](docs/images/panel-cards.jpg) | ![The whole cast in billing order](docs/images/all-cast.jpg) |
+| ![A card beside each recognised face](docs/images/panel-faces.jpg) | ![Biography, age and Known For](docs/images/person-info.jpg) |
+| **All Cast** | **Second page of the cards** |
+| ![The whole cast in billing order](docs/images/all-cast.jpg) | ![Page arrows and the "4 of 4" counter](docs/images/panel-cards-page2.jpg) |
 
-*Only Murders in the Building and The Martian (2015), paused on a LibreELEC 13 box running Kodi 22 with the Estuary skin.*
+*The Martian (2015), paused on a LibreELEC 13 box running Kodi 22 with the Estuary skin.*
 
 This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). Thanks to its authors for the original add-on, the face-recognition engine and matching logic, and the TMDb and TVmaze metadata providers.
 
@@ -32,6 +32,14 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). T
 - **Looks after itself.** X-Ray updates its face engine when nothing is playing, and **Check for Updates** on its start page asks Kodi to fetch a new add-on version straight away. It keeps a small photo cache, clears out old data on its own and never fills the device: it saves nothing new when less than 300 MB is free.
 
 ![The four colour themes](docs/images/themes.jpg)
+
+## In a series
+
+The same four people in an episode of *Only Murders in the Building*, in both styles: **Faces** puts each card beside its face, **Cards** lines them up with a page counter.
+
+| Faces | Cards |
+|---|---|
+| ![Four people, each with a card beside the face](docs/images/series-faces.jpg) | ![The same four in a strip, with the "1–3 of 4" counter](docs/images/series-cards.jpg) |
 
 ## Install it (about ten minutes)
 
