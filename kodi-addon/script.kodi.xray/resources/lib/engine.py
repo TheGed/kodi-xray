@@ -425,14 +425,18 @@ def latest_release(asset):
                                                              "User-Agent": "kodi-xray"})
     with urllib.request.urlopen(request, timeout=30) as response:
         releases = json.loads(response.read().decode("utf-8"))
+    # GitHub lists releases by tag name, so "engine-v10" comes after "engine-v2": take the
+    # highest number, never the first entry.
+    best = None
     for release in releases:
-        if release.get("draft") or release.get("prerelease") \
-                or not str(release.get("tag_name", "")).startswith("engine-"):
+        tag = str(release.get("tag_name", ""))
+        match = re.match(r"engine-v(\d+)$", tag)
+        if release.get("draft") or release.get("prerelease") or not match:
             continue
         urls = {item["name"]: item["browser_download_url"] for item in release.get("assets", [])}
-        if asset in urls and asset + ".sha256" in urls:
-            return release["tag_name"], urls[asset], urls[asset + ".sha256"]
-    return None
+        if asset in urls and asset + ".sha256" in urls and (best is None or int(match.group(1)) > best[0]):
+            best = (int(match.group(1)), (tag, urls[asset], urls[asset + ".sha256"]))
+    return best[1] if best else None
 
 
 def download_engine(progress=None, force=False):

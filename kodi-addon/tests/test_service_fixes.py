@@ -735,3 +735,22 @@ def test_person_info_asks_the_engine_without_the_title_playing(service, kodi, mo
 
     monkeypatch.setattr(controller, "XRayApi", Old)
     assert c.load_person_info(None, "Someone") is None  # an older engine: the card still opens
+
+
+def test_highest_engine_number_wins_over_list_order(kodi, monkeypatch):
+    """GitHub lists releases by tag name, so engine-v10 can come after engine-v9 and engine-v2."""
+    engine = importlib.import_module("resources.lib.engine")
+    asset = "xray-engine-linux-x86_64.tar.gz"
+    assets = [{"name": asset, "browser_download_url": "a"}, {"name": asset + ".sha256", "browser_download_url": "s"}]
+    releases = [{"tag_name": "engine-v9", "assets": assets}, {"tag_name": "engine-v2", "assets": assets},
+                {"tag_name": "engine-v10", "assets": assets}, {"tag_name": "engine-v11", "assets": assets[:1]}]
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(engine.urllib.request, "urlopen", lambda *_a, **_k: Response(json.dumps(releases).encode()))
+    assert engine.latest_release(asset)[0] == "engine-v10"
