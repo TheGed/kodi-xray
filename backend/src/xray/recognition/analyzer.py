@@ -177,8 +177,10 @@ class SceneAnalyzer:
         )
         cached = self.database.get_cached(media_id, bucket, self._cache_id) if not queued else None
         crew = self.crew_for(media_id, request.media)
+        scope = self.database.cast_scope_by_id(media_id)
         if cached:
             cached["gallery_ready"], cached["gallery_queued"] = ready, 0
+            cached["cast_scope"] = scope
             cached["cache_hit"] = True
             cached["source"] = "video" if request.pixel_format == "bgra" else "screen"
             cached["crew"] = crew
@@ -240,6 +242,7 @@ class SceneAnalyzer:
         response["source"] = "video" if request.pixel_format == "bgra" else "screen"
         response["crew"] = crew
         response["gallery_ready"], response["gallery_queued"] = ready, queued
+        response["cast_scope"] = scope
         return response
 
     def _possible(self, match: MatchResult) -> bool:
@@ -404,15 +407,29 @@ class SceneAnalyzer:
         """The rest of a series' cast (TMDb aggregate credits), so a face from a recap or a
         flashback is still known. Kept apart from this episode's cast: not listed in All cast,
         and photos are fetched after the episode's own. Returns how many were added."""
-        listed = {row["id"] for row in (self.database.media_cast_by_id(media_id) or [])}
+        from xray.metadata.providers import _normalize_name
+
+        own = self.database.media_cast_by_id(media_id) or []
+        listed = {row["id"] for row in own}
+        # Kodi's library lists an episode's people under kodi: ids, TMDb under tmdb: ids: the same
+        # person is matched by name too, so nobody is in the gallery (or the list) twice.
+        by_name = {_normalize_name(row["name"]): row["id"] for row in own}
+        order, twins = [], []
         added = 0
         for person in cast:
-            if person.external_id in listed:
+            twin = by_name.get(_normalize_name(person.name))
+            if person.external_id in listed or twin:
+                order.append(person.external_id if person.external_id in listed else twin)
+                if twin and person.external_id not in listed:
+                    twins.append(person.external_id)
                 continue
+            order.append(person.external_id)
             person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
             self.database.set_roles(media_id, person_id, person.roles or ["Series cast"], series=True)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
             added += 1
+        self.database.set_series_order(media_id, order)
+        self.database.drop_series_roles(media_id, twins)  # left by an earlier sync
         return added
 
     def _sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:

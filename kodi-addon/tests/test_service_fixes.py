@@ -176,7 +176,7 @@ def test_all_cast_uses_a_short_timeout(service, kodi, controller, monkeypatch):
             return {"cast": [1]}
 
     monkeypatch.setattr(controller, "XRayApi", Api)
-    assert service._load_cast("movie:1") == [1]
+    assert service._load_cast("movie:1") == {"cast": [1]}
     assert seen["timeout"] <= 3
 
 
@@ -564,3 +564,29 @@ def test_open_panel_waits_in_short_slices_so_keys_land_sooner(controller):
     assert controller._wait(Monitor(), False) is False and waits == [0.1]
     waits.clear()
     assert controller._wait(Monitor(), True) is False and waits == [0.02] * 5
+
+
+# -- storage: clear saved data / remove the engine -----------------------------------
+
+def test_service_stops_the_engine_then_deletes_and_answers(service, controller, kodi, monkeypatch, tmp_path):
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    for folder in ("engine-data", "portraits", "engine/xray-engine"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "f.bin").write_bytes(b"x" * 2048)
+    assert maintenance.size("clear_data") == 4096 and maintenance.size("remove_engine") == 2048
+    assert "Face engine 2 KB" in maintenance.summary()
+    order = []
+    monkeypatch.setattr(controller.ENGINE, "stop", lambda wait=0.5: order.append("stop"), raising=False)
+    real = maintenance.perform
+    monkeypatch.setattr(maintenance, "perform", lambda action: (order.append(action), real(action)))
+    service._cast_cache = {"k": {}}
+    controller.HOME.setProperty("XRay.Maintenance", "clear_data")
+    service.tick()
+    assert order[:2] == ["stop", "clear_data"]
+    assert not (tmp_path / "engine-data").exists() and not (tmp_path / "portraits").exists()
+    assert (tmp_path / "engine").exists() and "_cast_cache" not in service.__dict__
+    assert controller.HOME.getProperty("XRay.MaintenanceDone") == "clear_data"
+    controller.HOME.setProperty("XRay.Maintenance", "remove_engine")
+    service.tick()
+    assert not (tmp_path / "engine").exists()

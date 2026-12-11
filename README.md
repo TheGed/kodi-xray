@@ -36,8 +36,10 @@ project. This fork adds a way to use it with **any** video source.
   the panel. Press it again (or Play) to continue watching.
 - **Cards panel.** "On screen" cards (portrait, actor in large type,
   character underneath, similarity score), "Crew" cards (Director, Writer, or
-  "Director & Writer" on one card), and an **All cast** view in billing order
-  that scrolls a row at a time. Navigate with the arrow keys and press OK on a person to
+  "Director & Writer" on one card), and an **All Cast** view in billing order
+  that scrolls a row at a time. For an episode it is the **Episode Cast**
+  when TMDb has that episode's credits, with a **Whole Series** tab listing
+  everyone in the show by episode count. Navigate with the arrow keys and press OK on a person to
   open their page (see *Person pages* below).
 - **Possible matches.** When a face scores below the match threshold, the
   closest cast member is still shown, labelled *Possible*, with a dimmed
@@ -63,6 +65,16 @@ project. This fork adds a way to use it with **any** video source.
 - **Cast photos still coming.** Pressed X-Ray before the cast photos of a new
   title were in? A slim *Getting cast photos* bar shows the progress and the
   panel opens by itself when they are ready (OK shows what there is now).
+- **Shortcuts.** While the panel is open, F1/F2/F3 (red/green/yellow on a
+  remote) work the buttons next to X-RAY, and switch Episode Cast / Whole
+  Series in the cast list. They do nothing while the panel is closed.
+  *Settings → Panel → Shortcut keys* shows them on the buttons as *F1:*
+  labels or as red, green and yellow edges. The key hints read
+  *Back: Close* next to X-RAY and *OK: Open in POV · F5: Play* on the right.
+- **Storage.** *Settings → Clear saved data* deletes the cast photos and
+  recognition data on the device (they are fetched again when needed);
+  *Remove face engine* deletes the engine itself. The add-on's start page
+  shows both sizes under *Storage*.
 - **Progress messages.** Small notices like *Analysing faces…* can be turned
   off in *Settings → Panel → Progress messages*; warnings always show.
 - **Match score.** The **Score** button on the panel turns it on or off. How
@@ -173,10 +185,16 @@ Early and in active development. Not yet published:
 
 - engine builds for ARM, Windows and macOS.
 
-### What was tested (0.9.6)
+### What was tested (0.9.7)
 
 On one LibreELEC 13 box (Kodi 22, Estuary skin, x86-64, display at 23.98 Hz),
-engine on the device (engine-v7) and on a Debian 12 server:
+engine on the device (engine-v8 build) and on a Debian 12 server:
+
+- 0.9.7: Episode Cast / Whole Series (Silo: 42 in the episode, 91 in the
+  series, most episodes first), F1-F3 and the colour buttons, Score in the
+  Faces style, the style switch drawing the new panel before removing the
+  old one, *Clear saved data*. The final look of the shortcut labels was
+  checked in renders only, not yet on the TV;
 
 - both panel styles, the top dock, Score on/off, All cast scrolling, the
   four colour palettes, every setting in the add-on;
@@ -190,10 +208,12 @@ engine on the device (engine-v7) and on a Debian 12 server:
 - the messages for a missing add-on (Fen, Umbrella), a rejected token and
   an unreachable server;
 - the engine download and its update to the v7 build, and the switch between
-  the device and a server.
+  the device and a server (the v8 build was installed by hand; its download
+  through the add-on was not run again).
 
 Not tested yet:
 
+- *Remove face engine* on the device (tested in the unit tests only);
 - Fen and Umbrella pages (not installed on the test box);
 - a recap face actually recognised from the series cast (the photos are
   fetched; no recap scene was at hand);

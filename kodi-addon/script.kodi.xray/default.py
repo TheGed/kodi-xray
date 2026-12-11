@@ -13,6 +13,10 @@ if __name__ == "__main__":
         from resources.lib.controller import install_engine
 
         install_engine()
+    elif len(sys.argv) > 1 and sys.argv[1] in ("clear_data", "remove_engine"):
+        from resources.lib.maintenance import run
+
+        run(sys.argv[1])
     elif len(sys.argv) > 1 and sys.argv[1] == "capture":
         from resources.lib.controller import run_manual
 

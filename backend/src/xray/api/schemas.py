@@ -124,6 +124,8 @@ class XRayResponse(BaseModel):
     # are queued the answer may miss people; clients can show progress and ask again.
     gallery_ready: int = 0
     gallery_queued: int = 0
+    # film, episode (the list is this episode's own) or show (only the show's credits found)
+    cast_scope: str | None = None
     source: Literal["file", "screen", "video"] = "file"
     crew: list[CrewResponse] = Field(default_factory=list)
 

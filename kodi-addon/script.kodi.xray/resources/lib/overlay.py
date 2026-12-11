@@ -102,8 +102,21 @@ class OverlayWindow:
         self._pending.append(control)  # added in one batch by _commit
         return control
 
+    def _remove(self, controls):
+        if not controls:
+            return
+        try:
+            self.window.removeControls(controls)
+        except (AttributeError, RuntimeError):
+            for control in controls:
+                try:
+                    self.window.removeControl(control)
+                except RuntimeError:
+                    pass
+
     def _commit(self):
-        """Attach every control of this draw in one call, then place the focus frame."""
+        """Attach every control of this draw in one call, then place the focus frame;
+        the previous draw's controls go only after that."""
         pending, self._pending = self._pending or [], []
         began = time.monotonic()
         if pending:
@@ -133,6 +146,8 @@ class OverlayWindow:
         focus, self._pending_focus = self._pending_focus, None
         if focus is not None:
             self._select(focus)
+        stale, self._stale = getattr(self, "_stale", None) or [], []
+        self._remove(stale)
 
     def show(self):
         # Controls are visible as soon as they are attached. Keeping this method
@@ -153,7 +168,7 @@ class OverlayWindow:
             except BaseException:
                 pass
         try:
-            self._clear()
+            self._clear(now=True)
         except BaseException:
             self.dynamic_controls, self.selectables, self.frame = [], [], []
         try:
@@ -405,8 +420,8 @@ class OverlayWindow:
                 if self._text_width(text, font) <= w:
                     break
                 font = smaller
-            self._add(xbmcgui.ControlLabel(X(x), Y(y), X(w), H(h), text, font=font,
-                                           textColor=color, alignment=align | 0x00000004))
+            return self._add(xbmcgui.ControlLabel(X(x), Y(y), X(w), H(h), text, font=font,
+                                                  textColor=color, alignment=align | 0x00000004))
 
         def block(x, y, w, h, color):
             if self._recording is not None:
@@ -457,16 +472,16 @@ class OverlayWindow:
 
         return X, Y, label, block, photo, selectable, finish
 
-    def _clear(self):
-        if self.dynamic_controls:
-            try:
-                self.window.removeControls(self.dynamic_controls)
-            except (AttributeError, RuntimeError):
-                for control in self.dynamic_controls:
-                    try:
-                        self.window.removeControl(control)
-                    except RuntimeError:
-                        pass
+    def _clear(self, now=False):
+        """Start a new draw. The old controls stay on screen until _commit has put the new
+        ones over them (no empty frame between the two: that was the flicker on Style);
+        now=True removes them at once (closing)."""
+        stale = list(getattr(self, "_stale", None) or []) + list(self.dynamic_controls)
+        self._stale = []
+        if now:
+            self._remove(stale)
+        else:
+            self._stale = stale
         self.dynamic_controls = []
         self.selectables = []
         self.frame = []
@@ -485,13 +500,54 @@ class OverlayWindow:
         if opener:
             items.insert(0, opener)
         items.append("Back: Return to X-Ray" if self.view == "cast" else "Back: Close")
-        if self.view == "strip":
-            items.append("{}: Style".format(self._key_label("style", "Menu")))
         items.append("{}: Play".format(self.settings.get("key_name") or "Play"))
         return items
 
     def _hint(self, *parts):
         return " · ".join(self._hint_items(*parts))
+
+    # Key hints as plain text (sol, 2026-12-11): "Esc: Close" right after X-RAY; the rest right-aligned,
+    # "OK: Open in POV · F5: Play", only "Play" stands out (brand colour, as the score).
+    HINT_SEP = " \u00b7 "
+
+    def _back_key(self):
+        return "Back"  # Esc/Backspace on a keyboard are mapped to Back by Kodi or the user (owner, 2026-12-11)
+
+    def _key_pairs(self, mode="strip"):
+        """(left pair, right pairs): (key, action, play?)."""
+        opener = self.OPEN_LABELS.get(self.settings.get("person_page", "library"), "OK: Open")
+        ok = [("OK", opener.split(": ", 1)[1], False)] if opener else []
+        play = [(self.settings.get("key_name") or "Play", "Play", True)]
+        if mode == "tab":
+            return (self._back_key(), "Return to X-Ray", False), [("OK", "Switch List", False)]
+        if mode == "grid":
+            scroll = [("\u2191/\u2193", "Scroll", False)] if self._cast_scrolls else []
+            return (self._back_key(), "Return to X-Ray", False), scroll + ok + play
+        return (self._back_key(), "Close", False), ok + play
+
+    def _hint_parts(self, pairs):
+        """(text, font, colour) runs of a hint line."""
+        b = self.BOTTOM
+        runs = []
+        for i, (key, action, play) in enumerate(pairs):
+            sep = self.HINT_SEP if i else ""
+            if play:
+                runs.append((sep + key + ": ", self.B_SMALL, b["secondary"]))
+                runs.append((action, "font12", self.PANEL["brand"]))
+            else:
+                runs.append((sep + key + ": " + action, self.B_SMALL, b["secondary"]))
+        return runs
+
+    def _pairs_width(self, pairs):
+        return sum(int(self._text_width(t, f)) + 2 for t, f, _ in self._hint_parts(pairs))
+
+    def _key_hints(self, label, block, pairs, x, y):
+        """Draws the hint line from x on a 36 px row; returns the right end."""
+        for text, font, colour in self._hint_parts(pairs):
+            w = int(self._text_width(text, font)) + 2
+            label(x, y, w, 36, text, font, colour, exact=True)
+            x += w
+        return x
 
     def _draw_strip(self, focus):
         """Two passes: the first only collects texts so every text type gets one font size
@@ -699,22 +755,66 @@ class OverlayWindow:
             focus = self.HEAD if cast else 0  # nobody matched: All cast is the next step
         finish(focus)
 
-    def _buttons(self, label, selectable, row, y, xs):
-        """All cast, Style, Score: reachable with the arrows and OK."""
+    # F1-F3 / red, green, yellow on the header boxes, in the panel's own language (sol, 2026-12-11):
+    # a 4 px left edge in the remote colour (like the empty card's edge), "F1:" in small secondary
+    # text before the label, the two centred as one line. No chips.
+    KEY_EDGES = ("FFE5484D", "FF46A758", "FFF5C542")
+    KEY_FONT = "font10"
+
+    # Settings > Shortcut keys (owner, 2026-12-11): one of the two, never both.
+    def _key_style(self):
+        return "colours" if self.settings.get("shortcut_keys") == "colours" else "fkeys"
+
+    def _key_prefix(self, index):
+        return "F{}:".format(index + 1) if self._key_style() == "fkeys" else ""
+
+    def _box_width(self, index, text):
+        key = self._key_prefix(index)
+        kw = int(self._text_width(key, self.KEY_FONT)) + 6 if key else 0
+        edge = 4 if self._key_style() == "colours" else 0
+        return edge + 14 + kw + int(self._text_width(text, "font12")) + 18
+
+    def _key_box_text(self, label, block, index, x, y, w, text, colour):
+        """F keys: "F1:" before the label; colour buttons: the coloured left edge. Centred."""
         b = self.BOTTOM
-        texts = ("All cast", "Style: " + self.STYLE_NAMES.get(self.style, "Bottom"),
-                 "Score: " + ("On" if self._score_on() else "Off"))
-        for col, ((x, w), kind, text) in enumerate(zip(xs, ("cast", "style", "score"), texts)):
+        edge = 0
+        if self._key_style() == "colours":
+            block(x, y, 4, 36, self.KEY_EDGES[index % len(self.KEY_EDGES)])
+            edge = 4
+        key = self._key_prefix(index)
+        kw = int(self._text_width(key, self.KEY_FONT)) + 6 if key else 0
+        tw = int(self._text_width(text, "font12"))
+        start = x + edge + max(8, (w - edge - (kw + tw)) // 2)
+        if key:
+            label(start, y + 1, kw, 36, key, self.KEY_FONT, b["secondary"], exact=True)
+        label(start + kw, y, tw + 4, 36, text, "font12", colour, exact=True)
+
+    def _button_texts(self):
+        return (self._cast_button_text(), "Style: " + self.STYLE_NAMES.get(self.style, "Bottom"),
+                "Score: " + ("On" if self._score_on() else "Off"))
+
+    def _buttons_width(self):
+        return sum(self._box_width(i, t) for i, t in enumerate(self._button_texts())) + 16
+
+    def _buttons(self, label, selectable, row, y, x, block):
+        """All cast, Style, Score: reachable with the arrows and OK, or F1-F3. Returns the right end."""
+        b = self.BOTTOM
+        for col, (kind, text) in enumerate(zip(("cast", "style", "score"), self._button_texts())):
+            w = self._box_width(col, text)
             selectable(kind, row, col, x, y, w, 36, fill=b["crew"], focus_fill=b["crew_focus"])
-            label(x + 4, y, w - 8, 36, text, "font12", b["primary"], self.CENTER)
+            self._key_box_text(label, block, col, x, y, w, text, b["primary"])
+            x += w + 8
+        return x - 8
 
     def _bottom_header(self, label, selectable, block, rule_end=1848, y=808):
-        """X-RAY, the three buttons, key hints right, a thin rule below (it stops before the Crew
-        dock; none when rule_end is None)."""
+        """X-RAY, Back, the three buttons, key hints right, a thin rule below (it stops before the
+        Crew dock; none when rule_end is None)."""
         b = self.BOTTOM
         label(72, y, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
-        self._buttons(label, selectable, -1, y, ((184, 128), (320, 192), (520, 208)))
-        label(744, y, 1104, 36, self._hint(), self.B_SMALL, b["secondary"], self.RIGHT)
+        back, right = self._key_pairs()
+        x = self._key_hints(label, block, [back], 184, y) + 24
+        self._buttons(label, selectable, -1, y, x, block)
+        self._key_hints(label, block, right, 1848 - self._pairs_width(right), y)
         if rule_end is not None:
             block(72, 852, rule_end - 72, 1, b["rule"])
 
@@ -948,7 +1048,7 @@ class OverlayWindow:
         tx, tw = x + 40, w - 64
         top = y + (h - (34 + 7 + 30)) // 2  # the two lines centred as one block
         label(tx, top, tw, 34, "No one recognised", "font30_title", b["primary"], exact=True)
-        second = "Open All cast to browse credits"
+        second = "Open {} to browse credits".format(self._cast_button_text())
         if self._unknown:
             longer = "{} face{} found, none matched \u00b7 {}".format(
                 self._unknown, "" if self._unknown == 1 else "s", second)
@@ -1157,12 +1257,15 @@ class OverlayWindow:
             block(0, end - 2, 1920, 2, b["rule"])
         # X-RAY, the buttons and two hint lines centred in the space left of the crew dock
         right = self._crew_left(len(crew)) - self.C_DOCK_PAD if crew else 1920
-        group = 52 + 30 + 26  # X-RAY row, then two hint lines
-        left, y0 = right // 2 - 330, area + (end - area - group) // 2  # centred top to bottom
+        group = 52 + 36  # X-RAY row, then one row of key hints
+        back, pairs = self._key_pairs()
+        back_w = self._pairs_width([back]) + 24
+        width = 116 + back_w + self._buttons_width()
+        left, y0 = right // 2 - width // 2, area + (end - area - group) // 2  # centred top to bottom
         label(left, y0, 108, 36, "X-RAY", "font30_title", b["primary"], self.CENTER, exact=True)
-        self._buttons(label, selectable, 1, y0, ((left + 116, 128), (left + 252, 192), (left + 452, 208)))
-        for i, line in enumerate(self._two_lines(self._hint_items(), 660)):
-            label(left, y0 + 52 + 30 * i, 660, 26, line, self.B_SMALL, b["secondary"], self.CENTER)
+        self._key_hints(label, block, [back], left + 116, y0)
+        self._buttons(label, selectable, 1, y0, left + 116 + back_w, block)
+        self._key_hints(label, block, pairs, left + (width - self._pairs_width(pairs)) // 2, y0 + 52)
         if crew:
             if up:
                 self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, 3, dy=self.T_SHIFT,
@@ -1269,6 +1372,67 @@ class OverlayWindow:
     def _cast_rows(self):
         return max(1, (len(self.cast or []) + self.A_COLS - 1) // self.A_COLS)
 
+    # -- All cast: this episode's list or the whole series' (owner + sol, 2026-12-11) ------
+    def _cast_button_text(self):
+        """Episode cast when the list is surely this episode's own (TMDb episode credits)."""
+        return "Episode Cast" if self.result.get("cast_scope") == "episode" else "All Cast"
+
+    def _cast_scope(self):
+        return (self.cast_info or {}).get("scope") or self.result.get("cast_scope") or "film"
+
+    def _cast_tabs(self):
+        """[(list, text)] when there is a whole-series list to switch to, else []."""
+        info = self.cast_info or {}
+        if not info.get("series"):
+            return []
+        first = "Episode Cast" if self._cast_scope() == "episode" else "Show Credits"
+        return [("main", first), ("series", "Whole Series")]
+
+    def _cast_heading(self):
+        if self.cast_list == "series":
+            return "By Episode Count"
+        if self._cast_scope() == "show":
+            return "Show Credits \u00b7 Episode Credits Unavailable"
+        return "Billing Order"
+
+    def _switch_cast(self, which):
+        """Show the other list; the whole series is asked again, so its photo count is current."""
+        if which == "series":
+            try:
+                fresh = self.cast_loader(True) if self.cast_loader else None
+            except TypeError:
+                fresh = None
+            except Exception as exc:
+                xbmc.log("Kodi X-Ray: series cast failed: {}".format(exc), xbmc.LOGWARNING)
+                fresh = None
+            if isinstance(fresh, dict) and fresh.get("series"):
+                self.cast_info = fresh
+            self.cast = list((self.cast_info or {}).get("series") or [])
+        else:
+            self.cast = list((self.cast_info or {}).get("cast") or [])
+        self.cast_list = which
+        self._focus_tab = [t for t, _ in self._cast_tabs()].index(which)
+        self._show_view("cast", 0, 0)
+
+    cast_info = None
+    cast_list = "main"
+    _focus_tab = None
+    _drawing_cast = False
+    _cast_scrolls = False
+
+    def _redraw_cast(self, entry):
+        if entry["kind"] == "tab":
+            self._focus_tab, focus = entry["col"], 0
+        else:
+            focus = self.selectables.index(entry)
+        self._drawing_cast = True
+        try:
+            self._clear()
+            self._draw_cast(self.cast_page, focus)
+            self._commit()
+        finally:
+            self._drawing_cast = False
+
     def _draw_cast(self, page, focus):
         """All cast as one list that scrolls a row at a time (owner, 2026-12-11: down, seamless,
         not in pages). `page` is the first row on screen; `focus` counts from its first tile."""
@@ -1281,22 +1445,43 @@ class OverlayWindow:
         page = max(0, min(page, rows - self.A_VISIBLE_ROWS))
         self.cast_page = page
         label(72, top + 12, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
-        block(184, top + 12, 128, 36, b["crew"])  # not a button here: a label of where you are
-        label(184, top + 12, 128, 36, "All cast", self.B_SCORE, b["primary"], self.CENTER, exact=True)
-        hint = self._hint()
-        if rows > self.A_VISIBLE_ROWS:
-            hint = "Up/Down: Scroll \u00b7 " + hint
-        label(330, top + 12, 1518, 36, hint, self.B_SMALL, b["secondary"], self.RIGHT)
+        tabs = self._cast_tabs()
+        self._cast_scrolls = rows > self.A_VISIBLE_ROWS
+        self._hint_mode = "tab" if tabs and (self._focus_tab is not None or not cast) else "grid"
+        back, right_pairs = self._key_pairs(self._hint_mode)
+        tab_x, tab_boxes = self._key_hints(label, block, [back], 184, top + 12) + 24, []
+        if tabs:  # two tabs, focusable: Up from the first row; the active one is underlined
+            for which, text in tabs:
+                w = self._box_width(len(tab_boxes), text)
+                active = which == self.cast_list
+                tab_boxes.append((which, tab_x, w, active, text))
+                tab_x += w + 8
+        else:  # not a button here: a label of where you are
+            text = "Episode Cast" if self._cast_scope() == "episode" else "All Cast"
+            w = max(128, int(self._text_width(text, self.B_SCORE)) + 32)
+            block(tab_x, top + 12, w, 36, b["crew"])
+            label(tab_x, top + 12, w, 36, text, self.B_SCORE, b["primary"], self.CENTER, exact=True)
+            tab_x += w + 8
+        self._key_hints(label, block, right_pairs, 1848 - self._pairs_width(right_pairs), top + 12)
         block(72, top + 56, 1776, 1, b["rule"])
         if not cast:
             label(72, top + 80, 1776, 36, "Cast unavailable for this title", self.B_SCORE, b["secondary"])
             self.selected = 0
+            if tab_boxes:
+                self._draw_tabs(label, block, selectable, tab_boxes, top)
+                self._focus_tab = None
+                finish(next(i for i, t in enumerate(tab_boxes) if t[3]))
             return
         first = page * self.A_COLS
         shown = cast[first:first + self.A_COLS * self.A_VISIBLE_ROWS]
-        label(72, top + 62, 600, 30, "Billing order", "font25_title", b["primary"])
-        label(1248, top + 62, 600, 30, "{}\u2013{} of {}".format(first + 1, first + len(shown), len(cast)),
-              self.B_SCORE, b["secondary"], self.RIGHT)
+        label(72, top + 62, 900, 30, self._cast_heading(), "font25_title", b["primary"])
+        counter = "{}\u2013{} of {}".format(first + 1, first + len(shown), len(cast))
+        info = self.cast_info or {}
+        if self.cast_list == "series" and info.get("series_ready", 0) < info.get("series_total", 0):
+            # photos for recognising the rest of the show still coming (sol: no per-tile badge)
+            counter = "Getting Photos: {} of {} Ready \u00b7 {}".format(
+                info.get("series_ready", 0), info.get("series_total", 0), counter)
+        label(980, top + 62, 868, 30, counter, self.B_SCORE, b["secondary"], self.RIGHT)
         if rows > self.A_VISIBLE_ROWS:  # where in the list: a thin bar right of the grid
             track_top, track_h = self.A_GRID_Y, self.A_ROW * (self.A_VISIBLE_ROWS - 1) + self.A_TILE_H
             block(1858, track_top, 6, track_h, b["card"])
@@ -1317,7 +1502,20 @@ class OverlayWindow:
             role_font, roles = self._two_line_fit(self._cast_role_options(person), fit, self.A_ROLE)
             self._stack(label, x + 12, y + 12, column, 216,
                         [(names[:3], name_font, b["primary"]), (roles[:3], role_font, b["secondary"])])
-        finish(min(focus, len(shown) - 1))
+        self._draw_tabs(label, block, selectable, tab_boxes, top)
+        focus_tab, self._focus_tab = self._focus_tab, None
+        finish(len(shown) + focus_tab if focus_tab is not None and tab_boxes else min(focus, len(shown) - 1))
+
+    def _draw_tabs(self, label, block, selectable, tab_boxes, top):
+        """After the tiles, so tile i is still selectable i."""
+        b = self.BOTTOM
+        for col, (which, x, w, active, text) in enumerate(tab_boxes):
+            selectable("tab", -1, col, x, top + 12, w, 36, which, text,
+                       fill=b["crew"] if active else b["card"], focus_fill=b["crew_focus"])
+            self._key_box_text(label, block, col, x, top + 12, w, text,
+                               b["primary"] if active else b["secondary"])
+            if active:
+                block(x + 12, top + 44, w - 24, 3, b["focus"])
 
     def _show_view(self, view, focus=0, page=0):
         self._clear()
@@ -1331,10 +1529,17 @@ class OverlayWindow:
     def _open_cast(self):
         if self.cast is None and self.cast_loader:
             try:
-                self.cast = self.cast_loader() or []
+                loaded = self.cast_loader() or []
             except Exception as exc:  # backend down: show "Cast unavailable"
                 xbmc.log("Kodi X-Ray: cast list failed: {}".format(exc), xbmc.LOGWARNING)
-                self.cast = []
+                loaded = []
+            # engine-v8 answers {"cast", "scope", "series", ...}; older engines a bare list
+            self.cast_info = loaded if isinstance(loaded, dict) else {"cast": loaded}
+            self.cast = list(self.cast_info.get("cast") or [])
+            self.cast_list = "main"
+        elif self.cast_list == "series" and self.cast_info:
+            self.cast_list = "main"  # opening All cast again starts on the default list
+            self.cast = list(self.cast_info.get("cast") or [])
         self._show_view("cast", 0, 0)
 
     # Kodi action ids (xbmcgui.ACTION_*), kept numeric for older Python APIs.
@@ -1362,6 +1567,10 @@ class OverlayWindow:
         except (RuntimeError, AttributeError, TypeError):
             pass
         focus = self.selected
+        # Face cards are sized (and placed) with their score line: place them again.
+        self._face_cards = self._place_cards()
+        if self.style == "faces" and self._face_cards is None:
+            self.style = "bottom"  # no longer fits beside the faces: whole frame falls back
         self._clear()
         self._draw_strip(focus=focus)
 
@@ -1402,6 +1611,11 @@ class OverlayWindow:
             control.setColorDiffuse(entry.get("focus_fill") if i == joined and entry.get("focus_fill")
                                     else getattr(self, "_frame_color", None) or self.PANEL["focus"])
         self.selected = index
+        if self.view == "cast" and not self._drawing_cast:
+            mode = "tab" if entry["kind"] == "tab" else "grid"
+            if mode != getattr(self, "_hint_mode", mode):
+                # the right-hand hints differ on a tab: draw the view again (new over old, no flicker)
+                self._redraw_cast(entry)
 
     # card side of the face -> the focus frame edge (top, bottom, left, right) that lies on the frame
     JOINED_EDGE = {"right": 2, "left": 3, "below": 0, "above": 1}
@@ -1464,7 +1678,23 @@ class OverlayWindow:
         """Left/Right run through the list (past a row end to the next row), Up/Down go a row;
         leaving the rows on screen scrolls the list by one row."""
         n, total = self.A_COLS, len(self.cast or [])
+        tabs = [i for i, e in enumerate(self.selectables) if e["kind"] == "tab"]
+        current = self.selectables[self.selected] if self.selectables else None
+        if current is not None and current["kind"] == "tab":
+            if d_col:
+                target = [i for i in tabs if self.selectables[i]["col"] == current["col"] + d_col]
+                if target:
+                    self._select(target[0])
+            elif d_row > 0 and total:
+                if self.cast_page:
+                    self._show_view("cast", 0, 0)
+                else:
+                    self._select(0)
+            return
         index = self.cast_page * n + self.selected
+        if d_row < 0 and index < n and tabs:  # Up from the first row: the active tab
+            self._select(next((i for i in tabs if self.selectables[i]["fill"] == self.BOTTOM["crew"]), tabs[0]))
+            return
         if d_col:
             target = index + d_col
         else:
@@ -1508,10 +1738,39 @@ class OverlayWindow:
 
         return key_name(int(code))[1] or default
 
+    # F1-F3 (and the remote's red, green and yellow buttons) work the header row while the panel
+    # is up: X-Ray's own buttons, or the list tabs in the cast view. Nothing else uses them then
+    # (Kodi maps F1-F4 to the colour buttons in add-on windows only); never a global key.
+    TAB_KEYS = {("key", 61584): 0, ("key", 61585): 1, ("key", 61586): 2, 215: 0, 216: 1, 217: 2}
+
+    def _tab_key(self, index):
+        """True when the key did something (else it is handled as before)."""
+        if self.view == "strip":
+            kinds = ("cast", "style", "score")
+            if index >= len(kinds) or not any(e["kind"] == kinds[index] for e in self.selectables):
+                return False
+            if index == 0:
+                self._open_cast()
+            elif index == 1:
+                self._cycle_style(focus=1)
+            else:
+                self._cycle_score()
+            return True
+        if self.view == "cast":
+            tabs = self._cast_tabs()
+            if index < len(tabs):
+                if tabs[index][0] != self.cast_list:
+                    self._switch_cast(tabs[index][0])
+                return True
+        return False
+
     def _on_action(self, action_id, button_code=0):
         if self.closed or _stopping():
             return
         xbmc.log("Kodi X-Ray: panel action {} button {}".format(action_id, button_code), xbmc.LOGDEBUG)
+        tab = self.TAB_KEYS.get(action_id, self.TAB_KEYS.get(("key", button_code)))
+        if tab is not None and self._tab_key(tab):
+            return
         if button_code and self.view == "strip":
             if str(button_code) == self.settings.get("style_button"):
                 self._cycle_style()
@@ -1535,6 +1794,10 @@ class OverlayWindow:
             if not self.selectables:
                 return
             entry = self.selectables[self.selected]
+            if entry["kind"] == "tab":
+                if entry["id"] != self.cast_list:
+                    self._switch_cast(entry["id"])
+                return
             if entry["kind"] == "cast":
                 self._open_cast()
             elif entry["kind"] == "style":

@@ -373,3 +373,35 @@ msgstr "Progress messages"
 msgctxt "#32138"
 msgid "Small notices such as “Analysing faces…” and “Getting cast photos…”. Warnings are always shown."
 msgstr "Small notices such as “Analysing faces…” and “Getting cast photos…”. Warnings are always shown."
+
+msgctxt "#32139"
+msgid "Clear saved data"
+msgstr "Clear saved data"
+
+msgctxt "#32140"
+msgid "Delete cast photos and recognition data on this device. They are fetched again when needed."
+msgstr "Delete cast photos and recognition data on this device. They are fetched again when needed."
+
+msgctxt "#32141"
+msgid "Remove face engine"
+msgstr "Remove face engine"
+
+msgctxt "#32142"
+msgid "Delete the face engine from this device. Download it again to use X-Ray here."
+msgstr "Delete the face engine from this device. Download it again to use X-Ray here."
+
+msgctxt "#32143"
+msgid "Shortcut keys"
+msgstr "Shortcut keys"
+
+msgctxt "#32144"
+msgid "How the panel shows its shortcuts: F1, F2, F3 on a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
+msgstr "How the panel shows its shortcuts: F1, F2, F3 on a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
+
+msgctxt "#32145"
+msgid "F keys"
+msgstr "F keys"
+
+msgctxt "#32146"
+msgid "Colour buttons"
+msgstr "Colour buttons"

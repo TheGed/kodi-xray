@@ -290,6 +290,13 @@ class TmdbMetadataProvider(MetadataProvider):
         """Series-wide identities supplement photos, not episode membership."""
         return self._people_from_cast(self._get(f"/tv/{show_id}/aggregate_credits").get("cast", []))
 
+    @lru_cache(maxsize=64)
+    def series_cast_by_episodes(self, show_id: str) -> list[PersonMetadata]:
+        """The show's whole cast, most episodes first (TMDb order breaks ties)."""
+        cast = self._get(f"/tv/{show_id}/aggregate_credits").get("cast", [])
+        ranked = sorted(enumerate(cast), key=lambda item: (-int(item[1].get("total_episode_count") or 0), item[0]))
+        return self._people_from_cast([item for _, item in ranked])
+
     @lru_cache(maxsize=512)
     def person_aliases(self, person_id: str) -> tuple[str, ...]:
         payload = self._get(f"/person/{person_id.split(':', 1)[1]}")
@@ -554,6 +561,20 @@ class CompositeMetadataProvider(MetadataProvider):
         fallback += [{"id": None, "name": name, "job": "Writer"} for name in media.writer]
         return fallback[:8]
 
+    def cast_scope(self, media: MediaPayload) -> str:
+        """"film"; "episode" when TMDb has credits for this very episode (we are sure the list is
+        the episode's); "show" when only the show's credits or Kodi's list were found."""
+        identity = episode_identity(media)
+        if media.media_type != "episode" and identity is None:
+            return "film"
+        if identity is None or identity.season is None or identity.episode is None or not self.tmdb.token:
+            return "show"
+        try:
+            data = self.tmdb._credits(media)
+        except httpx.HTTPError:
+            return "show"
+        return "episode" if data.get("cast") or data.get("guest_stars") else "show"
+
     def series_cast(self, media: MediaPayload) -> list[PersonMetadata]:
         """Everyone credited anywhere in the series of this episode (TMDb), [] otherwise."""
         identity = episode_identity(media)
@@ -561,7 +582,7 @@ class CompositeMetadataProvider(MetadataProvider):
             return []
         try:
             show_id = media.show_unique_ids.get("tmdb") or self.tmdb._search_tv_id(identity)
-            return list(self.tmdb.reference_cast(str(show_id))) if show_id and self.tmdb.token else []
+            return list(self.tmdb.series_cast_by_episodes(str(show_id))) if show_id and self.tmdb.token else []
         except httpx.HTTPError:
             return []
 

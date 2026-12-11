@@ -99,6 +99,7 @@ class Controller:
             "face_outlines": self._bool_setting("face_outlines", False),
             "style_button": self.addon.getSetting("style_button"),
             "score_button": self.addon.getSetting("score_button"),
+            "shortcut_keys": self.addon.getSetting("shortcut_keys") or "fkeys",
             # "screen": frames come from Kodi screenshots and no file/URL is sent
             # (works for add-on streams); "file": upstream NFS mode.
             # Only a server can read a video file; the setting is hidden in internal mode.
@@ -458,6 +459,8 @@ class Controller:
             HOME.clearProperty("XRay.RestartEngine")
             self._engine_reset()
             self.start_engine(force=True)  # a new engine was installed
+        if HOME.getProperty("XRay.Maintenance"):
+            self._maintenance(HOME.getProperty("XRay.Maintenance"))
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
             self.manual_trigger()
@@ -543,6 +546,28 @@ class Controller:
             self._show(result)
 
     # -- F5 before the cast photos are in: a loading panel, then the real one ------------
+    def _maintenance(self, action):
+        """Settings / start page asked to clear saved data or remove the engine: stop the engine
+        first (its files and database are in use), delete, start again when there is still one."""
+        from . import maintenance
+
+        HOME.clearProperty("XRay.Maintenance")
+        if action not in maintenance.ACTIONS:
+            return
+        self.close_overlay()
+        self.loading = None
+        try:
+            ENGINE.stop(wait=2)
+        except Exception:
+            pass
+        maintenance.perform(action)
+        self.__dict__.pop("_cast_cache", None)
+        self.engine_signature = None
+        xbmc.log("Kodi X-Ray: maintenance {} done".format(action), xbmc.LOGINFO)
+        if action == "clear_data" and self.engine_mode() == "internal":
+            self.start_engine(force=True, quiet=True)
+        HOME.setProperty("XRay.MaintenanceDone", action)
+
     def _loading_step(self, result):
         """Show (or update) the loading panel and ask again in a few seconds. False when it is
         time to show what there is (given up, or asked to)."""
@@ -861,22 +886,23 @@ class Controller:
             return
         media_key = result.get("media_key", "")
         self.overlay.activate(self.open_person, self._overlay_closed,
-                              (lambda: self._load_cast(media_key)) if media_key else None)
+                              (lambda fresh=False: self._load_cast(media_key, fresh)) if media_key else None)
         self.last_people = people
         self.last_crew = crew
         self._set_state("ready", active=True, count=len(people))
         HOME.setProperty("XRay.MediaKey", result.get("media_key", ""))
 
-    def _load_cast(self, media_key):
-        """Whole cast for the All cast view (fetched on demand, cached per title)."""
+    def _load_cast(self, media_key, fresh=False):
+        """Cast lists for the All cast view (fetched on demand, cached per title): the engine's
+        whole answer (cast, scope, the whole series). `fresh` asks again (series photo count)."""
         cache = self.__dict__.setdefault("_cast_cache", {})
-        if media_key not in cache:
+        if fresh or media_key not in cache:
             settings = self.settings()
             api = XRayApi(settings["backend_url"], settings["api_token"], min(settings["timeout"], CAST_TIMEOUT))
             cache.clear()
             cache[media_key] = api.get(
                 "/api/v1/media/{}/cast".format(urllib.parse.quote(media_key, safe=""))
-            ).get("cast", [])
+            )
         return cache[media_key]
 
     def _overlay_closed(self, overlay):

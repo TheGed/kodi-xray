@@ -393,34 +393,87 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
-    def media_cast(self, media_key: str) -> list[dict[str, Any]] | None:
-        """Whole cast of one title in billing order, or None for an unknown key."""
+    def media_cast(self, media_key: str, series: bool = False) -> list[dict[str, Any]] | None:
+        """Cast of one title in billing order, or None for an unknown key. ``series``: everyone
+        known for the show (this episode's people first), each with ``in_episode`` and ``ready``
+        (reference photos fetched, so the face can be recognised)."""
         with self.connect() as connection:
-            media = connection.execute("SELECT id FROM media WHERE media_key=?", (media_key,)).fetchone()
+            media = connection.execute(
+                "SELECT id,json_extract(metadata_json,'$.series_order') FROM media WHERE media_key=?", (media_key,)
+            ).fetchone()
             if media is None:
                 return None
             rows = connection.execute(
                 """SELECT p.external_id,p.name,p.portrait_path,GROUP_CONCAT(DISTINCT r.role) roles,
-                          MIN(r.id) billing,g.urls_json
+                          MIN(r.id) billing,MIN(r.series) series,g.urls_json,g.state,
+                          EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=p.id) embedded
                    FROM roles r JOIN people p ON p.id=r.person_id
                    LEFT JOIN gallery_jobs g ON g.person_id=p.id AND g.media_id=r.media_id
-                   WHERE r.media_id=? AND r.series=0 GROUP BY p.id ORDER BY billing""",
-                (media[0],),
+                   WHERE r.media_id=? AND (? OR r.series=0) GROUP BY p.id ORDER BY MIN(r.series),billing""",
+                (media[0], 1 if series else 0),
             ).fetchall()
         cast = []
         for row in rows:
             urls = json.loads(row["urls_json"]) if row["urls_json"] else []
             image = next((url for url in urls if str(url).startswith("https://")), None)
             roles = [role for role in (row["roles"] or "").split(",") if role]
-            cast.append({"id": row["external_id"], "name": row["name"], "roles": roles,
-                         "portrait": bool(row["portrait_path"]), "image": image})
+            entry = {"id": row["external_id"], "name": row["name"], "roles": roles,
+                     "portrait": bool(row["portrait_path"]), "image": image}
+            if series:
+                entry["in_episode"] = not row["series"]
+                entry["ready"] = bool(row["embedded"]) or row["state"] not in ("queued", "running", "retry")
+            cast.append(entry)
+        if series and media[1]:  # the show's order: most episodes first; others after, in billing
+            rank = {external_id: index for index, external_id in enumerate(json.loads(media[1]))}
+            cast.sort(key=lambda entry: rank.get(entry["id"], len(rank)))
         return cast
 
+    def set_cast_scope(self, media_id: int, scope: str) -> None:
+        """film, episode (credits of this very episode) or show (only the show's credits found)."""
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE media SET metadata_json=json_set(metadata_json,'$.cast_scope',?) WHERE id=?",
+                (scope, media_id),
+            )
+
+    def set_series_order(self, media_id: int, external_ids: list[str]) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE media SET metadata_json=json_set(metadata_json,'$.series_order',json(?)) WHERE id=?",
+                (json.dumps(external_ids), media_id),
+            )
+
+    def cast_scope_by_id(self, media_id: int) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT json_extract(metadata_json,'$.cast_scope') FROM media WHERE id=?", (media_id,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def cast_scope(self, media_key: str) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT json_extract(metadata_json,'$.cast_scope') FROM media WHERE media_key=?", (media_key,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def drop_series_roles(self, media_id: int, external_ids: list[str]) -> None:
+        if not external_ids:
+            return
+        with self.connect() as connection:
+            marks = ",".join("?" * len(external_ids))
+            connection.execute(
+                f"""DELETE FROM roles WHERE media_id=? AND series=1 AND person_id IN
+                    (SELECT id FROM people WHERE external_id IN ({marks}))""", [media_id, *external_ids])
+            connection.execute(
+                f"""DELETE FROM gallery_jobs WHERE media_id=? AND state!='done' AND person_id IN
+                    (SELECT id FROM people WHERE external_id IN ({marks}))""", [media_id, *external_ids])
+
     def media_cast_by_id(self, media_id: int) -> list[dict[str, Any]]:
-        """External ids of this title's own (non-series) cast."""
+        """External ids and names of this title's own (non-series) cast."""
         with self.connect() as connection:
             rows = connection.execute(
-                """SELECT DISTINCT p.external_id id FROM roles r JOIN people p ON p.id=r.person_id
+                """SELECT DISTINCT p.external_id id,p.name name FROM roles r JOIN people p ON p.id=r.person_id
                    WHERE r.media_id=? AND r.series=0""", (media_id,)
             ).fetchall()
         return [dict(row) for row in rows]

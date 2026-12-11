@@ -24,6 +24,19 @@
           <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
           <control type="button" format="action"><close>true</close></control>
         </setting>
+        <setting id="clear_data" type="action" label="32139" help="32140">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,clear_data)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="remove_engine" type="action" label="32141" help="32142">
+          <level>1</level>
+          <data>RunScript(script.kodi.xray,remove_engine)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
         <setting id="engine_path" type="path" label="32064" help="32065">
           <level>2</level>
           <default/>
@@ -151,6 +164,12 @@
           <control type="list" format="string"/>
         </setting>
         <setting id="show_score" type="boolean" label="32135" help="32136"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="shortcut_keys" type="string" label="32143" help="32144">
+          <level>0</level>
+          <default>fkeys</default>
+          <constraints><options><option label="32145">fkeys</option><option label="32146">colours</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
         <setting id="panel_opacity" type="integer" label="32127" help="32128">
           <level>0</level>
           <default>90</default>

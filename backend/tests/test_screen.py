@@ -650,3 +650,42 @@ def test_series_cast_is_recognised_but_not_listed_and_does_not_hold_the_panel(tm
     # credited in a later episode sync after all: listed again
     database.set_roles(media_id, streep, ["Miranda"])
     assert [p["name"] for p in database.media_cast(media_key)] == ["Marlon Brando", "Meryl Streep"]
+
+
+def test_cast_endpoint_data_episode_and_whole_series(tmp_path):
+    from xray.metadata.providers import PersonMetadata
+
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, media_key = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)  # in this episode
+    lead = PersonMetadata(external_id="tmdb:5064", name="Meryl Streep", roles=["Miranda"],
+                          image_urls=["https://image.tmdb.org/t/p/w185/streep.jpg"])
+    brando = PersonMetadata(external_id="tmdb:3084", name="Marlon Brando", roles=["Don Vito Corleone"], image_urls=[])
+    analyzer.sync_series_cast(media_id, [lead, brando])  # most episodes first
+    database.set_cast_scope(media_id, "episode")
+    assert database.cast_scope(media_key) == "episode" and database.cast_scope_by_id(media_id) == "episode"
+    series = database.media_cast(media_key, series=True)
+    assert [(p["name"], p["in_episode"], p["ready"]) for p in series] == [
+        ("Meryl Streep", False, False), ("Marlon Brando", True, True)]
+    assert [p["name"] for p in database.media_cast(media_key)] == ["Marlon Brando"]
+    assert analyzer.analyze_frame(request, png())["cast_scope"] == "episode"
+
+
+def test_library_cast_under_kodi_ids_is_matched_to_the_series_by_name(tmp_path):
+    from xray.metadata.providers import PersonMetadata
+
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, media_key = analyzer.register_screen_media(request.media)
+    kodi = database.upsert_person("kodi:abc", "Rebecca Ferguson")
+    database.set_roles(media_id, kodi, ["Juliette Nichols"])
+    series = [PersonMetadata(external_id="tmdb:933238", name="Rebecca Ferguson", roles=["Juliette"], image_urls=[]),
+              PersonMetadata(external_id="tmdb:1", name="Iain Glen", roles=["Pete"], image_urls=["https://x/y.jpg"])]
+    # an earlier sync (before names were compared) left her twin in the series list
+    twin = database.upsert_person("tmdb:933238", "Rebecca Ferguson")
+    database.set_roles(media_id, twin, ["Juliette"], series=True)
+    assert analyzer.sync_series_cast(media_id, series) == 1
+    whole = database.media_cast(media_key, series=True)
+    assert [p["name"] for p in whole] == ["Rebecca Ferguson", "Iain Glen"]
+    assert whole[0]["id"] == "kodi:abc" and whole[0]["in_episode"] is True

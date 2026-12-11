@@ -14,18 +14,24 @@ import xbmcaddon
 import xbmcgui
 
 from .engine import default_engine_path, engine_asset, internal_supported
+from . import maintenance
 from .keymap import assign_key, current_key
 
 HELP = (
     "Play a film or episode. Press your X-Ray button ({key}) to see who\u2019s on screen. "
     "Press it again, or Play, to continue.\n\n"
     "Use the arrow keys to pick a person and press OK. What opens is set in Settings \u2192 Playback. "
-    "All cast shows the whole cast in billing order.\n\n"
-    "The panel has two styles: Bottom (a strip of cards at the bottom) and Faces (a card next to each face). "
-    "The Style button or Menu (C on a keyboard) switches between them. The Score button shows the match "
-    "score as a percentage, as statistics, or hides it.\n\n"
+    "All Cast shows the whole cast in billing order. For an episode it is Episode Cast, and Whole "
+    "Series lists everyone in the show (press Up from the first row to switch).\n\n"
+    "The panel has two styles: Cards (a strip of cards) and Faces (a card next to each face). "
+    "The Style button or Menu (C on a keyboard) switches between them. The Score button turns the match "
+    "score on or off; percent or statistics is chosen in Settings.\n\n"
+    "While the panel is open, F1, F2 and F3 (or the red, green and yellow buttons on a remote) "
+    "work the buttons next to X-RAY: the cast list, Style and Score; in the cast list they switch "
+    "between Episode Cast and Whole Series.\n\n"
     "The first time you open a title, X-Ray fetches the cast and their photos. The main actors are "
-    "ready after a few seconds; a whole film cast takes about a minute.\n\n"
+    "ready after a few seconds; a whole film cast takes about a minute. Press X-Ray earlier and a bar "
+    "shows the progress.\n\n"
     "The score shows how similar the face is to the actor\u2019s photos. \u201cPossible\u201d (in amber) means "
     "it looks most like that cast member, but not enough to be sure.\n\n"
     "Frames are checked on this device or on your own server. Nothing is sent to a cloud service."
@@ -127,6 +133,7 @@ def show():
             ("key", "X-Ray button: {}".format(key or "Not set"), "Choose a remote button or keyboard key."),
             ("help", "How to use X-Ray", "See who\u2019s on screen while you watch."),
             ("settings", "Settings", "Change recognition, controls or the panel."),
+            ("storage", "Storage", maintenance.summary()),
         ]
         items = []
         for _id, label, label2 in rows:
@@ -147,4 +154,12 @@ def show():
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
             addon.openSettings()
+        elif choice == "storage":
+            options = [("clear_data", "Clear saved data ({})".format(maintenance.human(maintenance.size("clear_data"))))]
+            if maintenance.size("remove_engine"):
+                options.append(("remove_engine", "Remove face engine ({})".format(
+                    maintenance.human(maintenance.size("remove_engine")))))
+            picked = xbmcgui.Dialog().select("Storage", [text for _, text in options])
+            if picked >= 0:
+                maintenance.run(options[picked][0])
         # "status" just rechecks

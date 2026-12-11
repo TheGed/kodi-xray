@@ -161,6 +161,9 @@ def session_start(request: SessionStartRequest) -> dict:
         series = getattr(svc.metadata, "series_cast", None)
         if series:  # an episode: the rest of the series too, in the background
             svc.analyzer.sync_series_cast(media_id, series(request.media))
+        scope = getattr(svc.metadata, "cast_scope", None)
+        if scope:
+            svc.database.set_cast_scope(media_id, scope(request.media))
         svc.database.set_media_crew(media_id, svc.metadata.get_crew(request.media))
         gallery_ready, gallery_queued = svc.database.gallery_counts(
             media_id, svc.recognizer.model_id, svc.recognizer.model_version
@@ -248,10 +251,19 @@ def portrait(person_id: str):
 
 @app.get("/api/v1/media/{media_key}/cast", dependencies=[Depends(require_auth)])
 def media_cast(media_key: str) -> dict:
-    cast = services().database.media_cast(media_key)
+    database = services().database
+    cast = database.media_cast(media_key)
     if cast is None:
         raise HTTPException(status_code=404, detail="unknown media")
-    return {"cast": cast}
+    # engine-v8: whether the list is this episode's own, and the whole show's cast (older
+    # add-ons read only "cast").
+    scope = database.cast_scope(media_key) or "film"
+    series = database.media_cast(media_key, series=True) if scope != "film" else []
+    if not any(not person.get("in_episode") for person in series or []):
+        series = []  # no show-wide cast known: nothing to switch to
+    return {"cast": cast, "scope": scope, "series": series,
+            "series_ready": sum(1 for person in series if person.get("ready")),
+            "series_total": len(series)}
 
 
 @app.get("/api/v1/ping", dependencies=[Depends(require_auth)])

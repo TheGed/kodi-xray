@@ -216,6 +216,40 @@ def test_style_and_score_buttons_switch(overlay):
     assert window.settings["show_score"] is True and any(t.text.endswith("%") for t in labels(window))
 
 
+def test_score_button_works_in_faces_style_too(overlay):
+    window = render(overlay, "faces")
+    assert window.style == "faces" and any(t.text.endswith("%") for t in labels(window))
+    window._cycle_score()
+    assert window.style == "faces" and not any(t.text.endswith("%") for t in labels(window))
+    window._cycle_score()
+    assert any(t.text.endswith("%") for t in labels(window))
+
+
+def test_shortcut_keys_setting_shows_f_keys_or_colours_never_both(overlay):
+    window = render(overlay, "bottom")
+    assert "F1:" in [t.text for t in labels(window)]
+    window.settings["shortcut_keys"] = "colours"
+    window._cycle_score()
+    assert not any(t.text.startswith("F1") for t in labels(window))
+    edges = [c for c in window.window.controls if getattr(c, "w", None) == 4 and getattr(c, "h", None) == 36]
+    assert len(edges) == 3
+
+
+def test_style_switch_adds_the_new_panel_before_removing_the_old(overlay):
+    window = render(overlay, "bottom")
+    events = []
+    real_add, real_remove = window.window.addControls, window.window.removeControls
+    window.window.addControls = lambda c: (events.append("add"), real_add(c))
+    window.window.removeControls = lambda c: (events.append("remove"), real_remove(c))
+    before = list(window.window.controls)
+    window._cycle_style()
+    assert events == ["add", "remove"]  # never an empty frame in between
+    assert not any(c in window.window.controls for c in before)
+    assert set(window.window.controls) == set(window.dynamic_controls)
+    window.close()
+    assert window.window.controls == []
+
+
 def test_old_hidden_score_reads_as_off_and_turning_it_on_shows_percent(overlay):
     window = overlay.OverlayWindow()
     settings = {"colours": "arctic", "panel_style": "bottom", "match_score": "hidden", "show_portrait": True,
@@ -265,7 +299,10 @@ def test_no_one_recognised_or_old_style_uses_bottom(overlay, stored):
 @pytest.mark.parametrize("style", ["bottom", "faces"])
 def test_hint_always_names_the_resume_key(overlay, style):
     window = render(overlay, style)
-    assert any("F5: Play" in t.text for t in labels(window))
+    texts = [t.text for t in labels(window)]
+    assert " \u00b7 F5: " in texts and "Play" in texts and "Back: Close" in texts and "F1:" in texts
+    play = next(t for t in labels(window) if t.text == "Play")
+    assert play.x == max(t.x for t in labels(window) if t.y == play.y)  # Play last on its row
 
 
 # -- bottom style (design C1) ------------------------------------------------
@@ -350,7 +387,7 @@ def test_bottom_empty_state_is_not_selectable(overlay):
     window = bottom(overlay, [], C1_CREW, unknown=2)
     texts = [t.text for t in labels(window)]
     assert "No one recognised" in texts
-    assert "2 faces found, none matched \u00b7 Open All cast to browse credits" in texts
+    assert "2 faces found, none matched \u00b7 Open All Cast to browse credits" in texts
     assert all(e.get("section") != "cast" for e in window.selectables)
     assert window.selected == 0 and window.selectables[0]["kind"] != "person"  # All cast first
     alone = bottom(overlay, [], [])
@@ -601,8 +638,9 @@ def test_faces_layout_once_and_order_independent(overlay, monkeypatch):
     window = faces(overlay, THREE)
     window._cycle_style()
     window._cycle_style()
+    assert window.style == "faces" and len(calls) == 1  # Style keeps the placement
     window._cycle_score()
-    assert window.style == "faces" and len(calls) == 1
+    assert window.style == "faces" and len(calls) == 2  # the score line changes the card size
 
 
 @pytest.mark.parametrize("case", ["four", "none", "no-room", "no-bbox"])
@@ -702,7 +740,7 @@ def test_faces_dock_capacity_paging_and_no_crew(overlay):
     bare = faces(overlay, F2, crew=[])
     texts = [t.text for t in labels(bare)]
     assert "Crew" not in texts and bare._faces_dock_top() == 1080 - 144
-    hints = [t for t in labels(bare) if "Play" in t.text or "Back" in t.text]
+    hints = [t for t in labels(bare) if t.text in ("Play", "Back: Close")]
     assert len(hints) == 2 and all(t.y >= 936 for t in hints)
 
 
@@ -1008,8 +1046,8 @@ def test_all_cast_never_cuts_names_or_characters(overlay):
     for person in LONG_CAST[:10]:
         assert person["name"].replace(" ", "") in letters  # whole, a giant word broken between letters
     assert "Teddy\"" in joined and "Sanders" in joined
-    hint = next(t.text for t in texts if "Back:" in t.text)
-    assert "Back: Return to X-Ray" in hint and "Back: Close" not in hint and hint.startswith("Up/Down: Scroll")
+    words = [t.text for t in texts]
+    assert "Back: Return to X-Ray" in words and "Back: Close" not in words and "\u2191/\u2193: Scroll" in words
     tiles = [e for e in window.selectables if e["kind"] == "person"]
     assert len(tiles) == 10 and all(e["y"] + e["h"] <= 1080 and e["x"] + e["w"] <= 1848 for e in tiles)
     for i, a in enumerate(texts):
@@ -1097,3 +1135,88 @@ def test_all_cast_scrolls_a_row_at_a_time_instead_of_pages(overlay):
     for _ in range(4):
         window._move(0, -1)
     assert window.cast_page == 0
+
+
+SERIES_INFO = {
+    "scope": "episode",
+    "cast": [{"id": "tmdb:{}".format(i), "name": "Guest {}".format(i), "roles": ["Role"], "image": None}
+             for i in range(3)],
+    "series": [{"id": "tmdb:{}".format(100 + i), "name": "Regular {}".format(i), "roles": ["Lead"], "image": None,
+                "in_episode": i < 2, "ready": i < 5} for i in range(12)],
+    "series_ready": 5, "series_total": 12,
+}
+
+
+def _episode_window(overlay, info, scope="episode"):
+    window = overlay.OverlayWindow()
+    settings = {"colours": "arctic", "panel_style": "bottom", "match_score": "percentage", "show_portrait": True,
+                "show_character": True, "show_unknown": False, "face_outlines": False, "person_page": "pov",
+                "key_name": "F5"}
+    window.configure(dict(RESULT, cast_scope=scope), None, settings)
+    calls = []
+
+    def loader(fresh=False):
+        calls.append(fresh)
+        return info
+
+    window.cast_loader = loader
+    return window, calls
+
+
+def test_episode_cast_button_and_tabs_switch_to_the_whole_series(overlay):
+    window, calls = _episode_window(overlay, SERIES_INFO)
+    texts = [t.text for t in labels(window)]
+    assert "Episode Cast" in texts and "All Cast" not in texts
+    button = next(e for e in window.selectables if e["kind"] == "cast")
+    assert window._text_width("Episode Cast", "font12") <= button["w"]
+    window._open_cast()
+    texts = [t.text for t in labels(window)]
+    assert "Billing Order" in texts and "Episode Cast" in texts and "Whole Series" in texts
+    assert {e["name"] for e in window.selectables if e["kind"] == "person"} == {"Guest 0", "Guest 1", "Guest 2"}
+    window._move(0, -1)  # Up from the first row: the active tab
+    tab = window.selectables[window.selected]
+    assert tab["kind"] == "tab" and tab["id"] == "main"
+    assert window._hint_mode == "tab" and "OK: Switch List" in [t.text for t in labels(window)]
+    window._move(1, 0)
+    window._on_action(window.ACTION_SELECT)
+    assert window.cast_list == "series" and calls[-1] is True
+    texts = [t.text for t in labels(window)]
+    assert "By Episode Count" in texts
+    assert any(t.startswith("Getting Photos: 5 of 12 Ready") for t in texts)
+    assert window.selectables[window.selected]["id"] == "series"  # focus stays on the tab
+    window._move(0, 1)
+    assert window.selectables[window.selected]["name"] == "Regular 0"
+    assert window._hint_mode == "grid" and "OK: Switch List" not in [t.text for t in labels(window)]
+    window._on_action(window.ACTION_BACK[0])  # back to X-Ray; opening again starts on the episode list
+    window._open_cast()
+    assert window.cast_list == "main"
+
+
+def test_f_keys_and_colour_buttons_work_the_header_row(overlay):
+    window, calls = _episode_window(overlay, SERIES_INFO)
+    window._on_action(0, 61586)  # F3: Score
+    assert window.settings["show_score"] is False
+    window._on_action(217)  # yellow: Score again
+    assert window.settings["show_score"] is True
+    window._on_action(0, 61584)  # F1: Episode Cast
+    assert window.view == "cast" and window.cast_list == "main"
+    window._on_action(216)  # green: Whole Series
+    assert window.cast_list == "series" and calls[-1] is True
+    window._on_action(0, 61584)
+    assert window.cast_list == "main"
+    window._on_action(0, 61586)  # no third tab: nothing happens
+    assert window.view == "cast" and window.cast_list == "main"
+    window._on_action(0, 61584 | 0x10000)  # with a modifier: not ours
+    assert window.view == "cast"
+
+
+def test_show_level_credits_say_so_and_films_have_no_tabs(overlay):
+    window, _ = _episode_window(overlay, dict(SERIES_INFO, scope="show"), scope="show")
+    assert "All Cast" in [t.text for t in labels(window)]
+    window._open_cast()
+    texts = [t.text for t in labels(window)]
+    assert "Show Credits" in texts and "Show Credits \u00b7 Episode Credits Unavailable" in texts
+    film, _ = _episode_window(overlay, [{"id": "tmdb:1", "name": "A", "roles": ["B"], "image": None}], scope=None)
+    film._open_cast()
+    assert not [e for e in film.selectables if e["kind"] == "tab"]
+    assert "All Cast" in [t.text for t in labels(film)]
