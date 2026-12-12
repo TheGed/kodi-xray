@@ -4,6 +4,12 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7.5
+
+- **The crew stays readable under the focus.** Moving onto a director or writer covered their
+  tile with a plain grey box: their photo and name were drawn under the focus colour. They are on
+  top of it again, as on the cast cards.
+
 ## Add-on 1.0.7.4, engine 18, Windows server 8
 
 - **No more "Possible" person who isn't there.** Since 1.0.7, with Picture source Screen, X-Ray's

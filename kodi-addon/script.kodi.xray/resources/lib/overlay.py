@@ -173,6 +173,20 @@ class OverlayWindow:
         in the same frame (owner, 2026-12-12: the frame broke up crossing to the crew, as the four
         edges moved and resized one Kodi call, one frame, at a time). Added transparent, coloured
         once its condition hides it: never a flash of every frame at once."""
+        key = ("focus", x, y, max(1, w), max(1, h))
+        taken = self._take(key) if self._recording is None else None
+        if taken is not None:
+            # Kept from the loading dock with the tile it belongs to, so it stays under that tile's
+            # photo and name: a new one would be added over the kept controls, and Kodi draws the
+            # last added on top (owner, 2026-12-13: the crew tile went grey under the focus).
+            control = taken[0]
+            try:
+                control.setVisibleCondition(self._focus_condition(index))  # the targets are counted anew
+                control.setColorDiffuse(color)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+            self._keep(key, control, {})
+            return control
         control = xbmcgui.ControlImage(x, y, max(1, w), max(1, h), self.white_texture, colorDiffuse="00FFFFFF")
         if self._conditions is None:
             self._conditions = {}
@@ -180,6 +194,8 @@ class OverlayWindow:
             self._reveal = []
         self._conditions[control] = self._focus_condition(index)
         self._reveal.append((control, color))
+        if self._recording is None:
+            self._keep(key, control, {})
         return self._add(control)
 
     def _add(self, control):

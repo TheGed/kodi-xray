@@ -2008,3 +2008,31 @@ def test_crew_paging_back_shows_the_focus_on_its_last_tile_at_once(overlay):
     window._select = lambda index: (seen.append(window.selectables[index].get("slot")), real(index))[1]
     press(window, overlay, "L")
     assert window._pages["crew"] == 0 and seen == [window.B_CREW_N - 1]
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("crew", CREWS[1:], ids=lambda c: "crew{}".format(len(c)))
+def test_a_focused_crew_tile_keeps_its_photo_and_name_above_the_fill(overlay, style, crew):
+    """Owner, 2026-12-13: on the crew, the focus covered the tile with its grey fill. The answer
+    keeps the dock's crew controls (drawn first, so lower in Kodi's order) and added a new
+    focus fill, which Kodi draws over them. Every fill sits under its tile's contents."""
+    window = dock(overlay, style, crew, "fkeys", "F4")
+    people = C1_CAST if style == "bottom" else [
+        face_person(p["actor"]["name"], (300 + 500 * i, 200, 200, 250), pid=i + 1) for i, p in enumerate(C1_CAST)]
+    assert window.show_result(answer(people, crew), cast_loader=lambda fresh=False: {})
+    order = {id(c): i for i, c in enumerate(window.window.controls)}
+    checked = 0
+    for entry in window.selectables:
+        fill = entry.get("focus_base")
+        if fill is None or entry.get("section") != "crew":
+            continue
+        x, y, w, h = entry["gui"]
+        inside = [c for c in window.window.controls if c is not fill and c is not entry.get("base")
+                  and c not in entry.get("frame", []) and x <= c.x and y <= c.y
+                  and c.x + c.w <= x + w and c.y + c.h <= y + h
+                  and ((isinstance(c, Label) and c.text) or (isinstance(c, Image) and c.color is not None))]
+        assert inside, entry["name"]
+        assert all(order[id(c)] > order[id(fill)] for c in inside), \
+            (entry["name"], [(type(c).__name__, getattr(c, "text", "")) for c in inside if order[id(c)] < order[id(fill)]])
+        checked += 1
+    assert checked == len(window.merged_crew(crew)[:window.B_CREW_N]) or style == "faces"
