@@ -1899,3 +1899,44 @@ def test_the_paused_frame_is_let_go_when_playback_goes_on(service):
     service.last_payload = {"media": {}, "image": "x"}
     service.stop()
     assert "image" not in service.last_payload
+
+
+# -- owner, 2026-12-13: X-Ray's own panel was in the picture ---------------------------------
+# On CB1 (LibreELEC, Kodi 22, Dolby Vision) RenderCapture returns the picture with Kodi's GUI on
+# it. Since 1.0.7 the dock opened before the capture, so its crew photos were found as faces at
+# the same two places every time, one shown as a "Possible" cast member (Paul Rudd) with no frame
+# on screen, and the Faces style refused the frame.
+
+def test_the_picture_is_taken_before_the_dock_opens(service, kodi, controller, panels, monkeypatch):
+    c = service
+    docks_at_capture = []
+
+    def capture():
+        docks_at_capture.append(len(panels))
+        return b"\0" * 16, 2, 2
+
+    _session(c, crew=CREW, gallery_queued=0)
+    _press(c, kodi, controller, monkeypatch, capture=capture)
+    assert docks_at_capture == [0]
+    assert len(panels) == 1 and c.overlay is panels[0] and panels[0].result["crew"] == CREW
+
+
+def test_an_open_dock_is_hidden_while_the_picture_is_taken(service, kodi, controller, panels, monkeypatch):
+    """A press that waited for the engine: the dock is already open when the picture is taken."""
+    c = service
+    _press(c, kodi, controller, monkeypatch)
+    dock, seen = panels[0], []
+    dock.hide_for_capture = lambda: (seen.append("hide"), True)[1]
+    dock.show_after_capture = lambda: seen.append("show")
+    monkeypatch.setattr(controller, "capture_video", lambda: (seen.append("capture"), (b"\0" * 16, 2, 2))[1])
+    c._capture_and_send()
+    assert seen == ["hide", "capture", "show"] and c.overlay is dock and len(panels) == 1
+
+
+def test_a_failed_capture_still_says_so_in_the_dock(service, kodi, controller, panels, monkeypatch):
+    def no_picture():
+        raise controller.CaptureError("video frame capture failed")
+
+    monkeypatch.setattr(controller, "android_surface_video", lambda: False)
+    _press(service, kodi, controller, monkeypatch, capture=no_picture)
+    assert panels[0].result["analysing"]["error"] == "Couldn\u2019t capture the frame"

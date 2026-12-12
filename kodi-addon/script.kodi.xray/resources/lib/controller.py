@@ -1243,15 +1243,17 @@ class Controller:
         if self.engine_failures >= 2:
             self._engine_reset()  # automatic restarts had stopped: the user asks, one more attempt
         self.close_overlay()
-        # The seek bar/OSD would hide the panel at once; the capture is
-        # video-only, so closing it does not change the frame.
+        # The seek bar/OSD would hide the panel at once (and can be in the picture: see below).
         self._close_osd()
         screen = self.screen_mode()
         self.generation += 1
         self.due_at = None
-        # The dock the instant the key is pressed (owner, 2026-12-12), before the pause settles and
-        # before the picture: it is never in the picture (the capture is the video alone).
-        self._open_analysing("/api/v1/xray/frame" if screen else "/api/v1/xray/video")
+        # Video file: the dock the instant the key is pressed (owner, 2026-12-12). Screen: the dock
+        # right after the picture is taken, 20 ms on CB1 (0.15 s more when the video still played):
+        # RenderCapture there returns the picture with Kodi's GUI on it, and the dock's crew photos
+        # were found as faces, shown as a "Possible" cast member (owner, 2026-12-13).
+        if not screen:
+            self._open_analysing("/api/v1/xray/video")
         if not xbmc.getCondVisibility("Player.Paused"):
             self._suppress_pause = True
             play_pause(False)
@@ -1323,11 +1325,27 @@ class Controller:
         self._set_state("analyzing", active=False, count=0)
         self._dispatch()
 
-    def _capture_and_send(self):
-        self._open_analysing("/api/v1/xray/frame")  # first: the capture is of the video only
+    CAPTURE_HIDE_WAIT = 0.1  # s: an open dock, hidden, is gone from the screen (a few frames)
+
+    def _capture_clean(self):
+        """The paused picture without X-Ray's own panel on it. A dock already open (a press that
+        waited for the engine) is hidden for the capture and shown again."""
+        self._close_osd()
+        dock = self.overlay
+        hidden = dock is not None and hasattr(dock, "hide_for_capture") and dock.hide_for_capture()
         try:
-            image, width, height = capture_video()
+            if hidden:
+                MONITOR.waitForAbort(self.CAPTURE_HIDE_WAIT)
+            return capture_video()
+        finally:
+            if hidden:
+                dock.show_after_capture()
+
+    def _capture_and_send(self):
+        try:
+            image, width, height = self._capture_clean()
         except (CaptureError, RuntimeError) as exc:
+            self._open_analysing("/api/v1/xray/frame")  # the problem is said in the dock
             xbmc.log("Kodi X-Ray: {}".format(exc), xbmc.LOGWARNING)
             self._set_state("unavailable", active=False, count=0)
             if android_surface_video():
@@ -1338,6 +1356,7 @@ class Controller:
             else:
                 self._problem("Couldn\u2019t capture the frame")
             return
+        self._open_analysing("/api/v1/xray/frame")  # after the picture: never in it
         media = current_media(include_file=False)
         if not media:
             return

@@ -680,6 +680,27 @@ class OverlayWindow:
             return 0, self.T_CARDS_H
         return self.B_TOP, 1080
 
+    def hide_for_capture(self):
+        """Hidden while the video picture is taken: on LibreELEC (CB1, Kodi 22) RenderCapture
+        returns the picture with Kodi's GUI on it, and the dock's crew photos were found as faces
+        on screen (owner, 2026-12-13). One Home property hides every control, as abort does.
+        True when it was shown (show_after_capture brings it back)."""
+        try:
+            home = xbmcgui.Window(10000)
+            if self.closed or home.getProperty(PANEL_PROPERTY) != self.token:
+                return False
+            home.clearProperty(PANEL_PROPERTY)
+            return True
+        except Exception:
+            return False
+
+    def show_after_capture(self):
+        try:
+            if not self.closed:
+                xbmcgui.Window(10000).setProperty(PANEL_PROPERTY, self.token)
+        except Exception:
+            pass
+
     def notice(self, text, seconds=4.0):
         """A one-line message on a band against the panel's edge, gone after `seconds`."""
         if self.closed or _stopping() or not text:
