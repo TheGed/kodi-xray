@@ -68,13 +68,19 @@ The first time you use X-Ray on a title, it fetches the cast and a few photos of
 | LibreELEC / CoreELEC, x86-64 | ✅ Tested on LibreELEC 13 (Intel i5-7200U): about 0.3 s per 1080p frame, ~375 MB RAM | ✅ |
 | Linux desktop, x86-64 | ✅ Same engine as LibreELEC (not separately tested) | ✅ |
 | LibreELEC / CoreELEC, ARM (Raspberry Pi, Amlogic) | ⏳ No ARM engine yet | ✅ |
-| Windows, macOS | ⏳ No engine build yet | ✅ |
+| Windows 10/11, x86-64 | ✅ Downloaded like on LibreELEC | ✅ |
+| macOS | ⏳ No engine build yet | ✅ |
 | Android TV, Fire TV, Shield, phones and tablets | ❌ Android doesn't let apps run downloaded programs | ✅ |
 | Apple TV / iOS | ❌ | ✅ |
 
 ### Running the engine on a server
 
-For Android, Apple TV or several Kodi devices, run one engine in Docker on an always-on machine such as a NAS, mini PC or Proxmox VM. The image `ghcr.io/theged/kodi-xray` is rebuilt for every engine release, so Watchtower, Komodo or Portainer can keep it current. See [`docs/install.md`](docs/install.md) for Docker Compose, plain Python and Windows.
+For Android, Apple TV or several Kodi devices, run one engine on a machine that's on when you watch:
+
+- **A Windows PC:** download `kodi-xray-server-windows.zip` from the [latest engine release](https://github.com/TheGed/kodi-xray/releases), unzip it and double-click **Install X-Ray Server**. It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi. Tested with LibreELEC 13 as the client.
+- **Docker** on a NAS, mini PC or Proxmox VM: the image `ghcr.io/theged/kodi-xray` is rebuilt for every engine release, so Watchtower, Komodo or Portainer can keep it current.
+
+See [`docs/install.md`](docs/install.md) for every option.
 
 Recognition can't run in Kodi's own Python: it has no NumPy or OpenCV, and the same networks in plain Python would take minutes per face.
 

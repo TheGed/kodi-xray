@@ -24,3 +24,7 @@ design/
 tools/
 fable-review-*.md
 *handoff*.md
+
+# Windows engine build (infra/engine/build-windows.ps1)
+build-windows/
+out/

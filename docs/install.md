@@ -17,18 +17,21 @@ device.
    *Settings → Playback → Choose X-Ray button*).
 
 This **On this device** mode runs the engine inside the Kodi device. It needs
-Linux on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop), about 400 MB of
-free RAM and about 750 MB of free space while the engine installs (280 MB once
-installed). Builds for ARM, Windows and macOS are not published yet.
+Linux or Windows 10/11 on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop, a
+Windows PC), about 400 MB of free RAM and about 750 MB of free space while the
+engine installs (280 MB once installed). The engine only listens on the device
+itself, so there is nothing to open in a firewall. Builds for ARM and macOS are
+not published yet.
 
 ## Android, Fire TV, Apple TV and ARM boxes: a server on your network
 
 Android does not let apps run downloaded programs, so these devices use
 **Settings → Setup → Where faces are checked → On my home network**: the engine runs
-on another machine (a Linux server, NAS, Proxmox VM or a Windows PC) and the
-add-on only sends the paused frame to it. Pick one of the options below.
+on another machine and the add-on only sends the paused frame to it. The
+easiest is a Windows PC ([Option C](#option-c-windows-pc)); on a Linux server,
+NAS or Proxmox VM use Docker (Option A).
 
-Every server option uses two secrets:
+Options A and B use two secrets (the Windows installer makes and stores them itself):
 
 - `XRAY_API_TOKEN`: any random string of at least 24 characters. Enter the same
   value as *Server access token* in the add-on. Generate one with
@@ -144,40 +147,37 @@ systemctl enable --now xray-api xray-worker
 optional. They limit port 8787 to private networks; edit the address ranges
 first.
 
-## Option C: Windows (for Kodi on a Windows PC, or a Windows server)
+## Option C: Windows PC
 
-Install Python 3.12 from python.org, then in PowerShell:
+Windows 10 or 11, 64-bit (x86-64). The PC has to be on, not asleep, when you
+press the X-Ray key.
 
-```powershell
-git clone <this repository> C:\kodi-xray
-cd C:\kodi-xray
-py -3.12 -m venv .venv
-.venv\Scripts\pip install .
-New-Item -ItemType Directory -Force C:\kodi-xray\data\models | Out-Null
-$models = @{
-  "face_detection_yunet_2023mar.onnx" = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
-  "face_recognition_sface_2021dec.onnx" = "https://huggingface.co/opencv/opencv_zoo/resolve/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
-}
-foreach ($name in $models.Keys) { Invoke-WebRequest $models[$name] -OutFile "C:\kodi-xray\data\models\$name" }
-Get-FileHash C:\kodi-xray\data\models\*.onnx
-```
+1. Download `kodi-xray-server-windows.zip` from the
+   [latest engine release](https://github.com/TheGed/kodi-xray/releases)
+   (an `engine-v…` release) and unzip it.
+2. Double-click **Install X-Ray Server** and answer **Yes** when Windows asks
+   for permission. If SmartScreen says it protected your PC, click
+   **More info → Run anyway**: the program isn't code-signed.
+3. Paste your TMDb key when asked.
 
-Compare the hashes with `infra/provisioning/install-models.sh`. Copy
-`infra\docker\xray.yaml` to `C:\kodi-xray\data\xray.yaml` and change
-`model_dir` to `C:/kodi-xray/data/models` and the database `path` to
-`C:/kodi-xray/data/xray.db`. Then start both processes:
+The window then shows the **Server address** and the **Server access token**
+(also copied to the clipboard). Enter them in Kodi as below.
 
-```powershell
-$env:XRAY_CONFIG = "C:\kodi-xray\data\xray.yaml"
-$env:XRAY_API_TOKEN = "<token>"
-$env:XRAY_TMDB_TOKEN = "<tmdb token>"
-Start-Process .venv\Scripts\xray-worker.exe
-.venv\Scripts\uvicorn.exe xray.api.app:app --host 127.0.0.1 --port 8787
-```
+What it sets up:
 
-To start it at logon, put those lines in a `.ps1` file and add it to Task
-Scheduler. Use `--host 127.0.0.1` when Kodi runs on the same PC and
-`0.0.0.0` when other Kodi devices should reach it.
+- the engine in `C:\Program Files\Kodi X-Ray Server` and its data (cast photos,
+  database, keys, `server.log`) in `C:\ProgramData\Kodi X-Ray Server`;
+- a Task Scheduler task, *Kodi X-Ray Server*, that starts it with Windows
+  before anyone signs in and restarts it if it stops;
+- a firewall rule for that program only, port 8787, from your local network
+  only. The network must be set to **Private** in Windows Settings; the
+  installer warns when it's Public.
+
+Run **Install X-Ray Server** from a newer zip to update; it keeps the token, so
+Kodi needs no change. To remove it, run **Uninstall X-Ray Server** (in the zip
+or in the program folder); it asks before deleting the saved data.
+
+Kodi on the same Windows PC doesn't need this: it uses *On this device*.
 
 ## Connecting the add-on to your server
 

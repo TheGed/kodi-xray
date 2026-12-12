@@ -44,6 +44,23 @@ def test_internal_usable_needs_an_engine_a_path_or_a_build(kodi, monkeypatch, tm
     assert not engine.internal_usable("/x")
 
 
+@pytest.mark.parametrize("platform_name, machine, asset", [
+    ("linux", "x86_64", "xray-engine-linux-x86_64.tar.gz"),
+    ("windows", "AMD64", "xray-engine-windows-x86_64.tar.gz"),
+    ("windows", "ARM64", None),
+    ("linux", "aarch64", None),
+    ("android", "x86_64", None),
+    ("macos", "x86_64", None),
+])
+def test_engine_build_per_device(kodi, monkeypatch, platform_name, machine, asset):
+    import platform
+
+    engine = importlib.import_module("resources.lib.engine")
+    monkeypatch.setattr(engine, "platform_key", lambda: platform_name)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert engine.engine_asset() == asset
+
+
 def test_no_engine_for_this_device_is_external_with_one_toast_per_session(service, kodi, controller,
                                                                            monkeypatch):
     monkeypatch.setattr(controller, "internal_usable", lambda *_: False)

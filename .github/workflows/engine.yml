@@ -18,3 +18,19 @@ jobs:
           files: |
             out/xray-engine-linux-x86_64.tar.gz
             out/xray-engine-linux-x86_64.tar.gz.sha256
+  windows-x86_64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: ./infra/engine/build-windows.ps1
+        shell: pwsh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/xray-engine-windows-x86_64.tar.gz
+            out/xray-engine-windows-x86_64.tar.gz.sha256
+            out/kodi-xray-server-windows.zip
+            out/kodi-xray-server-windows.zip.sha256

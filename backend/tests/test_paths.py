@@ -44,7 +44,11 @@ def test_rejects_symlink_escape(tmp_path):
     outside = tmp_path.parent / "outside-xray-test.mkv"
     outside.write_bytes(b"video")
     try:
-        (tmp_path / "escape.mkv").symlink_to(outside)
+        try:
+            (tmp_path / "escape.mkv").symlink_to(outside)
+        except OSError:
+            # Windows allows symlinks only with Developer Mode or admin rights.
+            pytest.skip("this system does not allow creating symlinks")
         with pytest.raises(PathResolutionError):
             SecurePathResolver(settings(tmp_path)).resolve("nfs://nas/media/escape.mkv")
     finally:
