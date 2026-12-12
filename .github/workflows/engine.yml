@@ -8,18 +8,32 @@ on:
 permissions:
   contents: write
 jobs:
-  linux-x86_64:
-    runs-on: ubuntu-latest
+  # Linux engines: x86-64, and aarch64 (LibreELEC 12+ on Raspberry Pi 4/5, CoreELEC
+  # Amlogic-no) built natively on GitHub's ARM runner. Each one must pass the smoke test
+  # (start, /health, recognise a known face; no secrets) before it is attached.
+  linux:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f infra/engine/Dockerfile --output type=local,dest=out .
-      - run: cd out && sha256sum xray-engine-linux-x86_64.tar.gz > xray-engine-linux-x86_64.tar.gz.sha256
+      - name: Smoke test
+        run: |
+          mkdir smoke && tar -C smoke -xzf out/xray-engine-linux-${{ matrix.arch }}.tar.gz
+          python3 -I infra/engine/smoke_test.py smoke/xray-engine/xray-engine
+      - run: cd out && sha256sum xray-engine-linux-${{ matrix.arch }}.tar.gz > xray-engine-linux-${{ matrix.arch }}.tar.gz.sha256
       - uses: softprops/action-gh-release@v2
         with:
           make_latest: false
           files: |
-            out/xray-engine-linux-x86_64.tar.gz
-            out/xray-engine-linux-x86_64.tar.gz.sha256
+            out/xray-engine-linux-${{ matrix.arch }}.tar.gz
+            out/xray-engine-linux-${{ matrix.arch }}.tar.gz.sha256
   windows-x86_64:
     runs-on: windows-latest
     steps:
@@ -29,6 +43,12 @@ jobs:
           python-version: "3.12"
       - run: ./infra/engine/build-windows.ps1
         shell: pwsh
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory smoke | Out-Null
+          tar -C smoke -xzf out/xray-engine-windows-x86_64.tar.gz
+          python -I infra/engine/smoke_test.py smoke/xray-engine/xray-engine.exe
       - uses: softprops/action-gh-release@v2
         with:
           make_latest: false

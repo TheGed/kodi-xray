@@ -95,8 +95,8 @@ msgid "Where faces are checked"
 msgstr "Where faces are checked"
 
 msgctxt "#32061"
-msgid "On this device uses the downloaded engine (LibreELEC, Linux or Windows on an x86-64 PC). On other devices use an X-Ray server on your home network."
-msgstr "On this device uses the downloaded engine (LibreELEC, Linux or Windows on an x86-64 PC). On other devices use an X-Ray server on your home network."
+msgid "On this device uses the downloaded engine (LibreELEC, Linux or Windows on an x86-64 PC; experimental on 64-bit ARM such as LibreELEC on a Raspberry Pi 4/5). On other devices use an X-Ray server on your home network."
+msgstr "On this device uses the downloaded engine (LibreELEC, Linux or Windows on an x86-64 PC; experimental on 64-bit ARM such as LibreELEC on a Raspberry Pi 4/5). On other devices use an X-Ray server on your home network."
 
 msgctxt "#32062"
 msgid "On this device"

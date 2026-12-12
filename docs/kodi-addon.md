@@ -40,8 +40,8 @@ Some settings appear only at Kodi's *Advanced* or *Expert* settings level.
 
 **Setup → Recognition**
 
-- *Where faces are checked*: **On this device** (the downloaded engine; Linux x86-64
-  such as LibreELEC on a PC) or **On my home network** (an X-Ray server).
+- *Where faces are checked*: **On this device** (the downloaded engine; Linux or Windows
+  on x86-64 such as LibreELEC on a PC, experimental on 64-bit ARM) or **On my home network** (an X-Ray server).
 - *TMDb API key or token*: your free TMDb API key or Read Access Token (on this device only).
 - *Download or update face engine*: installs the engine (about 135 MB) or updates it.
   It installs only when there is room for it and 300 MB left over.

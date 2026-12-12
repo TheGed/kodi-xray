@@ -28,7 +28,7 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). T
 - **Crew.** The director and writers appear on the right, in film order. Hide them in *Settings → Panel*.
 - **Four colour themes.** Estuary, Violet Dusk, Pine Shadow and Oxblood (*Settings → Panel → Colours*), with adjustable panel opacity.
 - **Private by design.** X-Ray captures the frame inside Kodi with `xbmc.RenderCapture`, so it sees only the video, never menus. It identifies titles by their TMDb or IMDb IDs: the stream URL, and any token in it, never leaves the Kodi device.
-- **Runs on the Kodi device or on a server.** On LibreELEC, CoreELEC and Linux x86-64, X-Ray downloads its face engine and runs it on the device, no Docker needed. Anything else can use a server on your home network.
+- **Runs on the Kodi device or on a server.** On LibreELEC, CoreELEC, Linux and Windows on x86-64, X-Ray downloads its face engine and runs it on the device, no Docker needed (64-bit ARM such as a Raspberry Pi 4/5 is experimental). Anything else can use a server on your home network.
 - **Looks after itself.** X-Ray updates its face engine when nothing is playing, and **Check for Updates** on its start page asks Kodi to fetch a new add-on version straight away. It keeps a small photo cache, clears out old data on its own and never fills the device: it saves nothing new when less than 300 MB is free.
 
 ![The four colour themes](docs/images/themes.jpg)
@@ -67,7 +67,8 @@ The first time you use X-Ray on a title, it fetches the cast and a few photos of
 |---|---|---|
 | LibreELEC / CoreELEC, x86-64 | ✅ Tested on LibreELEC 13 (Intel i5-7200U): about 0.3 s per 1080p frame, ~375 MB RAM | ✅ |
 | Linux desktop, x86-64 | ✅ Same engine as LibreELEC (not separately tested) | ✅ |
-| LibreELEC / CoreELEC, ARM (Raspberry Pi, Amlogic) | ⏳ No ARM engine yet | ✅ |
+| LibreELEC 12+ on Raspberry Pi 4/5, CoreELEC Amlogic-no (64-bit ARM) | 🧪 Experimental: the engine is built and tested on GitHub's ARM machines, but not yet on a real ARM Kodi box | ✅ |
+| CoreELEC Amlogic-ng, Raspberry Pi 2/3 (32-bit ARM) | ❌ No engine build | ✅ |
 | Windows 10/11, x86-64 | ✅ Downloaded like on LibreELEC | ✅ |
 | macOS | ⏳ No engine build yet | ✅ |
 | Android TV, Fire TV, Shield, phones and tablets | ❌ Android doesn't let apps run downloaded programs | ✅ |
@@ -79,7 +80,7 @@ The first time you use X-Ray on a title, it fetches the cast and a few photos of
 For Android, Apple TV or several Kodi devices, run one engine on a machine that's on when you watch:
 
 - **A Windows PC:** run [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe). It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi; Start and Stop are in the Start menu. Tested with LibreELEC 13 as the client.
-- **Docker** on a NAS, mini PC or Proxmox VM: the image `ghcr.io/theged/kodi-xray` is rebuilt for every engine release, so Watchtower, Komodo or Portainer can keep it current.
+- **Docker** on a NAS, mini PC or Proxmox VM: the image `ghcr.io/theged/kodi-xray` is built for x86-64 and 64-bit ARM (`linux/amd64`, `linux/arm64`) with every engine release, so Watchtower, Komodo or Portainer can keep it current.
 
 See [`docs/install.md`](docs/install.md) for every option.
 
@@ -106,7 +107,7 @@ The score is the similarity between the face on screen and the actor's reference
 
 This is version 1.0. Every release was tested on one LibreELEC 13 box (Kodi 22, Estuary, x86-64), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
-Not tested yet: the blue button on a real remote (only F4 on a keyboard), Fen and Umbrella person pages, skins other than Estuary (the panel uses Estuary's font names), and any ARM device.
+Not tested yet: the blue button on a real remote (only F4 on a keyboard), Fen and Umbrella person pages, skins other than Estuary (the panel uses Estuary's font names), and any ARM device (the 64-bit ARM engine is experimental: reports are welcome).
 
 Issues and pull requests are welcome.
 

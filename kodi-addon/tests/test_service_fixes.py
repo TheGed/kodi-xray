@@ -48,7 +48,9 @@ def test_internal_usable_needs_an_engine_a_path_or_a_build(kodi, monkeypatch, tm
     ("linux", "x86_64", "xray-engine-linux-x86_64.tar.gz"),
     ("windows", "AMD64", "xray-engine-windows-x86_64.tar.gz"),
     ("windows", "ARM64", None),
-    ("linux", "aarch64", None),
+    ("linux", "aarch64", "xray-engine-linux-aarch64.tar.gz"),
+    ("linux", "armv7l", None),
+    ("android", "aarch64", None),
     ("android", "x86_64", None),
     ("macos", "x86_64", None),
 ])

@@ -20,10 +20,15 @@ This **On this device** mode runs the engine inside the Kodi device. It needs
 Linux or Windows 10/11 on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop, a
 Windows PC), about 400 MB of free RAM and about 750 MB of free space while the
 engine installs (280 MB once installed). The engine only listens on the device
-itself, so there is nothing to open in a firewall. Builds for ARM and macOS are
-not published yet.
+itself, so there is nothing to open in a firewall.
 
-## Android, Fire TV, Apple TV and ARM boxes: a server on your network
+**64-bit ARM (experimental).** LibreELEC 12 or newer on a Raspberry Pi 4 or 5 and
+CoreELEC Amlogic-no boxes get an ARM engine. It passes the same tests on GitHub's
+ARM machines but has not been tried on a real ARM Kodi box yet; a Pi with 2 GB of
+RAM or more is advised. CoreELEC Amlogic-ng and Raspberry Pi 2/3 run 32-bit ARM
+and have no engine; macOS has none yet either.
+
+## Android, Fire TV, Apple TV and 32-bit ARM boxes: a server on your network
 
 Android does not let apps run downloaded programs, so these devices use
 **Settings → Setup → Where faces are checked → On my home network**: the engine runs

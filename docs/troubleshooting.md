@@ -64,7 +64,9 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
   For streams and most setups use *Settings → Advanced → Picture source →
   Screen*.
 - **No face engine for this device…** No engine build exists for this
-  platform (only Linux x86-64 is published). Set *Where faces are checked* to
+  platform (builds exist for Linux and Windows on x86-64 and,
+  experimental, Linux on 64-bit ARM; not for 32-bit ARM such as CoreELEC
+  Amlogic-ng). Set *Where faces are checked* to
   *On my home network* and use an X-Ray server ([install](install.md)).
 - **Face engine didn't start.** Open the add-on and run *Download or update face
   engine*, then try again. The reason is in `engine.log` in the add-on data

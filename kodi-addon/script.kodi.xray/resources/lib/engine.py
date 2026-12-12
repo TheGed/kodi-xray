@@ -41,7 +41,7 @@ def internal_supported():
 
 def internal_usable(engine_path=""):
     """The internal engine can run here: one is installed, a path is set by hand,
-    or a build exists for this device to download (Linux and Windows on x86-64)."""
+    or a build exists for this device to download (Linux and Windows on x86-64, Linux on aarch64)."""
     if not internal_supported():
         return False
     if engine_path or engine_asset():
@@ -412,12 +412,15 @@ def engine_asset():
     import platform
 
     machine = platform.machine().lower()
-    if machine not in ("x86_64", "amd64"):
-        return None
-    if platform_key() == "linux":
-        return "xray-engine-linux-x86_64.tar.gz"
-    if platform_key() == "windows":
-        return "xray-engine-windows-x86_64.tar.gz"
+    if machine in ("x86_64", "amd64"):
+        if platform_key() == "linux":
+            return "xray-engine-linux-x86_64.tar.gz"
+        if platform_key() == "windows":
+            return "xray-engine-windows-x86_64.tar.gz"
+    # Experimental: LibreELEC 12+ on Raspberry Pi 4/5 and CoreELEC Amlogic-no run a 64-bit
+    # userland. 32-bit ARM (armv7l: CoreELEC Amlogic-ng, older Pi) has no build.
+    if machine in ("aarch64", "arm64") and platform_key() == "linux":
+        return "xray-engine-linux-aarch64.tar.gz"
     return None
 
 
