@@ -108,7 +108,7 @@ The score is the similarity between the face on screen and the actor's reference
 
 This is version 1.0. Every release was tested on one LibreELEC 13 box (Kodi 22, Estuary, x86-64), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
-*Picture source: Video file* (1.0.4) was tested from Kodi 22 on Windows against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files.
+*Picture source: Video file* was tested from Kodi 22 on Windows and on the LibreELEC box against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server. It is slower than Screen on a small CPU: on the i5-7200U box one X-Ray took 1–5 s for 1080p and 8–9 s for a 4K HEVC file, against about 0.3 s with Screen.
 
 Not tested yet: the blue button on a real remote (only F4 on a keyboard), Fen and Umbrella person pages, skins other than Estuary (the panel uses Estuary's font names), and any ARM device (the 64-bit ARM engine is experimental: reports are welcome).
 
