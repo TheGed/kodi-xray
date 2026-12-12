@@ -55,10 +55,24 @@ def keymap_path():
     return os.path.join(xbmcvfs.translatePath("special://profile/keymaps"), "xray.xml")
 
 
+COLOURS = ("red", "green", "yellow", "blue")
+
+
+def _with_android_colours(mappings):
+    """Kodi on Android gets a remote's colour buttons as keyboard keys (red is keyboard <red>,
+    not remote <red>): every remote colour mapping gets its keyboard twin."""
+    mappings = list(mappings)
+    for sec, o, c in list(mappings):
+        if sec == "remote" and o.strip("<>") in COLOURS and ("keyboard", o, c) not in mappings:
+            mappings.append(("keyboard", o, c))
+    return mappings
+
+
 def keymap_xml(section, open_tag, close_tag, also=()):
     """One global mapping, plus `also`: more (section, open, close) for the same action."""
+    mappings = _with_android_colours([(section, open_tag, close_tag)] + list(also))
     body = "".join("    <{0}>\n      {1}{2}{3}\n    </{0}>\n".format(sec, o, ACTION, c)
-                   for sec, o, c in [(section, open_tag, close_tag)] + list(also))
+                   for sec, o, c in mappings)
     return ("<!-- Written by Kodi X-Ray (Settings > Playback > Choose X-Ray button). -->\n"
             "<keymap>\n  <global>\n" + body + "  </global>\n</keymap>\n")
 
@@ -226,11 +240,62 @@ def current_key():
     return key_name(int(match.group(1)))[1] or "Key {}".format(match.group(1))
 
 
+def add_android_colour():
+    """Keymaps written before 1.0.6 map a remote colour button for remote input only, which
+    Kodi on Android never sends: add the keyboard twin (issue: Sony remote, 2026-12-12)."""
+    import re
+
+    try:
+        with open(keymap_path(), encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return
+    match = re.search(r"<remote>\s*<(red|green|yellow|blue)>" + re.escape(ACTION), text)
+    if not match or re.search(r"<keyboard>\s*<{}>".format(match.group(1)), text):
+        return
+    tag = match.group(1)
+    write_keymap("remote", "<{}>".format(tag), "</{}>".format(tag))
+
+
+# While the panel is open its colour buttons are X-Ray's (red All Cast, green Style, yellow Score,
+# blue Play). Kodi maps them globally to the TV, Videos, Music and Pictures windows, and an
+# add-on dialog never sees a key the keymap turned into a window change, so a second keymap maps
+# them to Kodi's Red/Green/Yellow/Blue actions, only while the panel is open.
+PANEL_KEYMAP = "xray-panel.xml"
+
+
+def panel_keymap_path():
+    return os.path.join(os.path.dirname(keymap_path()), PANEL_KEYMAP)
+
+
+def panel_keymap_xml():
+    keys = "".join("      <{0}>{1}</{0}>\n".format(tag, tag.capitalize()) for tag in COLOURS)
+    return ("<!-- Written by Kodi X-Ray while its panel is open; removed when it closes. -->\n"
+            "<keymap>\n  <global>\n    <keyboard>\n" + keys + "    </keyboard>\n"
+            "    <remote>\n" + keys + "    </remote>\n  </global>\n</keymap>\n")
+
+
+def set_panel_keys(on):
+    """Install (on) or remove the panel's colour-button keymap and reload Kodi's keymaps."""
+    path = panel_keymap_path()
+    if on:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(panel_keymap_xml())
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return
+    xbmc.executebuiltin("Action(reloadkeymaps)")
+
+
 def install_default_key(addon):
     """First run only: map F4 and the remote's blue button (Kodi's F4) so X-Ray works out of the
     box and the four colour buttons are X-Ray's: red All Cast, green Style, yellow Score, blue X-Ray /
     Play. An existing choice (F5 before 0.9.8) is kept."""
     if addon.getSetting("default_key_done") == "true":
+        add_android_colour()
         return
     if not os.path.exists(keymap_path()):
         write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])

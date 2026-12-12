@@ -17,6 +17,8 @@ import threading
 import time
 from pathlib import Path
 
+from xray.logsafe import quiet_and_redact
+
 CONFIG = """# Written by xray-engine at every start; edit the add-on settings instead.
 server: {{listen: "{listen}", port: {port}, workers: 1}}
 screen: {{enabled: true, max_upload_bytes: 16777216}}
@@ -94,8 +96,8 @@ def main() -> None:
         # A server runs for months: keep at most two 1 MB files.
         log_options["handlers"] = [RotatingFileHandler(args.log_file, maxBytes=1 << 20, backupCount=1, encoding="utf-8")]
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", **log_options)
-    for noisy in ("httpx", "httpcore", "xray.api"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    quiet_and_redact()
+    logging.getLogger("xray.api").setLevel(logging.WARNING)
 
     stop = threading.Event()
     from xray.worker import run_loop

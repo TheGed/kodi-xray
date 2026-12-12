@@ -180,6 +180,17 @@ class CaptureError(RuntimeError):
     pass
 
 
+def android_surface_video():
+    """True on Android while Kodi plays through MediaCodec (Surface), its default there: the
+    picture goes straight to the display hardware and RenderCapture gets nothing (issue #1)."""
+    if not xbmc.getCondVisibility("System.Platform.Android"):
+        return False
+    for setting in ("videoplayer.usemediacodec", "videoplayer.usemediacodecsurface"):
+        if json_rpc("Settings.GetSettingValue", {"setting": setting}).get("value") is not True:
+            return False
+    return True
+
+
 def capture_video(width=1920):
     """Grab the current video frame (no GUI/OSD) with xbmc.RenderCapture.
 

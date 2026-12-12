@@ -741,12 +741,13 @@ class OverlayWindow:
                           tile=b["portrait"], silhouette=b["silhouette"], possible=b["possible"])
 
     B_TOP, B_ROW_Y, B_ROW_H = 796, 884, 184
-    # Docked at the top (sol, 2026-12-11): Kodi's paused OSD owns y 0..76, so titles start at 92,
-    # cards 124..308, and the buttons and hints move below the cards. Everything else keeps the
-    # bottom layout's coordinates, drawn 760 px higher.
-    T_OSD, T_SHIFT = 76, 92 - 852
-    T_CARDS_H, T_ROW_Y = 376, 328     # Cards: backdrop 0..376, buttons at 328
-    T_FACES_H, T_FACES_H_NO_CREW = 320, 220
+    # Docked at the top: titles start at 16, cards 48..232, and the buttons and hints move below
+    # the cards. Everything else keeps the bottom layout's coordinates, drawn 836 px higher.
+    # X-Ray closes Kodi's OSD when it opens, so no room is kept for it (owner, 2026-12-12: the
+    # empty 76 px band Kodi's Paused line used to own looked wrong).
+    T_OSD, T_SHIFT = 0, 16 - 852
+    T_CARDS_H, T_ROW_Y = 300, 252     # Cards: backdrop 0..300, buttons at 252
+    T_FACES_H, T_FACES_H_NO_CREW = 244, 144
     B_LEFT = 72
     B_CAST_W, B_CREW_W, B_GAP = 280, 216, 8
     B_SEP, B_CREW_X = 16, 32          # separator and Crew start, after the cast area used
@@ -775,8 +776,9 @@ class OverlayWindow:
         return shown, page, pages
 
     # Which faces matter when the panel must cover one: a recognised person most, a Possible
-    # match less, a face nobody matched least (often a false detection).
-    COVER_WEIGHT = {"accepted": 1.0, "possible": 0.7, "unknown": 0.4}
+    # match less. Faces nobody matched are never drawn, so they never move the panel (owner,
+    # 2026-12-12: unseen boxes low in the frame sent the panel up onto a recognised face).
+    COVER_WEIGHT = {"accepted": 1.0, "possible": 0.7}
     COVER_MARGIN = 0.1  # the top must be clearly better: on a tie the panel stays at the bottom
 
     def _weighted_faces(self):
@@ -786,10 +788,6 @@ class OverlayWindow:
             if rect:
                 kind = "possible" if person.get("accepted") is False else "accepted"
                 weighted.append((self._units(rect), self.COVER_WEIGHT[kind]))
-        for box in self.result.get("unknown_boxes") or []:
-            rect = self._box_rect(box)
-            if rect:
-                weighted.append((self._units(rect), self.COVER_WEIGHT["unknown"]))
         return weighted
 
     def _covered(self, top, bottom):

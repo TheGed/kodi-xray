@@ -13,6 +13,7 @@ import httpx
 
 from xray.api.schemas import CastMember, MediaPayload
 from xray.config import Settings
+from xray.logsafe import redact
 
 
 @dataclass
@@ -427,7 +428,11 @@ class TmdbMetadataProvider(MetadataProvider):
             headers = {"Authorization": f"Bearer {token}"}
         with httpx.Client(base_url=self.settings.metadata.tmdb_base_url, headers=headers, timeout=8) as client:
             response = client.get(path, params=query)
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                # Its text holds the URL, and with a v3 key the URL holds the key.
+                raise httpx.HTTPStatusError(redact(str(exc)), request=exc.request, response=exc.response) from None
             return response.json()
 
 

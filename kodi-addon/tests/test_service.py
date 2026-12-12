@@ -476,7 +476,7 @@ def test_shutdown_order_and_trace_disarm(service, monkeypatch, fail):
     controller._shutdown(c)
     assert [x for x in calls if x != "log"] == [
         "arm", "panel", "terminate", "files", "close_all", "join", "stop", ("disarm", "trace")]
-    assert calls.count("log") == 5
+    assert calls.count("log") == 6  # panel, keys, engine, files, requests, done
     assert controller.HOME is None and controller.STOP.is_set()
     c._set_state("ready", active=False, count=0)  # a late panel callback: no error
 

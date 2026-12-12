@@ -7,6 +7,7 @@ import time
 from xray.config import load_settings
 from xray.db import Database
 from xray.gallery import GalleryBuilder
+from xray.logsafe import quiet_and_redact
 from xray.metadata import CompositeMetadataProvider
 from xray.recognition import OpenCvSFaceBackend
 
@@ -33,6 +34,7 @@ def run_loop(should_stop) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s operation=gallery-worker %(message)s")
+    quiet_and_redact()  # no TMDb key in the worker's log (issue #2)
     stopping = False
 
     def stop(_signum, _frame):

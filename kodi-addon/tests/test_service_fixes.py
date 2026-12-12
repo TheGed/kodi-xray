@@ -215,6 +215,43 @@ def test_press_shows_only_analysing(service, kodi, controller, monkeypatch):
     assert c.toasts == ["Analysing faces\u2026"]
 
 
+@pytest.mark.parametrize("surface, toast", [
+    (True, "Kodi can\u2019t capture video played with MediaCodec (Surface). "
+           "Set Picture source to Video file, or turn Surface off."),
+    (False, "Couldn\u2019t capture the frame"),
+])
+def test_empty_capture_names_android_surface_when_it_is_on(service, kodi, controller, monkeypatch, surface, toast):
+    """Issue #1: Kodi on Android plays through MediaCodec (Surface) by default, which hides the
+    picture from RenderCapture; the toast says so and what to do instead of a generic error."""
+    c = service
+    kodi.true |= {"VideoPlayer.IsFullscreen"}
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
+
+    def no_picture():
+        raise controller.CaptureError("video frame capture failed")
+
+    monkeypatch.setattr(controller, "capture_video", no_picture)
+    monkeypatch.setattr(controller, "android_surface_video", lambda: surface)
+    c._spawn = lambda *_: None
+    c.manual_trigger()
+    assert c.toasts[-1] == toast
+
+
+def test_android_surface_video_needs_android_and_both_settings(kodi, monkeypatch):
+    module = importlib.import_module("resources.lib.kodi")
+    values = {}
+    monkeypatch.setattr(module, "json_rpc", lambda _m, p: {"value": values.get(p["setting"])})
+    kodi.true.discard("System.Platform.Android")
+    values.update({"videoplayer.usemediacodec": True, "videoplayer.usemediacodecsurface": True})
+    assert not module.android_surface_video()  # not Android
+    kodi.true.add("System.Platform.Android")
+    assert module.android_surface_video()
+    values["videoplayer.usemediacodecsurface"] = False
+    assert not module.android_surface_video()
+    values.update({"videoplayer.usemediacodec": False, "videoplayer.usemediacodecsurface": True})
+    assert not module.android_surface_video()  # Surface only counts with MediaCodec on
+
+
 # -- 10. the panel is never activated once the service stops ----------------------
 
 def test_show_closes_instead_of_activating_when_stopping(service, controller, monkeypatch):
@@ -1143,3 +1180,22 @@ def test_library_title_opens_only_the_matching_year(service, monkeypatch):
     assert c._open_title_in_library("movie", "Dune", 2021) is True
     xsp = json.loads(urllib.parse.unquote(opened[0].split("?xsp=", 1)[1]))
     assert {"field": "year", "operator": "is", "value": ["2021"]} in xsp["rules"]["and"]
+
+
+def test_colour_buttons_are_the_panels_while_open_or_analysing(service, controller, monkeypatch):
+    c = service
+    seen = []
+    monkeypatch.setattr(controller, "set_panel_keys", seen.append)
+    c._panel_keys = None
+    c.overlay = None
+    controller.HOME.setProperty("XRay.State", "idle")
+    c._sync_panel_keys()                      # start: a keymap left behind is removed
+    controller.HOME.setProperty("XRay.State", "analyzing")
+    c._sync_panel_keys()
+    c._sync_panel_keys()                      # no change: no second write
+    controller.HOME.setProperty("XRay.State", "ready")
+    c.overlay = object()
+    c._sync_panel_keys()
+    c.overlay = None
+    c._sync_panel_keys()
+    assert seen == [False, True, False]

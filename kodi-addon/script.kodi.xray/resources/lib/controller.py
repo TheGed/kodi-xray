@@ -16,12 +16,13 @@ import xbmcvfs
 
 from . import space
 from .api import ApiError, XRayApi, close_all
-from .keymap import current_key, install_default_key, sync_key_name
+from .keymap import current_key, install_default_key, set_panel_keys, sync_key_name
 from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
                      internal_usable, stopping)
 from .fileserver import FileServer, kodi_address
 from .kodi import (
     CaptureError,
+    android_surface_video,
     active_video_player_id,
     capture_video,
     current_media,
@@ -50,6 +51,7 @@ class Controller:
         self.addon = xbmcaddon.Addon()
         self.client_id = self._client_id()
         self.generation = 0
+        self._panel_keys = None  # unknown at start: the first tick removes a keymap left behind
         self.playback_generation = 0  # one per playback: session results of an earlier one are ignored
         self.session_warned = False   # one "unavailable" toast per outage (reset by a success)
         self.due_at = None
@@ -617,6 +619,7 @@ class Controller:
     LOADING_EVERY, LOADING_GIVE_UP = 3.0, 120.0
 
     def tick(self):
+        self._sync_panel_keys()
         self._track_browsing()
         self._watch_return()
         self._reopen_tick()
@@ -968,7 +971,12 @@ class Controller:
         except (CaptureError, RuntimeError) as exc:
             xbmc.log("Kodi X-Ray: {}".format(exc), xbmc.LOGWARNING)
             self._set_state("unavailable", active=False, count=0)
-            self._notify("Couldn\u2019t capture the frame", warning=True)
+            if android_surface_video():
+                xbmc.log("Kodi X-Ray: MediaCodec (Surface) is on: Kodi can't capture the picture", xbmc.LOGWARNING)
+                self._notify("Kodi can\u2019t capture video played with MediaCodec (Surface). "
+                             "Set Picture source to Video file, or turn Surface off.", warning=True, duration=10000)
+            else:
+                self._notify("Couldn\u2019t capture the frame", warning=True)
             return
         media = current_media(include_file=False)
         if not media:
@@ -1203,6 +1211,18 @@ class Controller:
             self.last_crew = []
             self._set_state("ready", active=False, count=0)
 
+    def _sync_panel_keys(self):
+        """The colour buttons are the panel's while it is open and while the faces are checked
+        for it (owner, 2026-12-12: a press during "Analysing" opened Kodi's TV or Music window)."""
+        want = self.overlay is not None or HOME.getProperty("XRay.State") == "analyzing"
+        if want != self._panel_keys:
+            self._panel_keys = want
+            try:
+                set_panel_keys(want)
+            except OSError as exc:
+                xbmc.log("Kodi X-Ray: panel keys not {}: {}".format("set" if want else "removed", exc),
+                         xbmc.LOGWARNING)
+
     def close_overlay(self):
         if self.overlay:
             try:
@@ -1402,6 +1422,7 @@ def _shutdown(controller):
         # The panel's key dialog goes first: if Kodi kills the script before it is
         # closed, the invisible dialog stays open and swallows every key.
         for name, step in (("panel", controller.close_overlay),
+                           ("keys", lambda: set_panel_keys(False)),  # Kodi's colour buttons back
                            ("engine", ENGINE.terminate),  # also ends requests to the local engine at once
                            ("files", FILES.stop),
                            ("requests", close_all)):      # and to an external server

@@ -4,6 +4,29 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.6, engine 14, Windows server 4
+
+- **Android: says why the picture can't be captured** ([#1](https://github.com/TheGed/kodi-xray/issues/1)).
+  Kodi on Android plays video through *MediaCodec (Surface)* by default, which sends the
+  picture straight to the display hardware, so Kodi has no frame to give X-Ray. When a
+  capture comes back empty there, X-Ray now says so and names the two ways out:
+  *Picture source: Video file*, or turning Surface off. Reproduced and tested on a Sony
+  Android TV with Kodi 22.
+- **The TMDb key stays out of the server's logs** ([#2](https://github.com/TheGed/kodi-xray/issues/2)).
+  With a short v3 API key, the Docker and systemd server logged every TMDb request URL,
+  key included, because its API server and gallery worker didn't quiet httpx. Every entry
+  point now does, and any `api_key=` value is removed from log lines and error messages.
+  If those logs went anywhere else, regenerate the v3 key on TMDb.
+- **Android TV remotes.** Kodi on Android receives a remote's colour buttons as keyboard
+  keys, so the default blue X-Ray button opened Kodi's Pictures window there, and the red,
+  green and yellow buttons opened its TV, Videos and Music windows instead of working in
+  the panel. The blue button now opens X-Ray, and from the X-Ray press until the panel
+  closes red, green and yellow are All Cast, Style and Score; afterwards they do what Kodi
+  does with them.
+- **Panel placement.** Only faces that get a card (recognised or *Possible*) can move the
+  panel to the top; faces nobody matched no longer do. The top panel starts at the screen
+  edge: Kodi's own bar is closed while X-Ray is open, so no space is kept for it.
+
 ## Windows server 3
 
 - **Check for Kodi X-Ray Server Updates** in the Start menu: finds the newest server on

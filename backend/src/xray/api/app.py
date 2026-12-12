@@ -28,6 +28,7 @@ from xray.api.schemas import (
 )
 from xray.config import Settings, load_settings
 from xray.db import Database
+from xray.logsafe import quiet_and_redact
 from xray.media import FrameExtractor, PathResolutionError, SecurePathResolver
 from xray.metadata import CompositeMetadataProvider
 from xray.recognition import OpenCvSFaceBackend
@@ -35,6 +36,7 @@ from xray.recognition.analyzer import SceneAnalyzer
 
 
 logging.basicConfig(level=logging.INFO, format="%(name)s %(message)s")
+quiet_and_redact()  # no TMDb key in the server's log (issue #2)
 logger = logging.getLogger("xray.api")
 
 

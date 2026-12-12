@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -37,3 +38,40 @@ def test_current_key(keymap, section, open_tag, close_tag, expected):
     with open(keymap.keymap_path(), "w", encoding="utf-8") as handle:
         handle.write(keymap.keymap_xml(section, open_tag, close_tag))
     assert keymap.current_key() == expected
+
+
+def test_remote_colour_gets_its_android_keyboard_twin(keymap):
+    """Kodi on Android sends a remote's colour buttons as keyboard keys."""
+    keymap.xbmc.executebuiltin = lambda *_: None
+    keymap.write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
+    text = open(keymap.keymap_path(), encoding="utf-8").read()
+    assert "<keyboard>\n      <blue>" + keymap.ACTION in text
+    assert "<remote>\n      <blue>" + keymap.ACTION in text
+    assert "<keyboard>\n      <f4>" + keymap.ACTION in text
+
+
+def test_old_remote_only_keymap_is_upgraded_once(keymap):
+    calls = []
+    keymap.xbmc.executebuiltin = calls.append
+    old = ("<keymap>\n  <global>\n    <remote>\n      <blue>" + keymap.ACTION + "</blue>\n    </remote>\n"
+           "  </global>\n</keymap>\n")
+    open(keymap.keymap_path(), "w", encoding="utf-8").write(old)
+    keymap.add_android_colour()
+    text = open(keymap.keymap_path(), encoding="utf-8").read()
+    assert "<keyboard>\n      <blue>" + keymap.ACTION in text and len(calls) == 1
+    keymap.add_android_colour()
+    assert len(calls) == 1  # already there: nothing written again
+
+
+def test_panel_keymap_only_while_the_panel_is_open(keymap):
+    calls = []
+    keymap.xbmc.executebuiltin = calls.append
+    keymap.set_panel_keys(True)
+    text = open(keymap.panel_keymap_path(), encoding="utf-8").read()
+    for tag in ("red", "green", "yellow", "blue"):
+        assert "<{0}>{1}</{0}>".format(tag, tag.capitalize()) in text
+    assert text.count("<red>Red</red>") == 2  # keyboard (Android) and remote (CEC, IR)
+    keymap.set_panel_keys(False)
+    assert not os.path.exists(keymap.panel_keymap_path())
+    keymap.set_panel_keys(False)  # nothing left: no reload
+    assert calls == ["Action(reloadkeymaps)"] * 2

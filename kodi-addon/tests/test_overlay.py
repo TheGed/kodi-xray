@@ -804,13 +804,13 @@ def test_faces_navigation(overlay):
 
 def test_bottom_docks_at_the_top_when_a_face_is_low(overlay):
     low = bottom(overlay, [face_person("Jessica Chastain", (820, 690, 230, 290))], C1_CREW)
-    assert min(t.y for t in labels(low)) >= 76 and max(t.y + t.h for t in labels(low)) <= 376  # under Kodi's OSD
+    assert min(t.y for t in labels(low)) >= 0 and max(t.y + t.h for t in labels(low)) <= 300  # from the top edge
     high = bottom(overlay, F2, C1_CREW)
     assert min(t.y for t in labels(high)) >= 796
     unknown = overlay.OverlayWindow()
     unknown.configure({"source": "screen", "people": [], "crew": C1_CREW,
                        "unknown_boxes": [at(820, 690, 230, 290)]}, None, {"panel_style": "bottom"})
-    assert min(t.y for t in labels(unknown)) < 376
+    assert min(t.y for t in labels(unknown)) >= 796  # faces nobody matched are not drawn: no move
 
 
 # -- text blocks centred by their real size, whole roles, clipped markers, opacity ----
@@ -998,25 +998,25 @@ def test_dialog_id_only_from_the_python_dialog_range(overlay, monkeypatch):
     assert BUILTINS == [("ClearProperty(XRay.Panel,home)", False)]
 
 
-def test_top_dock_keeps_kodis_osd_clear_and_puts_the_buttons_below_the_cards(overlay):
+def test_top_dock_starts_at_the_screen_edge_and_puts_the_buttons_below_the_cards(overlay):
     low = [face_person("Matt Damon", (800, 820, 200, 240))]
     window = bottom(overlay, low, C1_CREW, face_outlines=True)
-    assert window._bottom_shift == 92 - 852
+    assert window._bottom_shift == 16 - 852
     shift = window._bottom_shift
     images = [c for c in window.window.controls if isinstance(c, Image)]
     backdrop = next(c for c in images if c.w == 1920 and c.h > 100)
-    assert (backdrop.y, backdrop.h) == (0, 376)
+    assert (backdrop.y, backdrop.h) == (0, 300)
     rule = next(c for c in images if c.w == 1920 and c.h == 2)
-    assert rule.y == 374
+    assert rule.y == 298
     texts = labels(window)
-    assert min(t.y for t in texts) >= 76  # Kodi's Paused / time / Chapter line and seek bar
+    assert 0 <= min(t.y for t in texts) <= 24  # no empty band kept for Kodi's OSD, which X-Ray closes
     cards_ = [e for e in window.selectables if e["kind"] == "person"]
     buttons = [e for e in window.selectables if e["kind"] != "person"]
-    assert {e["y"] + shift for e in cards_} == {124}
-    assert {e["y"] + shift for e in buttons} == {328}  # below the cards
+    assert {e["y"] + shift for e in cards_} == {48}
+    assert {e["y"] + shift for e in buttons} == {252}  # below the cards
     tint = [c for c in images if c.color == window.BOTTOM["dock_tint"]]
-    assert (tint[0].y, tint[0].y + tint[0].h, tint[0].x + tint[0].w) == (0, 320, 1920)
-    assert all(c.y >= 376 or c.y + c.h <= 0 for c in frame_parts_any(window))
+    assert (tint[0].y, tint[0].y + tint[0].h, tint[0].x + tint[0].w) == (0, 244, 1920)
+    assert all(c.y >= 300 or c.y + c.h <= 0 for c in frame_parts_any(window))
     assert "Style: Cards" in [t.text for t in texts]
 
 
@@ -1026,14 +1026,14 @@ def test_faces_dock_goes_up_when_faces_are_low(overlay):
     assert window.style == "faces" and window._faces_top
     images = [c for c in window.window.controls if isinstance(c, Image)]
     backdrop = next(c for c in images if c.w == 1920 and c.h > 100)
-    assert (backdrop.y, backdrop.h) == (0, 320)
+    assert (backdrop.y, backdrop.h) == (0, 244)
     texts = labels(window)
-    dock = [t for t in texts if t.y < 320]
-    assert dock and min(t.y for t in dock) >= 76
+    dock = [t for t in texts if t.y < 244]
+    assert dock and min(t.y for t in dock) >= 0
     card = next(e for e in window.selectables if e["kind"] == "person" and e.get("section") != "crew")
-    assert card["y"] >= 320 + 16 and card["y"] + card["h"] <= 1080 - 48
+    assert card["y"] >= 244 + 16 and card["y"] + card["h"] <= 1080 - 48
     crew = [e for e in window.selectables if e.get("section") == "crew"]
-    assert crew and {e["y"] for e in crew} == {124}
+    assert crew and {e["y"] for e in crew} == {48}
     high = faces(overlay, F2)
     assert not high._faces_top
 
@@ -1132,11 +1132,15 @@ def _docked_up(overlay, people, unknown=()):
 
 
 def test_two_faces_one_high_one_low_the_panel_spares_the_one_that_matters(overlay):
-    high, low = (700, 90, 200, 260), (1100, 800, 200, 260)
+    high, low = (700, 30, 200, 260), (1100, 800, 200, 260)  # each wholly under the top or bottom panel
     # a recognised face high, an unmatched one low: the panel covers the unmatched one
     assert not _docked_up(overlay, [face_person("Jessica Chastain", high, pid=1)], unknown=[low])
     # a recognised face low, an unmatched one high: the panel goes up
     assert _docked_up(overlay, [face_person("Jessica Chastain", low, pid=1)], unknown=[high])
+    # Spider-Man on the Sony TV: one big recognised face just under the top band, three unmatched
+    # boxes low in the frame (a shoulder, the back of a head): the panel stays at the bottom
+    assert not _docked_up(overlay, [face_person("Kirsten Dunst", (880, 300, 320, 380), pid=1)],
+                          unknown=[(350, 700, 200, 260), (900, 820, 160, 200), (1400, 760, 150, 200)])
     # recognised high, Possible low: the Possible one is covered
     assert not _docked_up(overlay, [face_person("Jessica Chastain", high, pid=1),
                                     face_person("Benedict Wong", low, accepted=False, pid=3)])
