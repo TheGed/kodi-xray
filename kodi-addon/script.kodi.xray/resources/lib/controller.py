@@ -155,7 +155,10 @@ class Controller:
         mode = self.engine_mode()
         setting = "cache_device_mb" if mode == "internal" else "cache_server_mb"
         wanted = self._cache_mb(setting)
-        key = (mode, self.addon.getSetting("backend_url") if mode != "internal" else "", wanted)
+        # The engine started again (an update, a restart): it is asked again (CB1, 1.0.7.1: the
+        # engine 15 it started with said "no cache setting", and engine 16 was never asked).
+        key = (mode, self.addon.getSetting("backend_url") if mode != "internal" else "", wanted,
+               getattr(self, "engine_restarted_at", None) if mode == "internal" else None)
         if key == state["done"] or time.monotonic() < state["next"]:
             return
         engine_mb = max(self.MIN_CACHE_MB, wanted - (self.photo_cache_bytes() >> 20)) \
@@ -174,10 +177,10 @@ class Controller:
                 else:
                     answer = api.put("/api/v1/cache", {"limit_mb": engine_mb})
             except ApiError as exc:
-                if exc.status == 404:  # an engine before 16: nothing to set there
+                if exc.status == 404:  # an engine before 16: asked again in an hour (a server update)
                     if not state["old"]:
                         xbmc.log("Kodi X-Ray: the engine has no cache setting (before engine 16)", xbmc.LOGINFO)
-                    state["old"], state["done"] = True, key
+                    state["old"], state["next"] = True, time.monotonic() + 3600
                 else:
                     state["next"] = time.monotonic() + 15  # not up yet: again soon
                 return
@@ -193,7 +196,8 @@ class Controller:
             xbmc.log("Kodi X-Ray: cache limit {} MB on the {} ({} MB used, at most {} MB)".format(
                 limit, "server" if mode != "internal" else "engine", (answer or {}).get("used_mb"),
                 (answer or {}).get("max_mb")), xbmc.LOGINFO)
-            state["done"] = (key[0], key[1], shown)
+            state["old"] = False
+            state["done"] = (key[0], key[1], shown, key[3])
             if shown != wanted:
                 xbmcaddon.Addon().setSetting(setting, str(shown))  # fresh: never stale settings back
 

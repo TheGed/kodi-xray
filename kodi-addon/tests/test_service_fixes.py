@@ -1610,6 +1610,23 @@ def test_an_engine_without_the_cache_setting_is_left_alone(service, kodi, contro
     _sync(service)
     service._cache_sync_tick()
     assert len(calls) == 1 and kodi.settings["cache_server_mb"] == "100"
+    service.__dict__["_cache_sync"]["next"] = 0  # an hour later: asked again (a server update)
+    _sync(service)
+    assert len(calls) == 2
+
+
+def test_a_restarted_engine_is_sent_the_cache_limit_again(service, kodi, controller, monkeypatch):
+    """CB1, 1.0.7.1: the add-on started with engine 15 (no cache setting); engine 16 replaced
+    it and was never asked."""
+    kodi.settings.update({"engine_mode": "internal", "cache_device_mb": "100"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 0, "used_mb": 8, "free_mb": 9000, "max_mb": 9000})
+    _sync(service)
+    service._cache_sync_tick()
+    assert len(calls) == 1
+    service.engine_restarted_at = 123.0  # a new engine
+    _sync(service)
+    assert len(calls) == 2 and calls[-1][0] == "PUT"
 
 
 def test_a_server_limit_above_the_slider_is_brought_down_to_200(service, kodi, controller, monkeypatch):

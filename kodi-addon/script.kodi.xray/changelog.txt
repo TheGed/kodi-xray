@@ -4,6 +4,13 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7.2
+
+- The cache size reaches the face engine after an engine update too. 1.0.7.1 asked the engine
+  once when it started; when that was still engine 15 (no cache setting), the engine 16 that
+  replaced it was never asked, so the limit only applied after Kodi restarted. Now a restarted
+  engine is asked again, and an older server is asked again every hour.
+
 ## Add-on 1.0.7.1, engine 16, Windows server 6
 
 - **Cache size in MB.** *Settings → Setup → Storage* has one cache setting, in MB, 100 by
