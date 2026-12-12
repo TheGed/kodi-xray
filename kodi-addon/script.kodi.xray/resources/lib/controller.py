@@ -52,6 +52,7 @@ class Controller:
         self.client_id = self._client_id()
         self.generation = 0
         self._panel_keys = None  # unknown at start: the first tick removes a keymap left behind
+        self._reload_keys_at = time.monotonic() + 10
         self.playback_generation = 0  # one per playback: session results of an earlier one are ignored
         self.session_warned = False   # one "unavailable" toast per outage (reset by a success)
         self.due_at = None
@@ -620,6 +621,11 @@ class Controller:
 
     def tick(self):
         self._sync_panel_keys()
+        if self._reload_keys_at and time.monotonic() >= self._reload_keys_at:
+            # Once more, a while after the start: a reload asked for while Kodi was installing
+            # this add-on's update was not carried out (CB1, 1.0.6.1), and Kodi kept the old keys.
+            self._reload_keys_at = None
+            xbmc.executebuiltin("Action(reloadkeymaps)")
         self._track_browsing()
         self._watch_return()
         self._reopen_tick()

@@ -40,29 +40,6 @@ def test_current_key(keymap, section, open_tag, close_tag, expected):
     assert keymap.current_key() == expected
 
 
-def test_remote_colour_gets_its_android_keyboard_twin(keymap):
-    """Kodi on Android sends a remote's colour buttons as keyboard keys."""
-    keymap.xbmc.executebuiltin = lambda *_: None
-    keymap.write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
-    text = open(keymap.keymap_path(), encoding="utf-8").read()
-    assert "<keyboard>\n      <blue>" + keymap.ACTION in text
-    assert "<remote>\n      <blue>" + keymap.ACTION in text
-    assert "<keyboard>\n      <f4>" + keymap.ACTION in text
-
-
-def test_old_remote_only_keymap_is_upgraded_once(keymap):
-    calls = []
-    keymap.xbmc.executebuiltin = calls.append
-    old = ("<keymap>\n  <global>\n    <remote>\n      <blue>" + keymap.ACTION + "</blue>\n    </remote>\n"
-           "  </global>\n</keymap>\n")
-    open(keymap.keymap_path(), "w", encoding="utf-8").write(old)
-    keymap.add_android_colour()
-    text = open(keymap.keymap_path(), encoding="utf-8").read()
-    assert "<keyboard>\n      <blue>" + keymap.ACTION in text and len(calls) == 1
-    keymap.add_android_colour()
-    assert len(calls) == 1  # already there: nothing written again
-
-
 def test_panel_keymap_only_while_the_panel_is_open(keymap):
     calls = []
     keymap.xbmc.executebuiltin = calls.append
@@ -77,36 +54,56 @@ def test_panel_keymap_only_while_the_panel_is_open(keymap):
     assert calls == ["Action(reloadkeymaps)"] * 2
 
 
-def test_upgrade_keeps_f4_and_every_other_mapping(keymap):
-    """1.0.6 rewrote F4 + remote blue as blue alone: F4 must stay (and come back)."""
+
+def _android(keymap, on):
+    keymap.xbmc.getCondVisibility = lambda cond: on and cond == "System.Platform.Android"
+
+
+def _xml(keymap, *pairs):
+    body = "".join("    <{0}>\n      <{1}>{2}</{1}>\n    </{0}>\n".format(sec, tag, keymap.ACTION) for sec, tag in pairs)
+    return "<keymap>\n  <global>\n" + body + "  </global>\n</keymap>\n"
+
+
+def test_default_keymap_is_as_before_and_android_twin_is_separate(keymap):
     keymap.xbmc.executebuiltin = lambda *_: None
+    _android(keymap, True)
     keymap.write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
-    path = keymap.keymap_path()
-    # as written before 1.0.6: F4 and the remote's blue only
-    old = ("<keymap>\n  <global>\n    <keyboard>\n      <f4>" + keymap.ACTION + "</f4>\n    </keyboard>\n"
-           "    <remote>\n      <blue>" + keymap.ACTION + "</blue>\n    </remote>\n  </global>\n</keymap>\n")
-    open(path, "w", encoding="utf-8").write(old)
-    keymap.add_android_colour()
-    text = open(path, encoding="utf-8").read()
-    assert "<f4>" + keymap.ACTION in text and "<keyboard>\n      <blue>" + keymap.ACTION in text
-    assert "<remote>\n      <blue>" + keymap.ACTION in text
-
-
-def test_keymap_broken_by_1_0_6_gets_f4_back(keymap):
-    keymap.xbmc.executebuiltin = lambda *_: None
-    broken = ("<keymap>\n  <global>\n    <remote>\n      <blue>" + keymap.ACTION + "</blue>\n    </remote>\n"
-              "    <keyboard>\n      <blue>" + keymap.ACTION + "</blue>\n    </keyboard>\n  </global>\n</keymap>\n")
-    open(keymap.keymap_path(), "w", encoding="utf-8").write(broken)
-    keymap.add_android_colour()
     text = open(keymap.keymap_path(), encoding="utf-8").read()
-    assert "<f4>" + keymap.ACTION in text and text.count(keymap.ACTION) == 3
-    assert keymap.current_key() == "F4"
+    assert text.count(keymap.ACTION) == 2 and "<keyboard>\n      <blue>" not in text
+    twin = open(keymap.android_keymap_path(), encoding="utf-8").read()
+    assert "<keyboard>\n      <blue>" + keymap.ACTION in twin
 
 
-def test_chosen_key_is_never_touched(keymap):
+def test_no_android_twin_elsewhere(keymap):
+    keymap.xbmc.executebuiltin = lambda *_: None
+    _android(keymap, False)
+    keymap.write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
+    assert not os.path.exists(keymap.android_keymap_path())
+
+
+@pytest.mark.parametrize("broken", [
+    [("remote", "blue"), ("keyboard", "blue")],                     # 1.0.6: F4 dropped
+    [("keyboard", "f4"), ("remote", "blue"), ("keyboard", "blue")],  # 1.0.6.1
+])
+def test_keymaps_changed_by_1_0_6_go_back_to_f4_and_blue(keymap, broken):
     calls = []
     keymap.xbmc.executebuiltin = calls.append
-    keymap.write_keymap("keyboard", "<f7>", "</f7>")
-    calls.clear()
-    keymap.add_android_colour()
-    assert calls == [] and "<f7>" in open(keymap.keymap_path(), encoding="utf-8").read()
+    _android(keymap, False)
+    open(keymap.keymap_path(), "w", encoding="utf-8").write(_xml(keymap, *broken))
+    assert keymap.repair_keymap()
+    text = open(keymap.keymap_path(), encoding="utf-8").read()
+    assert keymap.read_mappings(text) == [("keyboard", "<f4>", "</f4>"), ("remote", "<blue>", "</blue>")]
+    assert keymap.current_key() == "F4" and calls == ["Action(reloadkeymaps)"]
+    assert not keymap.repair_keymap()  # once only
+
+
+@pytest.mark.parametrize("chosen", [
+    [("keyboard", "f7")], [("remote", "red")], [("keyboard", "f4"), ("remote", "blue")]])
+def test_a_chosen_key_is_never_rewritten(keymap, chosen):
+    calls = []
+    keymap.xbmc.executebuiltin = calls.append
+    _android(keymap, False)
+    text = _xml(keymap, *chosen)
+    open(keymap.keymap_path(), "w", encoding="utf-8").write(text)
+    assert not keymap.repair_keymap()
+    assert open(keymap.keymap_path(), encoding="utf-8").read() == text and calls == []

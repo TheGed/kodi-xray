@@ -4,6 +4,16 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.6.2
+
+- **X-Ray's key map is left as you chose it.** 1.0.6 and 1.0.6.1 added the Android keyboard
+  twin of a remote colour button to `xray.xml` itself. That twin now lives in its own file,
+  `xray-android.xml`, written only on Android, and `xray.xml` goes back to how it was:
+  F4 and the blue button, or the key you chose. A key map 1.0.6 left with the blue button
+  alone gets F4 back.
+- Kodi didn't always reload its key maps while it was installing the update, so F4 could
+  stay missing until a restart: X-Ray reloads them once more ten seconds after it starts.
+
 ## Add-on 1.0.6.1
 
 - **F4 works again.** When 1.0.6 added the keyboard twin of the remote's blue button (for

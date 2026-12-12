@@ -58,19 +58,9 @@ def keymap_path():
 COLOURS = ("red", "green", "yellow", "blue")
 
 
-def _with_android_colours(mappings):
-    """Kodi on Android gets a remote's colour buttons as keyboard keys (red is keyboard <red>,
-    not remote <red>): every remote colour mapping gets its keyboard twin."""
-    mappings = list(mappings)
-    for sec, o, c in list(mappings):
-        if sec == "remote" and o.strip("<>") in COLOURS and ("keyboard", o, c) not in mappings:
-            mappings.append(("keyboard", o, c))
-    return mappings
-
-
 def keymap_xml(section, open_tag, close_tag, also=()):
     """One global mapping, plus `also`: more (section, open, close) for the same action."""
-    mappings = _with_android_colours([(section, open_tag, close_tag)] + list(also))
+    mappings = [(section, open_tag, close_tag)] + list(also)
     body = "".join("    <{0}>\n      {1}{2}{3}\n    </{0}>\n".format(sec, o, ACTION, c)
                    for sec, o, c in mappings)
     return ("<!-- Written by Kodi X-Ray (Settings > Playback > Choose X-Ray button). -->\n"
@@ -82,6 +72,7 @@ def write_keymap(section, open_tag, close_tag, also=()):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(keymap_xml(section, open_tag, close_tag, also))
+    sync_android_keys(reload=False)
     xbmc.executebuiltin("Action(reloadkeymaps)")
 
 
@@ -248,30 +239,69 @@ def read_mappings(text):
     return [(section, open_tag, close_tag) for section, open_tag, _tag, close_tag in found]
 
 
-def add_android_colour():
-    """Keymaps written before 1.0.6 map a remote colour button for remote input only, which
-    Kodi on Android never sends: add the keyboard twin (Sony remote, 2026-12-12). Every other
-    mapping is kept. 1.0.6 itself rewrote the file with the colour button alone and so dropped
-    F4, X-Ray's default key on a keyboard: a keymap with nothing but one colour button gets F4
-    back (1.0.6.1)."""
+def _read_keymap():
     try:
         with open(keymap_path(), encoding="utf-8") as handle:
-            text = handle.read()
+            return handle.read()
     except OSError:
-        return
-    mappings = read_mappings(text)
-    if not mappings:
-        return
-    colours = {open_tag.strip("<>") for section, open_tag, _c in mappings if section == "remote"
-               and open_tag.strip("<>") in COLOURS}
-    wanted = _with_android_colours(mappings)
-    tags = {open_tag.strip("<>") for _s, open_tag, _c in wanted}
-    if len(colours) == 1 and tags == colours:
-        wanted.insert(0, ("keyboard", "<f4>", "</f4>"))
-    if wanted == mappings:
-        return
-    first, rest = wanted[0], wanted[1:]
-    write_keymap(first[0], first[1], first[2], also=rest)
+        return ""
+
+
+def repair_keymap():
+    """Put xray.xml back as the user chose it. 1.0.6 and 1.0.6.1 added the keyboard twin of a
+    remote colour button to it, and 1.0.6 rewrote it with that button alone, dropping F4, the
+    default keyboard key. The twins now live in their own file (sync_android_keys), so they
+    leave this one, and a key map left with one remote colour button alone gets F4 back."""
+    mappings = read_mappings(_read_keymap())
+    remote = {o.strip("<>") for sec, o, _c in mappings if sec == "remote" and o.strip("<>") in COLOURS}
+    kept = [m for m in mappings if not (m[0] == "keyboard" and m[1].strip("<>") in remote)]
+    if kept == mappings:
+        return False
+    if len(kept) == 1 and kept[0][0] == "remote":
+        kept.insert(0, ("keyboard", "<f4>", "</f4>"))
+    write_keymap(kept[0][0], kept[0][1], kept[0][2], also=kept[1:])
+    return True
+
+
+# Kodi on Android receives a remote's colour buttons as keyboard keys (red is keyboard <red>,
+# not remote <red>), so a remote colour button chosen as the X-Ray key needs a keyboard
+# mapping there. It lives in its own file, written only on Android: xray.xml stays exactly
+# as the user chose it on every platform.
+ANDROID_KEYMAP = "xray-android.xml"
+
+
+def android_keymap_path():
+    return os.path.join(os.path.dirname(keymap_path()), ANDROID_KEYMAP)
+
+
+def sync_android_keys(reload=True):
+    """Write (Android, a remote colour button chosen) or remove the Android twin file."""
+    tags = []
+    if xbmc.getCondVisibility("System.Platform.Android"):
+        tags = [o.strip("<>") for sec, o, _c in read_mappings(_read_keymap())
+                if sec == "remote" and o.strip("<>") in COLOURS]
+    path = android_keymap_path()
+    if tags:
+        text = ("<!-- Written by Kodi X-Ray: on Android a remote's colour buttons arrive as keyboard keys. -->\n"
+                "<keymap>\n  <global>\n    <keyboard>\n"
+                + "".join("      <{0}>{1}</{0}>\n".format(tag, ACTION) for tag in tags)
+                + "    </keyboard>\n  </global>\n</keymap>\n")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                if handle.read() == text:
+                    return
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return
+    if reload:
+        xbmc.executebuiltin("Action(reloadkeymaps)")
 
 
 # While the panel is open its colour buttons are X-Ray's (red All Cast, green Style, yellow Score,
@@ -312,10 +342,13 @@ def install_default_key(addon):
     box and the four colour buttons are X-Ray's: red All Cast, green Style, yellow Score, blue X-Ray /
     Play. An existing choice (F5 before 0.9.8) is kept."""
     if addon.getSetting("default_key_done") == "true":
-        add_android_colour()
+        if not repair_keymap():
+            sync_android_keys()
         return
     if not os.path.exists(keymap_path()):
         write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
+    else:
+        sync_android_keys()
     addon.setSetting("default_key_done", "true")
 
 
