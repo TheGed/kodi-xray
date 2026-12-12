@@ -104,9 +104,9 @@ class GalleryBuilder:
 
     def claim(self):
         """The next job, never one for a person another thread is fetching right now."""
-        removed = self.database.make_room()  # short of space: the oldest saved data goes first
+        removed = self.database.make_room()  # over the cache limit or short of space: oldest first
         if any(removed.values()):
-            logging.info("low disk space: cleared %s", removed)
+            logging.info("cache over its limit or disk short of space: cleared %s", removed)
         with self._claim:
             skipped = []
             try:

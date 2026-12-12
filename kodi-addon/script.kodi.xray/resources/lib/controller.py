@@ -124,8 +124,81 @@ class Controller:
             "info_titles": self.titles_open(),
             "now_title": self._now_title(),
             "key_name": current_key(),
-            "portrait_cache_max": int(self.addon.getSetting("portrait_cache_max") or 100),
+            "photo_cache_bytes": self.photo_cache_bytes(),
         }
+
+    # -- the cache limit in MB (owner, 2026-12-12) -------------------------------------------------
+    # One setting: this device's cache with the engine on it (the engine's data and the panel's
+    # photos), the server's with a server (the panel's photos then keep a small share here).
+    PHOTO_SHARE, SERVER_MODE_PHOTOS_MB, MIN_CACHE_MB, MAX_CACHE_MB = 0.1, 10, 10, 200
+
+    def _cache_mb(self, setting_id):
+        try:
+            return min(self.MAX_CACHE_MB, max(self.MIN_CACHE_MB, int(self.addon.getSetting(setting_id) or 100)))
+        except ValueError:
+            return 100
+
+    def photo_cache_bytes(self):
+        if self.engine_mode() == "internal":
+            return max(2, int(self._cache_mb("cache_device_mb") * self.PHOTO_SHARE)) << 20
+        return self.SERVER_MODE_PHOTOS_MB << 20
+
+    def _cache_sync_tick(self):
+        """Sends the cache limit to the engine (or, with a server, first reads the server's: every
+        Kodi device that uses it shows the same). In a thread of its own, one at a time; tried
+        again while the engine is still starting. The engine answers what it set: at most what
+        its disk holds, and that is written back to the setting."""
+        state = self.__dict__.setdefault("_cache_sync", {"thread": None, "next": 0.0, "done": None,
+                                                         "server": None, "old": False})  # server: its URL once read
+        if state["thread"] is not None and state["thread"].is_alive():
+            return
+        mode = self.engine_mode()
+        setting = "cache_device_mb" if mode == "internal" else "cache_server_mb"
+        wanted = self._cache_mb(setting)
+        key = (mode, self.addon.getSetting("backend_url") if mode != "internal" else "", wanted)
+        if key == state["done"] or time.monotonic() < state["next"]:
+            return
+        engine_mb = max(self.MIN_CACHE_MB, wanted - (self.photo_cache_bytes() >> 20)) \
+            if mode == "internal" else wanted
+        pull = mode != "internal" and state["server"] != key[1]  # first: what this server has
+
+        def work():
+            try:
+                settings = self.settings()
+                api = XRayApi(settings["backend_url"], settings["api_token"], 3)
+                if pull:
+                    answer = api.get("/api/v1/cache")
+                    if int((answer or {}).get("limit_mb") or 0) > self.MAX_CACHE_MB:
+                        # set before the setting's top (200 MB) existed: brought down to it
+                        answer = api.put("/api/v1/cache", {"limit_mb": self.MAX_CACHE_MB})
+                else:
+                    answer = api.put("/api/v1/cache", {"limit_mb": engine_mb})
+            except ApiError as exc:
+                if exc.status == 404:  # an engine before 16: nothing to set there
+                    if not state["old"]:
+                        xbmc.log("Kodi X-Ray: the engine has no cache setting (before engine 16)", xbmc.LOGINFO)
+                    state["old"], state["done"] = True, key
+                else:
+                    state["next"] = time.monotonic() + 15  # not up yet: again soon
+                return
+            except Exception as exc:
+                xbmc.log("Kodi X-Ray: cache limit not set: {!r}".format(exc), xbmc.LOGDEBUG)
+                state["next"] = time.monotonic() + 15
+                return
+            limit = int((answer or {}).get("limit_mb") or engine_mb)
+            shown = limit + (self.photo_cache_bytes() >> 20) if mode == "internal" else limit
+            shown = min(self.MAX_CACHE_MB, max(self.MIN_CACHE_MB, shown))
+            if mode != "internal":
+                state["server"] = key[1]
+            xbmc.log("Kodi X-Ray: cache limit {} MB on the {} ({} MB used, at most {} MB)".format(
+                limit, "server" if mode != "internal" else "engine", (answer or {}).get("used_mb"),
+                (answer or {}).get("max_mb")), xbmc.LOGINFO)
+            state["done"] = (key[0], key[1], shown)
+            if shown != wanted:
+                xbmcaddon.Addon().setSetting(setting, str(shown))  # fresh: never stale settings back
+
+        state["thread"] = threading.Thread(target=work, name="xray-cache-limit", daemon=True)
+        state["thread"].start()
 
     def _timeout(self):
         try:
@@ -642,6 +715,7 @@ class Controller:
         if HOME.getProperty("XRay.Maintenance"):
             self._maintenance(HOME.getProperty("XRay.Maintenance"))
         self._engine_update_tick()
+        self._cache_sync_tick()
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
             if not self._just_resumed():
@@ -1395,7 +1469,7 @@ class Controller:
                          for p in result.get("people", [])]), xbmc.LOGINFO)
                 done.set()  # the engine has answered: no more looks at its progress
                 if kind == "xray" and settings["show_portrait"]:
-                    self._add_portraits(api, result, settings["portrait_cache_max"],
+                    self._add_portraits(api, result, settings["photo_cache_bytes"],
                                         lambda got, total: self._photo_progress(generation, got, total))
                 self.results.put((kind, generation, result, None))
             except Exception as exc:
@@ -1438,8 +1512,8 @@ class Controller:
             state["portraits"] = (got, total)
 
     @classmethod
-    def _add_portraits(cls, api, result, cache_max=100, on_photo=None):
-        """The panel's photos are a cache: the most recently used `cache_max` are kept. Short of
+    def _add_portraits(cls, api, result, cache_bytes=10 << 20, on_photo=None):
+        """The panel's photos are a cache: the most recently used up to `cache_bytes`. Short of
         space, the oldest go first, one at a time, before a new one is saved. `on_photo(got,
         total)` moves the progress bar."""
         portrait_dir = xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
@@ -1462,7 +1536,7 @@ class Controller:
                 person["portrait"] = target
             except (ApiError, OSError):
                 continue
-        prune_portraits(portrait_dir, cache_max)
+        prune_portraits(portrait_dir, cache_bytes)
 
     @staticmethod
     def _close_osd():
@@ -1583,15 +1657,30 @@ def make_room(portrait_dir):
         pass
 
 
-def prune_portraits(portrait_dir, keep):
-    """Keep only the `keep` most recently used portraits (small Kodi boxes)."""
+def prune_portraits(portrait_dir, limit_bytes):
+    """The most recently used photos up to `limit_bytes`; over it, the oldest go until 90 % of it
+    is left (not one deletion per new photo). One listing; photos used in the last minute stay."""
     try:
-        files = [os.path.join(portrait_dir, name) for name in os.listdir(portrait_dir) if name.endswith(".jpg")]
-        files.sort(key=os.path.getmtime, reverse=True)
-        for path in files[max(1, keep):]:
-            os.remove(path)
+        files = []
+        with os.scandir(portrait_dir) as entries:
+            for entry in entries:
+                if entry.name.endswith(".jpg") and entry.is_file():
+                    info = entry.stat()
+                    files.append((info.st_mtime, info.st_size, entry.path))
     except OSError:
-        pass
+        return
+    total = sum(size for _, size, _ in files)
+    if total <= limit_bytes:
+        return
+    recent = time.time() - 60
+    for mtime, size, path in sorted(files):
+        if total <= limit_bytes * 0.9 or mtime >= recent:
+            break
+        try:
+            os.remove(path)
+            total -= size
+        except OSError:
+            pass
 
 
 class XRayPlayer(xbmc.Player):

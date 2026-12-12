@@ -94,4 +94,12 @@ Engine 15 adds two lookups.
 - `GET /api/v1/media/{key}/gallery` takes the title's `media_key` and returns
   `gallery_ready` and `gallery_queued` without running recognition. An unknown
   media key returns 404.
+- `GET /api/v1/cache` (engine 16) returns `limit_mb`, `used_mb`, `free_mb` and
+  `max_mb` (the most the limit can be: the cache and the free space together,
+  less a 300 MB reserve). `PUT /api/v1/cache` with `{"limit_mb": N}` (at least
+  10) stores a new limit, at most `max_mb`, and answers the same fields. The
+  gallery worker clears the oldest titles down to 90 % of the limit within about
+  10 seconds, one clean-up at a time; the API never clears for the limit.
+  Without a stored limit, `cache.max_bytes` from the configuration applies
+  (100 MB by default).
 

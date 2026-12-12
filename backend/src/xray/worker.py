@@ -16,7 +16,7 @@ from xray.recognition import OpenCvSFaceBackend
 def run_loop(should_stop) -> None:
     """Process gallery jobs until should_stop() is true (thread or process)."""
     settings = load_settings()
-    database = Database(settings.database.path)
+    database = Database(settings.database.path, settings.cache.max_bytes)
     database.initialize()
     recognizer = OpenCvSFaceBackend(settings)
     builder = GalleryBuilder(settings, database, recognizer, CompositeMetadataProvider(settings))

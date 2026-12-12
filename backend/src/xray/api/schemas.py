@@ -57,6 +57,12 @@ class PlaybackPayload(BaseModel):
     position: float = Field(ge=0)
 
 
+class CacheLimit(BaseModel):
+    """engine-v16: the cache limit the add-on's settings ask for."""
+
+    limit_mb: int = Field(ge=10, le=1 << 30)
+
+
 class XRayRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
     media: MediaPayload

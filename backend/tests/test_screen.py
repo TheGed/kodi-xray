@@ -739,3 +739,14 @@ def test_session_start_answers_crew_and_gallery_counts(client):
     assert set(gallery.json()) == {"gallery_ready", "gallery_queued"}
     assert http.get("/api/v1/media/{}/gallery".format("0" * 64), headers=AUTH).status_code == 404
     assert http.get("/api/v1/media/{}/gallery".format(body["media_key"])).status_code == 401
+
+
+def test_cache_endpoint_reads_and_sets_the_limit_in_mb(client):
+    http, svc = client
+    got = http.get("/api/v1/cache", headers=AUTH).json()
+    assert set(got) == {"limit_mb", "used_mb", "free_mb", "max_mb"}
+    put = http.put("/api/v1/cache", headers=AUTH, json={"limit_mb": 30}).json()
+    assert put["limit_mb"] == min(30, put["max_mb"])
+    assert http.put("/api/v1/cache", headers=AUTH, json={"limit_mb": 5}).status_code == 422
+    assert http.get("/api/v1/cache").status_code == 401
+    assert http.get("/health").json()["checks"]["cache"] is True

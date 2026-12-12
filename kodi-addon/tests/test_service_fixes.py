@@ -4,6 +4,7 @@ import importlib
 import io
 import json
 import os
+import time
 import sys
 import tarfile
 import urllib.parse
@@ -1530,3 +1531,91 @@ def test_start_page_waits_for_the_engine_download_from_settings(kodi, monkeypatc
     polls.clear()
     home.wait_for_engine_download()  # nothing started: gives up after 0.6 s
     assert len(polls) == 6
+
+
+# -- cache limit in MB (owner, 2026-12-12) ------------------------------------------------------
+
+def test_panel_photos_are_kept_by_size_down_to_90_percent(controller, tmp_path):
+    folder = tmp_path / "portraits"
+    folder.mkdir()
+    old = time.time() - 3600
+    for number in range(10):
+        path = folder / "{}.jpg".format(number)
+        path.write_bytes(b"x" * 1000)
+        os.utime(path, (old + number, old + number))  # 0 is the oldest
+    controller.prune_portraits(str(folder), 10000)  # at the limit: nothing goes
+    assert len(list(folder.iterdir())) == 10
+    controller.prune_portraits(str(folder), 9500)  # over: down to 90 % (8550 bytes)
+    assert sorted(p.name for p in folder.iterdir()) == ["{}.jpg".format(n) for n in range(2, 10)]
+
+
+def _cache_api(monkeypatch, controller, answer):
+    calls = []
+
+    class Api:
+        def __init__(self, *_a):
+            pass
+
+        def get(self, path):
+            calls.append(("GET", path, None))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def put(self, path, payload):
+            calls.append(("PUT", path, payload))
+            if isinstance(answer, Exception):
+                raise answer
+            return dict(answer, limit_mb=min(payload["limit_mb"], answer["max_mb"]))
+
+    monkeypatch.setattr(controller, "XRayApi", Api)
+    return calls
+
+
+def _sync(service):
+    service._cache_sync_tick()
+    service.__dict__["_cache_sync"]["thread"].join(2)
+
+
+def test_device_cache_goes_to_the_engine_and_comes_back_clamped(service, kodi, controller, monkeypatch):
+    kodi.settings.update({"engine_mode": "internal", "cache_device_mb": "150"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 0, "used_mb": 8, "free_mb": 100, "max_mb": 100})
+    _sync(service)
+    assert calls == [("PUT", "/api/v1/cache", {"limit_mb": 135})]  # 10 % stays for the panel's photos
+    assert kodi.settings["cache_device_mb"] == "115"  # only 100 MB fit on the engine: the setting says so
+    assert service.photo_cache_bytes() == 11 << 20
+    service._cache_sync_tick()  # nothing changed: no second request
+    assert len(calls) == 1
+
+
+def test_server_cache_is_read_first_then_sent_when_changed(service, kodi, controller, monkeypatch):
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "cache_server_mb": "100"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "external")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 150, "used_mb": 8, "free_mb": 9000, "max_mb": 9000})
+    _sync(service)
+    assert calls == [("GET", "/api/v1/cache", None)] and kodi.settings["cache_server_mb"] == "150"
+    service._cache_sync_tick()
+    assert len(calls) == 1
+    kodi.settings["cache_server_mb"] = "60"  # the user moved the slider
+    _sync(service)
+    assert calls[-1] == ("PUT", "/api/v1/cache", {"limit_mb": 60}) and kodi.settings["cache_server_mb"] == "60"
+    assert service.photo_cache_bytes() == 10 << 20
+
+
+def test_an_engine_without_the_cache_setting_is_left_alone(service, kodi, controller, monkeypatch):
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "cache_server_mb": "100"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "external")
+    calls = _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
+    _sync(service)
+    service._cache_sync_tick()
+    assert len(calls) == 1 and kodi.settings["cache_server_mb"] == "100"
+
+
+def test_a_server_limit_above_the_slider_is_brought_down_to_200(service, kodi, controller, monkeypatch):
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "cache_server_mb": "100"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "external")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 41000, "used_mb": 8, "free_mb": 41300, "max_mb": 41000})
+    _sync(service)
+    assert calls == [("GET", "/api/v1/cache", None), ("PUT", "/api/v1/cache", {"limit_mb": 200})]
+    assert kodi.settings["cache_server_mb"] == "200"

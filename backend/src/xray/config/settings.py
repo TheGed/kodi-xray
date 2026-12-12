@@ -92,7 +92,9 @@ class AnalysisSettings(BaseModel):
 
 
 class CacheSettings(BaseModel):
-    max_bytes: int = Field(24 * 1024**3, ge=1024**3)
+    # engine-v16: the cache limit until the Kodi add-on sets one (Settings, in MB). 100 MB is
+    # thousands of cast photos; small Android boxes have little room (owner, 2026-12-12).
+    max_bytes: int = Field(100 * 1024**2, ge=10 * 1024**2)
 
 
 class MetadataSettings(BaseModel):

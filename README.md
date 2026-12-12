@@ -86,7 +86,7 @@ To open **X-Ray Info** when you select a person, set **Settings → Playback →
 
 | Tab | What you can change |
 |---|---|
-| **Setup** | Choose **Where faces are checked**. Set the **TMDb API key or token** for the local engine, or enter the **Server address** and **Server access token**. You can also **Download or update face engine**, set **Update face engine automatically**, or **Clear saved data**. |
+| **Setup** | Choose **Where faces are checked**. Set the **TMDb API key or token** for the local engine, or enter the **Server address** and **Server access token**. You can also **Download or update face engine**, set **Update face engine automatically**, set the **Cache size** in MB (on this device or on the server, 100 MB by default), or **Clear saved data**. |
 | **Playback** | Set **Picture source**, **Choose X-Ray button**, **Show X-Ray when I pause**, **Shortcut labels**, **Show X-Ray Info first**, and **Person page**. **Person page for local videos** sets the destination for your own files when **Person page** is set to **Auto (where the video came from)**. |
 | **Panel** | Set **Panel style**, **Panel opacity**, and **Colours**. Choose whether to show **Character names**, **Photos**, **Director and writers**, and **Show match score**. Set **Match score format** to **Percent** or **Statistics**. |
 
@@ -117,9 +117,9 @@ The score is the similarity between the face on screen and the actor's reference
 
 | Component | Version in this release | How to update |
 |---|---|---|
-| Kodi add-on | **1.0.7** | Through the **Kodi X-Ray Repository** |
-| Face engine and Docker image | **15** (`engine-v15`) | On-device engines update automatically while nothing is playing if enabled. For Docker, pull the new image and recreate the containers. |
-| Windows server | **5** (`server-v5`) | Use **Check for Kodi X-Ray Server Updates** in the Windows Start menu. |
+| Kodi add-on | **1.0.7.1** | Through the **Kodi X-Ray Repository** |
+| Face engine and Docker image | **16** (`engine-v16`) | On-device engines update automatically while nothing is playing if enabled. For Docker, pull the new image and recreate the containers. |
+| Windows server | **6** (`server-v6`) | Use **Check for Kodi X-Ray Server Updates** in the Windows Start menu. |
 
 Open **Check for Updates and See Changelog** on the Kodi X-Ray start page. It shows the installed changelog when you’re up to date, or what changed in the newer version before asking Kodi to check for the update. If automatic add-on updates are off, open the add-on’s page in Kodi and choose **Update**.
 
@@ -150,7 +150,7 @@ The original add-on (0.1.0) had the server read the same video file over NFS, se
 
 ## Status
 
-This is add-on 1.0.7 with engine 15. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
+This is add-on 1.0.7.1 with engine 16. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
 *Picture source: Video file* was tested from Kodi 22 on Windows, on LibreELEC and on a Sony Android TV against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server.
 

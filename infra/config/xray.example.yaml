@@ -45,7 +45,8 @@ analysis:
   adaptive_neighbors: true
 
 cache:
-  max_bytes: 25769803776
+  # Until a Kodi device sets it (Settings, in MB): what X-Ray may keep here.
+  max_bytes: 104857600
 
 metadata:
   max_cast: 80

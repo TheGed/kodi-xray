@@ -82,14 +82,6 @@ msgctxt "#32051"
 msgid "Choose what opens X-Ray while watching."
 msgstr ""
 
-msgctxt "#32052"
-msgid "Maximum cached actor photos"
-msgstr ""
-
-msgctxt "#32053"
-msgid "How many actor photos this device keeps (about 15 KB each). Older ones are deleted first."
-msgstr ""
-
 msgctxt "#32060"
 msgid "Where faces are checked"
 msgstr ""
@@ -460,4 +452,20 @@ msgstr ""
 
 msgctxt "#32162"
 msgid "Troubleshooting"
+msgstr ""
+
+msgctxt "#32163"
+msgid "Cache size on this device (MB)"
+msgstr ""
+
+msgctxt "#32164"
+msgid "What X-Ray keeps on this device, 10 to 200 MB: cast photos, face data and results (100 MB holds about 200 films’ casts). When it is full, the oldest go first. Never more than the free space."
+msgstr ""
+
+msgctxt "#32165"
+msgid "Cache size on the server (MB)"
+msgstr ""
+
+msgctxt "#32166"
+msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
 msgstr ""

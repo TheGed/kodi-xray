@@ -232,3 +232,67 @@ def test_reusable_database_pages_count_as_free(tmp_path, monkeypatch):
     with database.connect() as connection:
         connection.execute("DELETE FROM filler")
     assert database._free_bytes() > 1000 + 40 * 4000
+
+
+def test_over_the_cache_limit_clears_the_oldest_titles_down_to_90_percent(tmp_path, monkeypatch):
+    """engine-v16 (owner, 2026-12-12): a limit in MB; over it the oldest titles go, with the
+    people only they had, until 90 % of the limit; the title opened last stays."""
+    from xray.db import store
+
+    database = Database(tmp_path / "xray.db", default_cache=10 << 20)
+    database.initialize()
+    _space(monkeypatch, database, {"bytes": 10 << 30})
+    monkeypatch.setattr(database, "CHUNK_PAUSE", 0)
+    media = tmp_path / "movie.mkv"
+    media.write_bytes(b"x")
+    portraits = database.portrait_dir()
+    portraits.mkdir(parents=True, exist_ok=True)
+    for key in ["a", "b", "c", "d"]:
+        media_id = database.upsert_media(key, media, 120.0, {"title": key})
+        person = database.upsert_person(f"tmdb:{key}", key)
+        database.set_roles(media_id, person, ["Role"])
+        photo = portraits / f"{key}.jpg"
+        photo.write_bytes(b"j" * (4 << 20))  # 4 MB each: 16 MB, over the 10 MB limit
+        database.set_portrait(person, photo)
+        time.sleep(0.01)
+    assert database.used_bytes() > 16 << 20
+    removed = database.make_room()
+    assert removed["media"] == 2  # 16 -> 12 -> 8 MB: under 9 (90 % of 10), so it stops there
+    with database.connect() as connection:
+        assert [row[0] for row in connection.execute("SELECT media_key FROM media ORDER BY id")] == ["c", "d"]
+    assert database.used_bytes() <= 9 << 20 and (portraits / "d.jpg").exists()
+    # the API process only ever clears for free space, never for the limit
+    for key in ["e", "f", "g"]:
+        photo = portraits / f"{key}.jpg"
+        photo.write_bytes(b"j" * (4 << 20))
+    assert database.make_room(cache_limit=False) == {"analyses": 0, "media": 0, "people": 0}
+
+
+def test_cache_limit_is_stored_and_never_more_than_the_disk_holds(tmp_path, monkeypatch):
+    from xray.db import store
+
+    database = Database(tmp_path / "xray.db", default_cache=100 << 20)
+    database.initialize()
+    free = {"bytes": store.LOW_SPACE + (50 << 20)}
+    _space(monkeypatch, database, free)
+    assert database.cache_state()["limit_bytes"] <= database.cache_state()["max_bytes"]
+    state = database.set_cache_limit(500 << 20)  # only about 50 MB more fits
+    assert state["limit_bytes"] == state["max_bytes"] < 60 << 20
+    free["bytes"] = 10 << 30
+    assert database.set_cache_limit(20 << 20)["limit_bytes"] == 20 << 20
+    assert Database(tmp_path / "xray.db", default_cache=100 << 20).cache_limit() == 20 << 20  # kept
+    assert database.set_cache_limit(1)["limit_bytes"] == store.MIN_CACHE
+
+
+def test_one_clean_up_at_a_time(tmp_path, monkeypatch):
+    database = Database(tmp_path / "xray.db", default_cache=10 << 20)
+    database.initialize()
+    monkeypatch.setattr(database, "SPACE_CHECK_EVERY", 0)
+    database._room_lock.acquire()  # another thread is clearing
+    calls = []
+    monkeypatch.setattr(database, "_clear", lambda *a: calls.append(a))
+    monkeypatch.setattr(database, "_over", lambda *_a, **_k: True)
+    assert database.make_room() == {"analyses": 0, "media": 0, "people": 0} and calls == []
+    database._room_lock.release()
+    database.make_room()
+    assert len(calls) == 1

@@ -77,7 +77,14 @@ timeout*, *Custom engine file* and *Local engine port*.
 **Setup → Storage**
 
 - *Clear saved data*: the same as on the start page.
-- *Maximum cached actor photos*: how many actor photos the device keeps (default 100).
+- *Cache size on this device (MB)* (engine on this device) or *Cache size on the server (MB)*
+  (engine on a server): how much X-Ray keeps there (cast photos, face data, results), 100 MB by
+  default, from 10 to 200 MB (about 200 films’ casts fit in 100 MB). When it is full the oldest titles go first, the one on screen
+  stays. It can never be more than the free space: the engine answers what it set and the
+  setting shows that. A server's limit is shared by every Kodi device that uses it; each one
+  shows the server's value when it starts. Needs face engine 16 (an older server keeps no
+  limit). With the engine on this device, a tenth of it is for the panel's photos; with a
+  server they keep 10 MB here.
 
 **Setup → Troubleshooting**
 

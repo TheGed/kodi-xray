@@ -137,10 +137,13 @@ class XRayApi:
                 _OPEN.discard(connection)
             connection.close()
 
-    def post(self, path, payload):
+    def put(self, path, payload):
+        return self.post(path, payload, method="PUT")
+
+    def post(self, path, payload, method=None):
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         status, _type, data = self._request(
-            "GET" if payload is None else "POST", path, body,
+            method or ("GET" if payload is None else "POST"), path, body,
             {"Authorization": "Bearer " + self.token, "Content-Type": "application/json",
              "User-Agent": "Kodi-XRay/0.1"},
         )

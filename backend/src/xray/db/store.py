@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -89,6 +91,10 @@ CREATE TABLE IF NOT EXISTS gallery_jobs (
   updated_at REAL NOT NULL,
   UNIQUE(media_id, person_id)
 );
+CREATE TABLE IF NOT EXISTS engine_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 """
 
 
@@ -96,14 +102,96 @@ CREATE TABLE IF NOT EXISTS gallery_jobs (
 # free space where the database lives, the oldest of it is deleted to make room, and saving goes
 # on as usual. The same reserve as the Kodi add-on's, so the device keeps room for Kodi itself.
 LOW_SPACE = 300 << 20
+MIN_CACHE = 10 << 20  # the smallest cache limit (the title on screen is kept even above it)
+CACHE_TARGET = 0.9    # over the limit, clear down to 90 % of it: not one deletion per new photo
 
 
 class Database:
     SPACE_CHECK_EVERY = 10.0
+    CHUNK_PAUSE = 0.05  # between two titles cleared: other work goes on meanwhile
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, default_cache: int | None = None):
         self.path = path
         self._space_checked = float("-inf")
+        self.default_cache = default_cache
+        # One clean-up at a time in this process: a second caller skips, the running one
+        # clears for both (owner, 2026-12-12: clean-ups must never pile up).
+        self._room_lock = threading.Lock()
+
+    # -- cache limit (engine-v16): what X-Ray may keep here, in bytes --------------------------
+    def get_setting(self, key: str) -> str | None:
+        with self.connect() as connection:
+            row = connection.execute("SELECT value FROM engine_settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO engine_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def portrait_dir(self) -> Path:
+        return self.path.parent / "portraits"
+
+    def used_bytes(self) -> int:
+        """What the cache takes: the database's used pages (with its write-ahead log) and the
+        cast photos. One directory listing: fast even with thousands of photos."""
+        used = 0
+        try:
+            if self.path.exists():
+                with self.connect() as connection:
+                    pages = connection.execute("PRAGMA page_count").fetchone()[0]
+                    spare = connection.execute("PRAGMA freelist_count").fetchone()[0]
+                    used += (pages - spare) * connection.execute("PRAGMA page_size").fetchone()[0]
+            wal = self.path.with_name(self.path.name + "-wal")
+            if wal.exists():
+                used += wal.stat().st_size
+        except (OSError, sqlite3.Error):
+            pass
+        try:
+            with os.scandir(self.portrait_dir()) as entries:
+                for entry in entries:
+                    if entry.is_file():
+                        used += entry.stat().st_size
+        except OSError:
+            pass
+        return used
+
+    def cache_limit(self) -> int | None:
+        """The limit the add-on set (or the configured default); None: only free space counts."""
+        stored = self.get_setting("cache_max_bytes")
+        if stored:
+            try:
+                return max(MIN_CACHE, int(stored))
+            except ValueError:
+                pass
+        return max(MIN_CACHE, self.default_cache) if self.default_cache else None
+
+    def cache_state(self) -> dict[str, int | None]:
+        """Limit, use, free space and the most the limit can be here: never more than the cache
+        and the free space together, short of the reserve Kodi and the system keep."""
+        used = self.used_bytes()
+        try:
+            free = shutil.disk_usage(self.path.parent).free
+        except OSError:
+            free = None
+        room = None if free is None else max(MIN_CACHE, used + free - LOW_SPACE)
+        limit = self.cache_limit()
+        if limit is not None and room is not None:
+            limit = min(limit, room)
+        return {"limit_bytes": limit, "used_bytes": used, "free_bytes": free, "max_bytes": room}
+
+    def set_cache_limit(self, wanted: int) -> dict[str, int | None]:
+        """Store a new limit, at most what this disk can hold; then clear down to it."""
+        state = self.cache_state()
+        limit = max(MIN_CACHE, int(wanted))
+        if state["max_bytes"] is not None:
+            limit = min(limit, int(state["max_bytes"]))
+        self.set_setting("cache_max_bytes", str(limit))
+        # The gallery worker clears down to it within about 10 s: never the API, whose answers
+        # must not wait for a clean-up.
+        return self.cache_state()
 
     def _free_bytes(self) -> int | None:
         """Free disk space plus the database pages SQLite will reuse before it grows the file."""
@@ -117,19 +205,37 @@ class Database:
                 free += pages * connection.execute("PRAGMA page_size").fetchone()[0]
         return free
 
-    def make_room(self) -> dict[str, int]:
-        """Short of space: delete the oldest saved data until LOW_SPACE is free again, analyses
-        first, then the titles opened longest ago with the people only they had (and their
-        photos). The title opened last stays. Checks the disk at most every 10 s."""
+    def _over(self, limit: int | None, target: bool) -> bool:
+        """Short of free space, or over the cache limit (down to 90 % of it once clearing)."""
+        free = self._free_bytes()
+        if free is not None and free < LOW_SPACE:
+            return True
+        if limit is None:
+            return False
+        return self.used_bytes() > (limit * CACHE_TARGET if target else limit)
+
+    def make_room(self, cache_limit: bool = True) -> dict[str, int]:
+        """Short of space or over the cache limit: delete the oldest saved data, analyses first,
+        then the titles opened longest ago with the people only they had (and their photos),
+        until LOW_SPACE is free and the cache is at 90 % of its limit. The title opened last
+        stays. Checks at most every 10 s, one clean-up at a time, a short pause per title."""
         removed = {"analyses": 0, "media": 0, "people": 0}
         now = time.monotonic()
         if now - self._space_checked < self.SPACE_CHECK_EVERY:
             return removed
-        self._space_checked = now
-        free = self._free_bytes()
-        if free is None or free >= LOW_SPACE:
-            return removed
-        while free is not None and free < LOW_SPACE:
+        if not self._room_lock.acquire(blocking=False):
+            return removed  # another thread is clearing already
+        try:
+            self._space_checked = now
+            limit = self.cache_limit() if cache_limit else None
+            if not self._over(limit, target=False):
+                return removed
+            return self._clear(removed, limit)
+        finally:
+            self._room_lock.release()
+
+    def _clear(self, removed: dict[str, int], limit: int | None) -> dict[str, int]:
+        while self._over(limit, target=True):
             with self.connect() as connection:
                 ids = [row[0] for row in connection.execute(
                     "SELECT id FROM analyses ORDER BY created_at LIMIT 200").fetchall()]
@@ -152,7 +258,7 @@ class Database:
                             Path(portrait).unlink(missing_ok=True)
                         except OSError:
                             pass
-            free = self._free_bytes()
+            time.sleep(self.CHUNK_PAUSE)
         return removed
 
     @staticmethod
@@ -450,7 +556,7 @@ class Database:
         response: dict[str, Any],
         latency_ms: float,
     ) -> None:
-        self.make_room()
+        self.make_room(cache_limit=False)  # free space only: the limit is the gallery worker's
         with self.connect() as connection:
             connection.execute(
                 """INSERT OR REPLACE INTO analyses(media_id,timestamp,timestamp_bucket,model_id,response_json,latency_ms,created_at)

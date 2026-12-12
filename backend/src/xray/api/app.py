@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from xray import __version__
 from xray import progress as xray_progress_store
 from xray.api.schemas import (
+    CacheLimit,
     FrameXRayRequest,
     HealthResponse,
     SessionStartRequest,
@@ -44,7 +45,7 @@ logger = logging.getLogger("xray.api")
 class Services:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.database = Database(settings.database.path)
+        self.database = Database(settings.database.path, settings.cache.max_bytes)
         self.database.initialize()
         self.resolver = SecurePathResolver(settings)
         self.extractor = FrameExtractor(settings)
@@ -124,6 +125,7 @@ def _checks() -> dict[str, object]:
         "video_file": True,  # engine-v13: /api/v1/xray/video (Picture source: Video file)
         "progress": True,  # engine-v15: /api/v1/xray/progress/{progress_id}
         "gallery": True,  # engine-v15: /api/v1/media/{media_key}/gallery, crew in session/start
+        "cache": True,  # engine-v16: GET/PUT /api/v1/cache (the cache limit in MB)
         "ffmpeg": Path(svc.settings.media.ffmpeg).is_file(),
         "ffprobe": Path(svc.settings.media.ffprobe).is_file(),
     }
@@ -319,6 +321,26 @@ def media_gallery(media_key: str) -> dict:
         raise HTTPException(status_code=404, detail="unknown media")
     ready, queued = svc.database.gallery_counts(media_id, svc.recognizer.model_id, svc.recognizer.model_version)
     return {"gallery_ready": ready, "gallery_queued": queued}
+
+
+def _cache_answer(state: dict) -> dict:
+    mb = lambda value: None if value is None else int(value // (1 << 20))
+    return {"limit_mb": mb(state["limit_bytes"]), "used_mb": mb(state["used_bytes"]),
+            "free_mb": mb(state["free_bytes"]), "max_mb": mb(state["max_bytes"])}
+
+
+@app.get("/api/v1/cache", dependencies=[Depends(require_auth)])
+def cache_get() -> dict:
+    """engine-v16: the cache limit, what the cache takes, the free space and the most the limit
+    can be here (MB)."""
+    return _cache_answer(services().database.cache_state())
+
+
+@app.put("/api/v1/cache", dependencies=[Depends(require_auth)])
+def cache_put(body: CacheLimit) -> dict:
+    """engine-v16: a new cache limit from the add-on's settings, at most what this disk can hold.
+    The answer says what was set; the gallery worker clears the oldest down to it."""
+    return _cache_answer(services().database.set_cache_limit(body.limit_mb << 20))
 
 
 @app.get("/api/v1/media/{media_key}/cast", dependencies=[Depends(require_auth)])

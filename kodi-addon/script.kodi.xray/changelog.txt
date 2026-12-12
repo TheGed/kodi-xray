@@ -4,6 +4,26 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7.1, engine 16, Windows server 6
+
+- **Cache size in MB.** *Settings → Setup → Storage* has one cache setting, in MB, 100 by
+  default, from 10 to 200 (cast photos are small: about 200 films' casts fit in 100 MB):
+  *Cache size on this device* when the engine runs on this device,
+  *Cache size on the server* when it runs on a server. It replaces *Maximum cached actor
+  photos*, which counted photos. When the cache is full, the titles opened longest ago go
+  first, with their photos and face data; the one on screen stays. It can never be more than
+  the free space: the engine says what it set, and the setting shows that. A server's limit is
+  shared by every Kodi device that uses it, and each one shows the server's value when it
+  starts.
+- **Clearing never piles up.** One clean-up at a time, at most every 10 seconds, by the
+  engine's photo worker (never while it answers X-Ray), with a short pause per title. Over the
+  limit it clears down to 90 % of it, so a new photo doesn't start another clean-up.
+- **Downloading the face engine stays in front.** Started from Settings opened on the start
+  page, its progress went behind the start page's list. The list now comes back only after the
+  download, and the dialog says what changed: *Face engine updated: engine-v15 → engine-v16*.
+- Engine 16 (also the Docker image and Windows server 6): `GET`/`PUT /api/v1/cache`. Without a
+  limit from Kodi, `cache.max_bytes` in the configuration applies, now 100 MB by default.
+
 ## Add-on 1.0.7, engine 15, Windows server 5
 
 - **The panel opens the moment you press X-Ray.** Instead of a Kodi notice and a wait,
