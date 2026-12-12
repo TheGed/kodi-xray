@@ -39,8 +39,9 @@ NAS or Proxmox VM use Docker (Option A).
 Options A and B use two secrets (the Windows installer makes and stores them itself):
 
 - `XRAY_API_TOKEN`: any random string of at least 24 characters. Enter the same
-  value as *Server access token* in the add-on. Generate one with
-  `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`.
+  value as *Server access token* in the add-on. `openssl rand -hex 12` makes one
+  of exactly 24 characters, only digits and the letters a–f, so it's easy to
+  type on a remote (or `python3 -c "import secrets; print(secrets.token_hex(12))"`).
 - `XRAY_TMDB_TOKEN`: your TMDb API key or read access token.
 
 ## Option A: Docker Compose (Linux server, NAS, Proxmox VM)
@@ -63,7 +64,7 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
 
    ```bash
    cat > xray.env <<EOF
-   XRAY_API_TOKEN=$(openssl rand -hex 24)
+   XRAY_API_TOKEN=$(openssl rand -hex 12)
    XRAY_TMDB_TOKEN=<your TMDb API key or read access token>
    EOF
    chmod 600 xray.env
@@ -96,7 +97,15 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
 5. **Connect Kodi.** In the add-on: *Settings → Setup → Where faces are checked →
    On my home network*. Enter `http://<server IP>:8787` as **Server address**
    and the `XRAY_API_TOKEN` from step 2 as **Server access token**. The start
-   page should show **Ready**.
+   page should show **Ready**. See [Entering the token](#entering-the-token)
+   for ways to avoid typing it on a remote.
+
+   Lost it? On the server, this shows it, however the containers were started
+   (Compose, Portainer, Komodo):
+
+   ```bash
+   docker exec xray-api printenv XRAY_API_TOKEN
+   ```
 
 **Configuration.** `xray.yaml` in the same folder holds the settings; the
 defaults suit screen mode. After changing it, run `docker compose restart`.
@@ -204,6 +213,23 @@ In Kodi: open **Kodi X-Ray → Settings → Setup**:
 - **Server access token**: the `XRAY_API_TOKEN` value
 
 The start page then shows *Ready · Faces checked on your server*.
+
+### Entering the token
+
+You enter it once; Kodi keeps it. Where to find it:
+
+- **Windows server:** Start menu → **Kodi X-Ray Server Address and Token**. It
+  is also copied to the clipboard.
+- **Docker:** `docker exec xray-api printenv XRAY_API_TOKEN` on the server.
+- **Python + systemd:** `XRAY_API_TOKEN` in `/etc/xray/xray.env`.
+
+To skip typing it with a remote, open the *Server access token* field so
+Kodi's keyboard is on screen, then send the text from:
+
+- a phone remote app such as Kore, Kodi's official remote for Android: choose
+  **Send Text** in its menu and paste the token (copy it on the phone from the
+  server's address window, a chat or a note);
+- a USB keyboard plugged into the Kodi device.
 
 ## Using it
 

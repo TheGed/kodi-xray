@@ -28,7 +28,8 @@ Run `xrayctl doctor`, then `xrayctl health`. Inspect services with
 `systemctl status xray-firewall xray-api xray-worker` and logs with
 `journalctl -u xray-firewall -u xray-api -u xray-worker`.
 
-- `401`: Kodi token does not match `/etc/xray/xray.env`.
+- `401`: Kodi's token does not match the server's. Docker:
+  `docker exec xray-api printenv XRAY_API_TOKEN`; systemd: `/etc/xray/xray.env`.
 - `422 path does not match`: add the exact Kodi NFS prefix to `path_maps`; do
   not broaden `media.roots`.
 - `/ready` reports model missing: rerun `install-models.sh` and verify its

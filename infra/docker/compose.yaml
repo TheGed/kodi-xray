@@ -1,6 +1,6 @@
 # Kodi X-Ray backend (screenshot mode). Secrets come from xray.env next to this
 # file: XRAY_API_TOKEN (>= 24 chars, shared with the Kodi add-on) and
-# XRAY_TMDB_TOKEN (TMDb API read access token).
+# XRAY_TMDB_TOKEN (TMDb API read access token). Make the first with `openssl rand -hex 12`.
 services:
   xray-api:
     # The published image, rebuilt with every engine release. To build from this
