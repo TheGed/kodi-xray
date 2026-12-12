@@ -72,6 +72,7 @@ The first time you use X-Ray on a title, it fetches the cast and a few photos of
 | macOS | ⏳ No engine build yet | ✅ |
 | Android TV, Fire TV, Shield, phones and tablets | ❌ Android doesn't let apps run downloaded programs | ✅ |
 | Apple TV / iOS | ❌ | ✅ |
+| Samsung Tizen (unofficial Kodi) | ❌ | ❌ The TV plays the video itself, so Kodi can't capture the frame |
 
 ### Running the engine on a server
 
