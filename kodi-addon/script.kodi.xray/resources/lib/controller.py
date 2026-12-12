@@ -17,7 +17,9 @@ import xbmcvfs
 from . import space
 from .api import ApiError, XRayApi, close_all
 from .keymap import current_key, install_default_key, sync_key_name
-from .engine import STOP, Engine, download_engine, engine_asset, installed_version, internal_usable, stopping
+from .engine import (STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
+                     internal_usable, stopping)
+from .fileserver import FileServer, kodi_address
 from .kodi import (
     CaptureError,
     active_video_player_id,
@@ -35,6 +37,8 @@ from .theme import load_adapter
 
 HOME = xbmcgui.Window(10000)
 ENGINE = Engine()
+FILES = FileServer()  # Picture source: Video file (runs only while that is the setting)
+VIDEO_FILE_ENGINE = 13  # the first engine that reads the frame from the video file (/api/v1/xray/video)
 CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
 INFO_TIMEOUT = 6.0  # the Info screen waits for TMDb (first look at a person) in the same callback
 NO_ENGINE_TOAST = "XRay.NoEngineNotified"  # Home property: once per Kodi session, not per service run
@@ -105,11 +109,10 @@ class Controller:
             "style_button": self.addon.getSetting("style_button"),
             "score_button": self.addon.getSetting("score_button"),
             "shortcut_keys": self.addon.getSetting("shortcut_keys") or "fkeys",
-            # "screen": frames come from Kodi screenshots and no file/URL is sent
-            # (works for add-on streams); "file": upstream NFS mode.
-            # Only a server can read a video file; the setting is hidden in internal mode.
-            "frame_source": (self.addon.getSetting("frame_source") or "screen")
-            if self.engine_mode() == "external" else "screen",
+            # "screen": Kodi captures the paused picture. "file": the engine reads it from the
+            # video file, which the add-on serves from Kodi (fileserver.py). Exactly one of the
+            # two, as set: the other is never tried in its place.
+            "frame_source": "file" if self.addon.getSetting("frame_source") == "file" else "screen",
             "person_page": self.person_target(),
             "info_first": self.info_first(),
             "info_open": self.info_open_button(),
@@ -252,8 +255,8 @@ class Controller:
     def _ping_engine(self):
         """Every 30 s: keeps an engine-v6 alive and notices a dead or replaced engine."""
         if not self.engine_live or self.engine_starting or self.engine_mode() != "internal" \
-                or self.engine_failures >= 2:
-            return
+                or self.engine_failures >= 2 or HOME.getProperty("XRay.Downloading"):
+            return  # downloading: on Windows the update ends the engine on purpose to swap it
         now = time.monotonic()
         if now < self.next_ping:
             return
@@ -316,7 +319,9 @@ class Controller:
             return  # no server set up yet: nothing to warn about at every playback
         if self._live_tv():
             return  # Live TV has no cast to prepare
-        media = current_media(include_file=settings["frame_source"] == "file")
+        # Never the file's path: it can hold a password or a stream token. In Video file mode
+        # the engine gets the video from the add-on's file server instead.
+        media = current_media(include_file=False)
         if not media:
             return
         payload = {
@@ -353,6 +358,7 @@ class Controller:
 
     def stop(self):
         self.playback_generation += 1
+        FILES.unshare()  # the video's address stops working with the playback
         self.resume()
 
     # -- where the video came from, for the Auto person page --------------
@@ -531,8 +537,12 @@ class Controller:
             items = [item for item in items if not item.get("year") or abs(int(item["year"]) - int(year)) <= 1]
         if not items:
             return False
-        xsp = json.dumps({"rules": {"and": [{"field": "title", "operator": "is", "value": [title]}]},
-                          "type": key})
+        rules = [{"field": "title", "operator": "is", "value": [title]}]
+        years = sorted({str(item["year"]) for item in items if item.get("year")})
+        if year and years:
+            # Only the matched film or show: Dune (2021), not Dune (1984) as well.
+            rules.append({"field": "year", "operator": "is", "value": years})
+        xsp = json.dumps({"rules": {"and": rules}, "type": key})
         self._open_videos("videodb://{}/titles/?xsp={}".format(key, urllib.parse.quote(xsp)), "videodb://")
         return True
 
@@ -774,7 +784,8 @@ class Controller:
         if loading is None or loading["generation"] != self.generation:
             if not self.last_payload:
                 return False
-            loading = self.loading = {"generation": self.generation, "started": now, "payload": self.last_payload}
+            loading = self.loading = {"generation": self.generation, "started": now, "payload": self.last_payload,
+                                      "endpoint": getattr(self, "last_endpoint", None) or "/api/v1/xray/frame"}
         if now - loading["started"] > self.LOADING_GIVE_UP:
             return False
         loading["last"] = result
@@ -806,7 +817,7 @@ class Controller:
             self.loading = None  # closed, played on, or a new press
             return
         loading["next_at"] = None  # until this answer is back
-        self._spawn("xray", self.generation, "/api/v1/xray/frame", loading["payload"])
+        self._spawn("xray", self.generation, loading.get("endpoint") or "/api/v1/xray/frame", loading["payload"])
 
     def _loading_show_now(self):
         loading, self.loading = self.loading, None
@@ -818,6 +829,10 @@ class Controller:
         Server texts only in external mode: the internal engine has its own messages."""
         if not isinstance(error, ApiError):
             return default
+        if error.status == 502:
+            return "The face engine couldn\u2019t read the video from Kodi. Set Picture source to Screen."
+        if error.status == 404 and not self.screen_mode():
+            return "Picture source Video file needs a newer X-Ray server. Update it, or use Screen."
         if error.status == 422:
             return "The server can\u2019t read this picture source. Set Picture source to Screen."
         if self.engine_mode() != "external":
@@ -833,12 +848,12 @@ class Controller:
         return default
 
     def _warn_low_space(self):
-        """Once per Kodi session: the device is nearly full, so X-Ray saves nothing new."""
+        """Once per Kodi session: the device is nearly full, so X-Ray clears its oldest saved data."""
         if getattr(self, "_space_warned", False) or not space.low():
             return
         self._space_warned = True
-        self._notify("Under 300 MB free: X-Ray isn\u2019t saving new cast photos. "
-                     "Free some space, or clear X-Ray\u2019s saved data.", warning=True, duration=6000)
+        self._notify("Under 300 MB free: X-Ray is clearing its oldest saved photos to make room.",
+                     warning=True, duration=6000)
 
     def _notify(self, message, warning=False, duration=None, progress=False):
         if progress and not self._bool_setting("progress_toasts", True):
@@ -887,20 +902,64 @@ class Controller:
         # No "Capturing frame…" toast: "Analysing faces…" follows at once (one toast per press).
         self._capture_and_send()
 
+    def sync_file_server(self):
+        """The video file server runs exactly while Picture source is Video file: on this
+        device's address only for the engine here, on the network for a server."""
+        settings = self.settings()
+        if settings["frame_source"] != "file":
+            FILES.stop()
+            return
+        try:
+            FILES.start("127.0.0.1" if self.engine_mode() == "internal" else "0.0.0.0")
+        except OSError as exc:
+            xbmc.log("Kodi X-Ray: video file server failed: {}".format(exc), xbmc.LOGWARNING)
+
     def _request_scene(self):
         if self.screen_mode():
+            FILES.stop()
             self._capture_and_send()
             return
-        media = current_media()
+        self._request_from_file()
+
+    def _request_from_file(self):
+        """Picture source: Video file. The engine reads the paused frame from the video, which
+        the add-on serves from Kodi; nothing is captured."""
+        settings = self.settings()
+        if self.engine_mode() == "internal" and not self.addon.getSetting("engine_path") \
+                and engine_version_number() < VIDEO_FILE_ENGINE:
+            self._set_state("unavailable", active=False, count=0)
+            self._notify("Picture source Video file needs a newer face engine: "
+                         "Settings \u2192 Update face engine", warning=True, duration=6000)
+            return
+        if self._live_tv():
+            self._set_state("unavailable", active=False, count=0)
+            self._notify("Live TV has no video file: set Picture source to Screen", warning=True)
+            return
+        media = current_media(include_file=True)
         if not media:
+            return
+        path = media.pop("file", "")
+        self.sync_file_server()
+        try:
+            kodi_ip = "127.0.0.1" if self.engine_mode() == "internal" else kodi_address(settings["backend_url"])
+            address, port = FILES.share(path)
+        except (OSError, RuntimeError, IndexError) as exc:
+            xbmc.log("Kodi X-Ray: video file server: {}".format(exc), xbmc.LOGWARNING)
+            self._set_state("unavailable", active=False, count=0)
+            self._notify("Couldn\u2019t share the video with the face engine", warning=True)
             return
         payload = {
             "client_id": self.client_id,
             "media": media,
             "playback": {"position": playback_position()},
+            "video_url": "http://{}:{}{}".format(kodi_ip, port, address),
+            "color": video_color(),
         }
+        self._warn_low_space()
+        self.last_payload, self.last_endpoint, self.loading = payload, "/api/v1/xray/video", None
+        self._notify("Analysing faces\u2026", duration=1000, progress=True)
         self._set_state("analyzing", active=False, count=0)
-        self._spawn("xray", self.generation, "/api/v1/xray", payload)
+        self._spawn("xray", self.generation, "/api/v1/xray/video", payload)
 
     def _capture_and_send(self):
         try:
@@ -924,7 +983,7 @@ class Controller:
             "height": height,
             "color": video_color(),
         }
-        self.last_payload, self.loading = payload, None
+        self.last_payload, self.last_endpoint, self.loading = payload, "/api/v1/xray/frame", None
         self._notify("Analysing faces…", duration=1000, progress=True)
         self._set_state("analyzing", active=False, count=0)
         self._spawn("xray", self.generation, "/api/v1/xray/frame", payload)
@@ -1064,15 +1123,12 @@ class Controller:
 
         self._thread(work, "kodi-xray-{}".format(kind))
 
-    LOW_SPACE_KEEP = 20  # portraits kept while the device is short of space
-
     @classmethod
     def _add_portraits(cls, api, result, cache_max=100):
+        """The panel's photos are a cache: the most recently used `cache_max` are kept. Short of
+        space, the oldest go first, one at a time, before a new one is saved."""
         portrait_dir = xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
         os.makedirs(portrait_dir, exist_ok=True)
-        short = space.low(portrait_dir)
-        if short:
-            cache_max = min(cache_max, cls.LOW_SPACE_KEEP)
         for person in result.get("people", []):
             actor_id = person.get("actor", {}).get("id")
             if not actor_id:
@@ -1082,9 +1138,8 @@ class Controller:
             try:
                 if os.path.isfile(target):
                     os.utime(target)  # mark as recently used
-                elif short:
-                    continue  # no new files while space is short; the card shows no photo
                 else:
+                    make_room(portrait_dir)
                     api.download_portrait(actor_id, target)
                 person["portrait"] = target
             except (ApiError, OSError):
@@ -1167,6 +1222,23 @@ class Controller:
             home.clearProperty("XRay.MediaKey")
 
 
+def make_room(portrait_dir):
+    """Short of space: delete the least recently used photos until there is room or none is
+    left. A photo used in the last minute (on the panel being built) stays."""
+    if not space.low(portrait_dir):
+        return
+    try:
+        files = [os.path.join(portrait_dir, name) for name in os.listdir(portrait_dir) if name.endswith(".jpg")]
+        files.sort(key=os.path.getmtime)
+        recent = time.time() - 60
+        for path in files:
+            if os.path.getmtime(path) >= recent or not space.low(portrait_dir):
+                return
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def prune_portraits(portrait_dir, keep):
     """Keep only the `keep` most recently used portraits (small Kodi boxes)."""
     try:
@@ -1239,6 +1311,7 @@ class XRayMonitor(xbmc.Monitor):
         # Also fired by the panel saving its style or score: start_engine only
         # restarts when the engine mode, path, port or TMDb key changed.
         self.controller.start_engine()
+        self.controller.sync_file_server()  # on or off with Picture source, at once
 
 
 def migrate_settings(addon):
@@ -1270,6 +1343,7 @@ def run_service():
     except Exception as exc:  # never block the service on this
         xbmc.log("Kodi X-Ray: default key not installed: {}".format(exc), xbmc.LOGWARNING)
     controller.start_engine()
+    controller.sync_file_server()
     try:
         # In internal mode the engine thread starts the session once it answers.
         if active_video_player_id() is not None and controller.engine_mode() != "internal":
@@ -1326,6 +1400,7 @@ def _shutdown(controller):
         # closed, the invisible dialog stays open and swallows every key.
         for name, step in (("panel", controller.close_overlay),
                            ("engine", ENGINE.terminate),  # also ends requests to the local engine at once
+                           ("files", FILES.stop),
                            ("requests", close_all)):      # and to an external server
             try:
                 step()

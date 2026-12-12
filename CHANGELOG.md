@@ -1,0 +1,50 @@
+# Changelog
+
+Add-on versions are the Kodi add-on (installed from the X-Ray repository). The face engine
+(`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
+(`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
+
+## Add-on 1.0.4, engine 13, Windows server 2
+
+- **Picture source: Video file** (*Settings → Advanced*). The face engine reads the paused
+  picture from the video file itself instead of a screenshot. The add-on serves just the
+  playing video from Kodi, so every source Kodi plays from works (SMB, NFS, WebDAV, HTTP,
+  FTP, local disks) with the passwords already saved in Kodi; they never leave it. The engine
+  gets a random address, valid only for that video while it plays; requests from the
+  internet are refused. Works with the engine on the device (engine 13) and on a server.
+  Screen stays the default; the two never stand in for each other, and an engine or server
+  too old for Video file says so instead of quietly using Screen. Not for Live TV or disc
+  images (ISO). New engine endpoint: `POST /api/v1/xray/video`.
+- **Saved data is a cache.** Under 300 MB free, on the device or the server, the oldest
+  results, titles and photos are deleted first (the title opened last always stays) and
+  X-Ray keeps working; panel photos likewise, least recently used first.
+- Windows: an engine update no longer needs Kodi closed; the running engine is swapped
+  only after the new one is unpacked and checked. Engine archives with unsafe file names
+  are refused.
+- Known For opens the right film in your library when two share a title (by year).
+- Windows server: its data folder gets its own permissions and Setup refuses one a standard
+  user tampered with; the token stays out of logs and away from other programs on the
+  port; the firewall rule covers private networks only; a silent update over an existing
+  server shows no windows, and a server that fails to start fails Setup with the reason.
+
+## Add-on 1.0.3, engine 12
+
+- Experimental: *On this device* on 64-bit ARM (LibreELEC 12+ on Raspberry Pi 4/5,
+  CoreELEC Amlogic-no). The server image is built for `linux/amd64` and `linux/arm64`.
+
+## Add-on 1.0.2
+
+- The mouse works in the panel. Back from a person page in your library brings the panel
+  back as it was. Moving the mouse while faces are checked no longer hides the panel. The
+  server address and token show as soon as you choose *On my home network*.
+
+## Add-on 1.0.1, Windows server 1
+
+- Windows: the face engine runs on the PC itself (*On this device*), and a Windows PC can
+  serve other Kodi devices with a one-click installer.
+
+## Add-on 1.0.0
+
+- X-Ray Info (biography, age, Known For); page arrows when more than three people are on
+  screen; Check for Updates on the start page; never fills the device's storage; four
+  colour themes.

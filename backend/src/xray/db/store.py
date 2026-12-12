@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -91,9 +92,79 @@ CREATE TABLE IF NOT EXISTS gallery_jobs (
 """
 
 
+# Everything the engine saves is a cache (analyses, cast photos, face vectors). Below this much
+# free space where the database lives, the oldest of it is deleted to make room, and saving goes
+# on as usual. The same reserve as the Kodi add-on's, so the device keeps room for Kodi itself.
+LOW_SPACE = 300 << 20
+
+
 class Database:
+    SPACE_CHECK_EVERY = 10.0
+
     def __init__(self, path: Path):
         self.path = path
+        self._space_checked = float("-inf")
+
+    def _free_bytes(self) -> int | None:
+        """Free disk space plus the database pages SQLite will reuse before it grows the file."""
+        try:
+            free = shutil.disk_usage(self.path.parent).free
+        except OSError:
+            return None  # can't tell
+        if self.path.exists():
+            with self.connect() as connection:
+                pages = connection.execute("PRAGMA freelist_count").fetchone()[0]
+                free += pages * connection.execute("PRAGMA page_size").fetchone()[0]
+        return free
+
+    def make_room(self) -> dict[str, int]:
+        """Short of space: delete the oldest saved data until LOW_SPACE is free again, analyses
+        first, then the titles opened longest ago with the people only they had (and their
+        photos). The title opened last stays. Checks the disk at most every 10 s."""
+        removed = {"analyses": 0, "media": 0, "people": 0}
+        now = time.monotonic()
+        if now - self._space_checked < self.SPACE_CHECK_EVERY:
+            return removed
+        self._space_checked = now
+        free = self._free_bytes()
+        if free is None or free >= LOW_SPACE:
+            return removed
+        while free is not None and free < LOW_SPACE:
+            with self.connect() as connection:
+                ids = [row[0] for row in connection.execute(
+                    "SELECT id FROM analyses ORDER BY created_at LIMIT 200").fetchall()]
+                if ids:
+                    connection.execute(
+                        f"DELETE FROM analyses WHERE id IN ({','.join('?' * len(ids))})", ids)
+                    removed["analyses"] += len(ids)
+                else:
+                    row = connection.execute(
+                        """SELECT id FROM media WHERE id != (SELECT id FROM media ORDER BY updated_at DESC LIMIT 1)
+                           ORDER BY updated_at LIMIT 1""").fetchone()
+                    if not row:
+                        break  # only the title on screen is left: nothing more to clear
+                    connection.execute("DELETE FROM media WHERE id=?", (row[0],))
+                    removed["media"] += 1
+                    portraits = self._drop_orphans(connection)
+                    removed["people"] += len(portraits)
+                    for portrait in filter(None, portraits):
+                        try:
+                            Path(portrait).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            free = self._free_bytes()
+        return removed
+
+    @staticmethod
+    def _drop_orphans(connection: sqlite3.Connection) -> list[str | None]:
+        """People left in no title (their face vectors go with them); their portrait files."""
+        orphans = connection.execute(
+            "SELECT id,portrait_path FROM people WHERE id NOT IN (SELECT DISTINCT person_id FROM roles)"
+        ).fetchall()
+        for row in orphans:
+            connection.execute("DELETE FROM person_aliases WHERE person_id=?", (row["id"],))
+            connection.execute("DELETE FROM people WHERE id=?", (row["id"],))
+        return [row["portrait_path"] for row in orphans]
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -366,6 +437,7 @@ class Database:
         response: dict[str, Any],
         latency_ms: float,
     ) -> None:
+        self.make_room()
         with self.connect() as connection:
             connection.execute(
                 """INSERT OR REPLACE INTO analyses(media_id,timestamp,timestamp_bucket,model_id,response_json,latency_ms,created_at)
@@ -544,17 +616,12 @@ class Database:
                 "DELETE FROM analyses WHERE created_at < ?", (analyses_before,)
             ).rowcount
             media = connection.execute("DELETE FROM media WHERE updated_at < ?", (media_before,)).rowcount
-            orphans = connection.execute(
-                "SELECT id,portrait_path FROM people WHERE id NOT IN (SELECT DISTINCT person_id FROM roles)"
-            ).fetchall()
-            for row in orphans:
-                connection.execute("DELETE FROM person_aliases WHERE person_id=?", (row["id"],))
-                connection.execute("DELETE FROM people WHERE id=?", (row["id"],))
+            portraits = self._drop_orphans(connection)
         return {
             "analyses": analyses,
             "media": media,
-            "people": len(orphans),
-            "portraits": [row["portrait_path"] for row in orphans if row["portrait_path"]],
+            "people": len(portraits),
+            "portraits": [path for path in portraits if path],
         }
 
     def invalidate_media(self, media_key: str) -> int:

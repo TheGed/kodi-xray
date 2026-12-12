@@ -87,8 +87,14 @@ Some settings appear only at Kodi's *Advanced* or *Expert* settings level.
 
 **Advanced → Compatibility and troubleshooting**
 
-- *Picture source* (on my home network only): **Screen** (default) or **Video file on
-  the server** (the upstream NFS mode).
+- *Picture source*: **Screen** (default: Kodi captures the paused picture) or **Video
+  file**: the face engine reads the paused picture from the video file itself. X-Ray
+  hands it the file from Kodi through a small file server of its own, so every source
+  Kodi plays from works (SMB, NFS, UPnP, WebDAV, local disks) with the passwords saved in
+  Kodi, which never leave it. The engine gets a random address that works only for the
+  video playing and never from the internet, and the file server runs only while this
+  setting is Video file. Use it where Kodi can't capture the picture. Needs face engine
+  13 or later (on a server: an updated server). Not for Live TV or disc images (ISO).
 - *Detailed logging*: write every recognition result to the Kodi log.
 
 ## Storage
@@ -96,8 +102,10 @@ Some settings appear only at Kodi's *Advanced* or *Expert* settings level.
 X-Ray keeps the face engine (about 280 MB), up to 100 small actor photos for the
 panel, and the engine's database (a few MB: face vectors and portraits). The engine
 deletes analyses after 30 days and titles not opened for 180 days. When less than
-300 MB is free, X-Ray saves no new photos, keeps only the 20 most recent and says so
-once per Kodi session.
+300 MB is free, X-Ray treats all of it as the cache it is: the oldest is deleted first
+(the panel's least recently used photos; in the engine, on this device or on a server,
+the oldest analyses, then the titles opened longest ago with their cast photos), and new
+data is saved as usual. It says so once per Kodi session.
 
 ## For developers
 

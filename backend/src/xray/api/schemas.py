@@ -77,6 +77,15 @@ class FrameXRayRequest(XRayRequest):
     color: Literal["sdr", "hdr", "dv_tunnel"] = "sdr"
 
 
+class VideoXRayRequest(XRayRequest):
+    """engine-v13, Picture source: Video file. The add-on serves the video it is playing at
+    ``video_url`` (its own file server, home network only); the engine reads the frame at
+    ``playback.position`` from it. ``color`` as in FrameXRayRequest."""
+
+    video_url: str = Field(min_length=12, max_length=512)
+    color: Literal["sdr", "hdr", "dv_tunnel"] = "sdr"
+
+
 class ActorResponse(BaseModel):
     id: str
     name: str

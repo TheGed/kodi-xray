@@ -62,7 +62,7 @@ Name: "{group}\Kodi X-Ray Server Log"; Filename: "notepad.exe"; Parameters: """{
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "powershell.exe"; Parameters: "{#PS} info"; Description: "Show the address and token for Kodi"; Flags: postinstall nowait
+Filename: "powershell.exe"; Parameters: "{#PS} info"; Description: "Show the address and token for Kodi"; Flags: postinstall nowait skipifsilent; Check: ServerStarted
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "{#PS} remove -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveServer"
@@ -77,6 +77,21 @@ function SendTextMessage(Wnd: HWND; Msg: Cardinal; WParam: Longint; LParam: Stri
 var
   KeyPage: TInputQueryWizardPage;
   HasSavedKey: Boolean;
+  ServerFailed: Boolean;
+
+function ServerStarted: Boolean;
+begin
+  Result := not ServerFailed;
+end;
+
+// A server that didn't start makes Setup end with an error code (1), not success.
+function GetCustomSetupExitCode: Integer;
+begin
+  if ServerFailed then
+    Result := 1
+  else
+    Result := 0;
+end;
 
 function EnvFile: String;
 begin
@@ -115,7 +130,8 @@ begin
   Result := True;
   if (CurPageID = KeyPage.ID) and (Trim(KeyPage.Values[0]) = '') and not HasSavedKey then
   begin
-    MsgBox('No saved TMDb key was found on this PC: paste your key to continue.', mbError, MB_OK);
+    // Suppressible: a silent install (/SUPPRESSMSGBOXES) with no key stops here without a box.
+    SuppressibleMsgBox('No saved TMDb key was found on this PC: paste your key to continue.', mbError, MB_OK, IDOK);
     Result := False;
   end;
 end;
@@ -139,8 +155,9 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  KeyFile: String;
-  Code: Integer;
+  KeyFile, Reason: String;
+  Code, I: Integer;
+  Output: TExecOutput;
 begin
   if CurStep <> ssPostInstall then
     exit;
@@ -149,12 +166,29 @@ begin
   KeyFile := ExpandConstant('{tmp}\tmdb.txt');
   SaveStringToFile(KeyFile, Trim(KeyPage.Values[0]), False);
   WizardForm.StatusLabel.Caption := 'Starting the X-Ray server...';
-  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\server.ps1') +
-              '" setup -Quiet -TmdbKeyFile "' + KeyFile + '"', '',
-              SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-    MsgBox('The X-Ray server did not start. See ' + ExpandConstant('{commonappdata}\{#AppName}\server.log') +
-      ' or run Setup again.', mbError, MB_OK);
+  // What the script prints also goes to Setup's log; it never prints the keys.
+  if not ExecAndCaptureOutput('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' +
+              ExpandConstant('{app}\server.ps1') + '" setup -Quiet -TmdbKeyFile "' + KeyFile + '"', '',
+              SW_HIDE, ewWaitUntilTerminated, Code, Output) or (Code <> 0) then
+  begin
+    ServerFailed := True;
+    Reason := '';
+    for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+      if Pos('Failed: ', Output.StdOut[I]) > 0 then
+        Reason := Trim(Copy(Output.StdOut[I], Pos('Failed: ', Output.StdOut[I]) + 8, MaxInt));
+    if Reason = '' then
+      Reason := 'See ' + ExpandConstant('{commonappdata}\{#AppName}\control.log') + ' and server.log next to it.';
+    SuppressibleMsgBox('The X-Ray server did not start.' + #13#10#13#10 + Reason + #13#10#13#10 +
+      'Run Setup again once it is fixed.', mbError, MB_OK, IDOK);
+  end;
   DeleteFile(KeyFile);
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and ServerFailed then
+    WizardForm.FinishedLabel.Caption := 'The X-Ray server is installed but did not start. ' +
+      'Run Setup again once the problem is fixed.';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

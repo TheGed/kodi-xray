@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from xray.api.schemas import FrameXRayRequest, XRayRequest
+from xray.api.schemas import FrameXRayRequest, VideoXRayRequest, XRayRequest
 from xray.config import Settings
 from xray.db import Database
 from xray.media import FrameExtractor, SecurePathResolver
@@ -167,6 +167,24 @@ class SceneAnalyzer:
         normal acceptance threshold and margin. The frame already went through
         Kodi's own tone mapping, so HDR and Dolby Vision need no handling here.
         """
+        return self._analyze_image(
+            request,
+            lambda: frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color),
+            "video" if request.pixel_format == "bgra" else "screen",
+        )
+
+    def analyze_video(self, request: VideoXRayRequest) -> dict[str, Any]:
+        """Picture source: Video file. The frame is read from the add-on's file server only
+        when it is not already in the cache (an X-Ray at the same moment reads nothing)."""
+        from xray.media.stream import decoded_color, frame_from_url
+
+        return self._analyze_image(
+            request,
+            lambda: decoded_color(frame_from_url(request.video_url, request.playback.position), request.color),
+            "file",
+        )
+
+    def _analyze_image(self, request: XRayRequest, load_frame, source: str) -> dict[str, Any]:
         started = time.monotonic()
         media_id, media_key = self.register_screen_media(request.media)
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
@@ -182,15 +200,13 @@ class SceneAnalyzer:
             cached["gallery_ready"], cached["gallery_queued"] = ready, 0
             cached["cast_scope"] = scope
             cached["cache_hit"] = True
-            cached["source"] = "video" if request.pixel_format == "bgra" else "screen"
+            cached["source"] = source
             cached["crew"] = crew
             cached["latency_ms"] = round((time.monotonic() - started) * 1000, 2)
             return cached
         if not self.recognizer.ready:
             raise RuntimeError("face recognition model is unavailable")
-        frame = self._downscale(
-            frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color)
-        )
+        frame = self._downscale(load_frame())
         gallery = self.database.gallery_for_media(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
@@ -239,7 +255,7 @@ class SceneAnalyzer:
             request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
             store=not queued,
         )
-        response["source"] = "video" if request.pixel_format == "bgra" else "screen"
+        response["source"] = source
         response["crew"] = crew
         response["gallery_ready"], response["gallery_queued"] = ready, queued
         response["cast_scope"] = scope

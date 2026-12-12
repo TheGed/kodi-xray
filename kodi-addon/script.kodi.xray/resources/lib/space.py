@@ -1,14 +1,15 @@
 """Free space on this device: X-Ray never fills it.
 
 X-Ray writes three things here: the face engine (about 280 MB, plus the download while it
-installs), cast photos for the panel, and the engine's own small database. Each checks
-the free space first and stops short of LOW, so the device keeps room for Kodi itself.
+installs), cast photos for the panel, and the engine's own small database. The engine install
+checks the free space first and is refused short of LOW. The photos and the database are
+caches: short of LOW their oldest entries are deleted to make room, and saving goes on.
 """
 import shutil
 
 import xbmcvfs
 
-LOW = 300 << 20  # below this X-Ray saves nothing new
+LOW = 300 << 20  # below this X-Ray clears its oldest saved data first
 ENGINE_UNKNOWN = 450 << 20  # what an engine install takes when GitHub doesn't give the size
 
 

@@ -11,6 +11,9 @@ class FakeDb:
     def __init__(self):
         self.path = SimpleNamespace(parent=None)
         self.added = []
+
+    def make_room(self):
+        return {}
         self.finished = None
 
     def claim_gallery_job(self):

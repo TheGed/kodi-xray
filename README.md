@@ -29,7 +29,7 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). T
 - **Four colour themes.** Estuary, Violet Dusk, Pine Shadow and Oxblood (*Settings → Panel → Colours*), with adjustable panel opacity.
 - **Private by design.** X-Ray captures the frame inside Kodi with `xbmc.RenderCapture`, so it sees only the video, never menus. It identifies titles by their TMDb or IMDb IDs: the stream URL, and any token in it, never leaves the Kodi device.
 - **Runs on the Kodi device or on a server.** On LibreELEC, CoreELEC, Linux and Windows on x86-64, X-Ray downloads its face engine and runs it on the device, no Docker needed (64-bit ARM such as a Raspberry Pi 4/5 is experimental). Anything else can use a server on your home network.
-- **Looks after itself.** X-Ray updates its face engine when nothing is playing, and **Check for Updates** on its start page asks Kodi to fetch a new add-on version straight away. It keeps a small photo cache, clears out old data on its own and never fills the device: it saves nothing new when less than 300 MB is free.
+- **Looks after itself.** X-Ray updates its face engine when nothing is playing, and **Check for Updates** on its start page asks Kodi to fetch a new add-on version straight away. It keeps a small photo cache, clears out old data on its own and never fills the device: with less than 300 MB free it deletes its oldest saved data first and keeps working.
 
 ![The four colour themes](docs/images/themes.jpg)
 
@@ -101,15 +101,18 @@ The score is the similarity between the face on screen and the actor's reference
 - **When I select a person** (*Playback*): what OK opens from a card. **Auto** opens POV, Fen, Umbrella or TMDb Helper if you started the video there, and your Kodi library otherwise. You can also pick one of those, or **Nothing**.
 - **Show X-Ray Info first** (*Playback*): **Always** opens X-Ray Info before anything else, **Local videos only** does that just for your own files, and **Off** goes straight to the person page above.
 - **Panel style, Colours, Panel opacity, Match score, Shortcut keys** (*Panel*): how the panel looks. Shortcut keys can show as *F1:* labels or coloured edges for remotes.
-- **Storage** on the start page: how much the engine and saved data use and how much space is free, with **Clear saved data** and **Remove face engine**.
+- **Picture source** (*Advanced*): **Screen** (default) has Kodi capture the paused picture. **Video file** has the face engine read the picture from the video file itself, from any source Kodi plays from (SMB, NFS, WebDAV, FTP, local disks), with the passwords already saved in Kodi: they never leave it. The add-on hands the engine just the playing video, at a random address, and only while this is the setting. Use it where Kodi can't capture the picture. Not for Live TV or disc images (ISO). Needs face engine 13 or later, or an updated server.
+- **Storage** on the start page: how much the engine and saved data use and how much space is free, with **Clear saved data** and **Remove face engine**. Saved photos and results are a cache: with under 300 MB free the oldest go first, and X-Ray keeps working.
 
 ## Status
 
 This is version 1.0. Every release was tested on one LibreELEC 13 box (Kodi 22, Estuary, x86-64), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
+*Picture source: Video file* (1.0.4) was tested from Kodi 22 on Windows against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files.
+
 Not tested yet: the blue button on a real remote (only F4 on a keyboard), Fen and Umbrella person pages, skins other than Estuary (the panel uses Estuary's font names), and any ARM device (the 64-bit ARM engine is experimental: reports are welcome).
 
-Issues and pull requests are welcome.
+Issues and pull requests are welcome. What changed in each release: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Credits and licence
 

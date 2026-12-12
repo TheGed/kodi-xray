@@ -382,6 +382,40 @@ def recover_engine():
         pass
 
 
+def _release_live_engine():
+    """Windows can't rename a folder while a program in it runs: end our engine (its pid file)
+    and wait until it is gone. True when one was ended; the service starts it again
+    (XRay.RestartEngine)."""
+    if os.name == "posix":
+        return False
+    pid_path = Engine._pid_path()
+    try:
+        with open(pid_path, encoding="utf-8") as handle:
+            pid = int(handle.read().strip())
+    except (OSError, ValueError):
+        return False
+    if not _is_engine(pid):
+        return False
+    xbmc.log("Kodi X-Ray: ending the engine (pid {}) to swap in the new build".format(pid), xbmc.LOGINFO)
+    _kill(pid)
+    for _ in range(50):
+        if not _is_engine(pid) or stop_wait(0.1):
+            break
+    return True
+
+
+def _rename(source, target, tries=1):
+    """os.rename, tried again for a few seconds on Windows: a virus scanner or a program that
+    just ended can hold the folder for a moment."""
+    for attempt in range(tries):
+        try:
+            os.rename(source, target)
+            return
+        except OSError:
+            if attempt == tries - 1 or stop_wait(0.5):
+                raise
+
+
 def _swap_in(new, live, old):
     """Replace the live engine folder with `new`; on any failure the old engine is put back."""
     import shutil
@@ -389,7 +423,7 @@ def _swap_in(new, live, old):
     shutil.rmtree(old, ignore_errors=True)
     had_live = os.path.isdir(live)
     if had_live:
-        os.rename(live, old)
+        _rename(live, old, tries=1 if os.name == "posix" else 10)
     try:
         os.rename(new, live)
     except BaseException:
@@ -402,6 +436,29 @@ def _swap_in(new, live, old):
                 pass
         raise
     shutil.rmtree(old, ignore_errors=True)
+
+
+def _ask_restart():
+    try:
+        import xbmcgui
+
+        xbmcgui.Window(10000).setProperty("XRay.RestartEngine", "true")
+    except Exception:
+        pass
+
+
+def _unsafe_name(name):
+    """True for an archive path that could leave the folder it is unpacked in: absolute, a drive
+    (C:), UNC or backslash path, "..", or on Windows (which drops them) a part ending in a dot
+    or space."""
+    if not name or name.startswith("/") or "\\" in name or ":" in name:
+        return True
+    for part in name.split("/"):
+        if part == "..":
+            return True
+        if os.name == "nt" and part not in ("", ".") and part != part.rstrip(". "):
+            return True
+    return False
 
 
 RELEASES_API = "https://api.github.com/repos/TheGed/kodi-xray/releases?per_page=20"
@@ -515,7 +572,9 @@ def download_engine(progress=None, force=False):
         os.makedirs(staging)
         with tarfile.open(tmp.name) as archive:
             for member in archive.getmembers():
-                if member.name.startswith(("/", "..")) or ".." in member.name.split("/"):
+                # Also the Windows forms (C:, \\, \): Kodi's Python can predate tarfile's filters.
+                if _unsafe_name(member.name) or (member.issym() and ("\\" in member.linkname
+                                                                     or ":" in member.linkname)):
                     raise RuntimeError("unsafe archive")
                 if member.issym():
                     # PyInstaller links bundled libraries (lib.so -> pkg.libs/lib.so): allowed
@@ -532,9 +591,20 @@ def download_engine(progress=None, force=False):
         new = os.path.join(staging, "xray-engine")
         if not os.path.isdir(new):
             raise RuntimeError("the archive has no xray-engine folder")
-        _swap_in(new, os.path.join(target, "xray-engine"), os.path.join(target, ".old"))
+        # Only now, with the new build unpacked and checked: Windows can't swap the folder of a
+        # running engine. The service starts one again at once, the new one or (the swap failed)
+        # the old one: on Windows there is no engine until then.
+        ended = _release_live_engine()
+        try:
+            _swap_in(new, os.path.join(target, "xray-engine"), os.path.join(target, ".old"))
+        except BaseException:
+            if ended:
+                _ask_restart()
+            raise
         with open(os.path.join(target, "version.txt"), "w", encoding="utf-8") as handle:
             handle.write(tag)
+        if ended:
+            _ask_restart()
         return "installed", "Face engine {} installed.".format(tag)
     except _Cancelled:
         return "cancelled", "Engine download cancelled."

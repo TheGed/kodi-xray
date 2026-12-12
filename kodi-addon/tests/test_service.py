@@ -469,13 +469,14 @@ def test_shutdown_order_and_trace_disarm(service, monkeypatch, fail):
     c.close_overlay = step("panel")
     c.workers = {Thread()}
     monkeypatch.setattr(controller, "close_all", step("close_all"))
+    monkeypatch.setattr(controller.FILES, "stop", step("files"))
     monkeypatch.setattr(controller, "_arm_shutdown_trace", lambda: calls.append("arm") or "trace")
     monkeypatch.setattr(controller, "_disarm_shutdown_trace", lambda handle: calls.append(("disarm", handle)))
     monkeypatch.setattr(controller.xbmc, "log", log)
     controller._shutdown(c)
     assert [x for x in calls if x != "log"] == [
-        "arm", "panel", "terminate", "close_all", "join", "stop", ("disarm", "trace")]
-    assert calls.count("log") == 4
+        "arm", "panel", "terminate", "files", "close_all", "join", "stop", ("disarm", "trace")]
+    assert calls.count("log") == 5
     assert controller.HOME is None and controller.STOP.is_set()
     c._set_state("ready", active=False, count=0)  # a late panel callback: no error
 

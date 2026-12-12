@@ -16,11 +16,13 @@ jobs:
       - run: choco install innosetup --no-progress -y
         shell: pwsh
       - run: |
-          $version = "${{ github.ref_name }}" -replace "^server-v", ""
-          ./infra/engine/build-windows-setup.ps1 -Version $version
+          # The tag is data, never PowerShell source: read it from the environment and check it.
+          if ($env:TAG -notmatch '^server-v(\d+(\.\d+)*)$') { throw "Unexpected tag: $env:TAG" }
+          ./infra/engine/build-windows-setup.ps1 -Version $Matches[1]
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
       - uses: softprops/action-gh-release@v2
         with:
           name: Kodi X-Ray Server for Windows ${{ github.ref_name }}

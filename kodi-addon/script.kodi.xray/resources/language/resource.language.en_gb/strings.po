@@ -35,8 +35,8 @@ msgid "Screen"
 msgstr "Screen"
 
 msgctxt "#32015"
-msgid "Video file on the server"
-msgstr "Video file on the server"
+msgid "Video file"
+msgstr "Video file"
 
 msgctxt "#32026"
 msgid "Faces (cards next to each face)"
@@ -195,8 +195,8 @@ msgid "Show how many faces weren’t identified."
 msgstr "Show how many faces weren’t identified."
 
 msgctxt "#32090"
-msgid "Use Screen unless your server can read the video file."
-msgstr "Use Screen unless your server can read the video file."
+msgid "Screen: Kodi captures the paused picture. Video file: the face engine reads the picture from the video file, which X-Ray hands it from Kodi (any source Kodi plays from, with the passwords saved in Kodi). Use Video file where Kodi can't capture the picture."
+msgstr "Screen: Kodi captures the paused picture. Video file: the face engine reads the picture from the video file, which X-Ray hands it from Kodi (any source Kodi plays from, with the passwords saved in Kodi). Use Video file where Kodi can't capture the picture."
 
 msgctxt "#32091"
 msgid "Setup"

@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tarfile
+import urllib.parse
 
 import pytest
 
@@ -848,7 +849,7 @@ def test_check_for_updates_lets_kodi_install_a_newer_version(updater):
     updater["served"] = served("0.9.15")
     assert updater["updates"].run() is True  # the menu closes while Kodi replaces the add-on
     assert updater["builtins"] == ["UpdateAddonRepos"]
-    assert "0.9.15 is available (you have 0.9.14)" in updater["ok"][0] and "Kodi is installing it" in updater["ok"][0]
+    assert "0.9.15 is available (you have 0.9.14)" in updater["ok"][0] and "normally installs it" in updater["ok"][0] and "choose Update" in updater["ok"][0]
 
 
 def test_check_for_updates_with_notify_only_says_where_to_update(updater):
@@ -901,8 +902,28 @@ def test_engine_install_goes_ahead_with_room(download, monkeypatch):
     assert download["engine"].download_engine(force=True)[0] == "installed"
 
 
-def test_no_new_portraits_while_space_is_short(service, controller, monkeypatch, tmp_path):
+def test_short_of_space_the_oldest_portraits_make_room(service, controller, monkeypatch, tmp_path):
+    """The photos are a cache: short of space the least recently used go first, one at a time
+    until there is room, and the new one is saved as usual."""
     space = _free(monkeypatch, 100 << 20)
+    portrait_dir = controller.xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
+    os.makedirs(portrait_dir, exist_ok=True)
+    old = []
+    for number in range(3):
+        path = os.path.join(portrait_dir, "old{}.jpg".format(number))
+        open(path, "wb").write(b"x")
+        os.utime(path, (1000 + number, 1000 + number))  # old0 is the oldest
+        old.append(path)
+    removed = []
+    real_remove = os.remove
+
+    def remove(path):
+        removed.append(os.path.basename(path))
+        real_remove(path)
+        if len(removed) == 2:  # two photos freed enough
+            monkeypatch.setattr(space, "free", lambda path=None: 5 << 30)
+
+    monkeypatch.setattr(controller.os, "remove", remove)
     downloads = []
 
     class Api:
@@ -912,17 +933,26 @@ def test_no_new_portraits_while_space_is_short(service, controller, monkeypatch,
 
     result = {"people": [{"actor": {"id": 7}}]}
     controller.Controller._add_portraits(Api(), result)
-    assert downloads == [] and "portrait" not in result["people"][0]
-    monkeypatch.setattr(space, "free", lambda path=None: 5 << 30)
-    controller.Controller._add_portraits(Api(), result)
+    assert removed == ["old0.jpg", "old1.jpg"]  # oldest first, and only as many as needed
+    assert os.path.exists(old[2])
     assert downloads == [7] and result["people"][0]["portrait"].endswith(".jpg")
+
+
+def test_a_photo_on_the_panel_now_is_never_cleared(service, controller, monkeypatch):
+    _free(monkeypatch, 1)  # the device is full for other reasons
+    portrait_dir = controller.xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
+    os.makedirs(portrait_dir, exist_ok=True)
+    fresh = os.path.join(portrait_dir, "fresh.jpg")
+    open(fresh, "wb").write(b"x")
+    controller.make_room(portrait_dir)
+    assert os.path.exists(fresh)
 
 
 def test_low_space_warning_comes_once(service, monkeypatch):
     _free(monkeypatch, 100 << 20)
     service._warn_low_space()
     service._warn_low_space()
-    warned = [t for t in service.toasts if "Under 300 MB free" in t]
+    warned = [t for t in service.toasts if "Under 300 MB free" in t and "oldest" in t]
     assert len(warned) == 1
 
 
@@ -1026,3 +1056,90 @@ def test_panel_returns_after_a_quick_back_from_the_library(service, kodi, monkey
     c._watch_return()
     c._reopen_tick()
     assert shown == [{"people": []}]
+
+
+# -- review of 1.0.3: tar names, the Windows swap, the library view by year ---------------
+
+@pytest.mark.parametrize("name", ["xray-engine\\..\\..\\evil.dll", "C:evil.dll", "xray-engine/C:/evil.dll",
+                                  "\\\\server\\share\\evil.dll", "/evil.dll", "xray-engine/../../evil.dll"])
+def test_archive_with_windows_paths_is_refused(download, name):
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine"), file_member(name)])
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "error" and "unsafe archive" in message
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+@pytest.mark.parametrize("swap_fails", [False, True])
+def test_engine_is_ended_before_the_swap_and_started_again(download, monkeypatch, swap_fails):
+    """Windows can't rename the folder of a running program: the update ends our engine first,
+    and the service starts one again, the new one or (swap failed) the old one."""
+    engine = download["engine"]
+    order = []
+    monkeypatch.setattr(engine, "_release_live_engine", lambda: order.append("ended") or True)
+    version = download["live"].parent / "version.txt"
+    monkeypatch.setattr(engine, "_ask_restart",
+                        lambda: order.append("restart") or order.append(version.read_text() if version.exists() else None))
+    real_swap = engine._swap_in
+
+    def swap(*args):
+        order.append("swap")
+        if swap_fails:
+            raise OSError("in use")
+        return real_swap(*args)
+
+    monkeypatch.setattr(engine, "_swap_in", swap)
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    state, _message = engine.download_engine(force=True)
+    # A good swap restarts once version.txt names the new build; a failed one at once (the old one).
+    assert order == ["ended", "swap", "restart", None if swap_fails else "engine-v9"]
+    assert state == ("error" if swap_fails else "installed")
+    assert (download["live"] / "xray-engine").read_text() == ("old" if swap_fails else "new")
+
+
+def test_no_restart_asked_when_no_engine_was_ended(download, monkeypatch):
+    engine = download["engine"]
+    asked = []
+    monkeypatch.setattr(engine, "_release_live_engine", lambda: False)
+    monkeypatch.setattr(engine, "_ask_restart", lambda: asked.append(True))
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert engine.download_engine(force=True)[0] == "installed" and asked == []
+
+
+@pytest.mark.parametrize("name, windows, unsafe", [
+    ("xray-engine/_internal/base_library.zip", True, False),
+    ("./xray-engine/xray-engine", True, False),
+    ("xray-engine/.. /evil.dll", True, True),
+    ("xray-engine/evil.dll.", True, True),
+    ("xray-engine/evil.dll ", True, True),
+    ("xray-engine/evil.dll.", False, False),  # a legal name on Linux, and it stays inside
+    ("xray-engine/..", False, True),
+])
+def test_unsafe_archive_names(download, monkeypatch, name, windows, unsafe):
+    engine = download["engine"]
+    monkeypatch.setattr(engine.os, "name", "nt" if windows else "posix")
+    assert engine._unsafe_name(name) is unsafe
+
+
+def test_no_engine_ping_while_an_update_swaps_it(service, monkeypatch):
+    c = service
+    controller = importlib.import_module("resources.lib.controller")
+    c.engine_live, c.engine_starting, c.engine_failures, c.next_ping = True, False, 0, 0
+    monkeypatch.setattr(c, "engine_mode", lambda: "internal")
+    controller.HOME.setProperty("XRay.Downloading", "true")
+    try:
+        c._ping_engine()
+    finally:
+        controller.HOME.clearProperty("XRay.Downloading")
+    assert c.next_ping == 0 and c.results.empty()
+
+
+def test_library_title_opens_only_the_matching_year(service, monkeypatch):
+    c = service
+    controller = importlib.import_module("resources.lib.controller")
+    opened = []
+    monkeypatch.setattr(c, "_open_videos", lambda url, prefix: opened.append(url))
+    monkeypatch.setattr(controller, "json_rpc", lambda method, params: {
+        "movies": [{"movieid": 1, "year": 1984}, {"movieid": 2, "year": 2021}]})
+    assert c._open_title_in_library("movie", "Dune", 2021) is True
+    xsp = json.loads(urllib.parse.unquote(opened[0].split("?xsp=", 1)[1]))
+    assert {"field": "year", "operator": "is", "value": ["2021"]} in xsp["rules"]["and"]

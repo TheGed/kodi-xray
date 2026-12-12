@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import numpy as np
@@ -137,3 +138,97 @@ def test_gallery_queue_serves_the_title_opened_last_and_its_own_cast_first(tmp_p
         order.append(job["person_id"])
         database.finish_gallery_job(job["id"])
     assert order == [people[3], people[2], people[0], people[1]]
+
+
+
+def _space(monkeypatch, database, free):
+    """Fake disk with `free["bytes"]` free, checked every time."""
+    import shutil
+    from collections import namedtuple
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage(0, 0, free["bytes"]))
+    monkeypatch.setattr(database, "SPACE_CHECK_EVERY", 0)
+
+
+def test_short_of_space_clears_the_oldest_and_goes_on_saving(tmp_path, monkeypatch):
+    """A cache: under 300 MB free the oldest analyses go first, then the titles opened longest
+    ago with the people only they had (and their photos); new data is saved as usual."""
+    from xray.db import store
+
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    free = {"bytes": 10 << 30}
+    _space(monkeypatch, database, free)
+    media = tmp_path / "movie.mkv"
+    media.write_bytes(b"x")
+    ids = {}
+    for number, key in enumerate(["old", "middle", "new"]):
+        ids[key] = database.upsert_media(key, media, 120.0, {"title": key})
+        person = database.upsert_person(f"tmdb:{key}", key)
+        database.set_roles(ids[key], person, ["Role"])
+        portrait = tmp_path / f"{key}.jpg"
+        portrait.write_bytes(b"jpg")
+        database.set_portrait(person, portrait)
+        database.put_analysis(ids[key], 1.0, 2, "model", {"people": [], "unknown_faces": number}, 9.0)
+        time.sleep(0.01)  # the order they were opened
+    shared = database.upsert_person("tmdb:shared", "Shared")
+    database.set_roles(ids["old"], shared, ["Role"])
+    database.set_roles(ids["new"], shared, ["Role"])
+    database.put_analysis(ids["new"], 1.0, 2, "model", {"people": [], "unknown_faces": 2}, 9.0)
+
+    with database.connect() as connection:
+        analyses_before = connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
+    assert analyses_before >= 1
+    real_delete = database.connect
+
+    def counting_free():
+        # frees 100 MB per title deleted, nothing per analysis
+        with real_delete() as connection:
+            titles = connection.execute("SELECT COUNT(*) FROM media").fetchone()[0]
+        return store.LOW_SPACE - (1 << 20) + (3 - titles) * (100 << 20)
+
+    monkeypatch.setattr(database, "_free_bytes", counting_free)
+    removed = database.make_room()
+    # one title freed 100 MB: enough. The oldest went, with its own person and photo.
+    assert removed["media"] == 1 and removed["analyses"] == analyses_before
+    with database.connect() as connection:
+        titles = [row[0] for row in connection.execute("SELECT media_key FROM media ORDER BY id")]
+        people = {row[0] for row in connection.execute("SELECT external_id FROM people")}
+    assert titles == ["middle", "new"]
+    assert people == {"tmdb:middle", "tmdb:new", "tmdb:shared"}  # shared is still in "new"
+    assert not (tmp_path / "old.jpg").exists() and (tmp_path / "new.jpg").exists()
+    # saving goes on
+    database.enqueue_gallery(ids["new"], shared, ["https://example.com/a.jpg"])
+    assert database.claim_gallery_job()["person_id"] == shared
+
+
+def test_the_title_opened_last_always_stays(tmp_path, monkeypatch):
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    _space(monkeypatch, database, {"bytes": 1})  # the disk is full for other reasons
+    media = tmp_path / "movie.mkv"
+    media.write_bytes(b"x")
+    for key in ["a", "b"]:
+        media_id = database.upsert_media(key, media, 120.0, {"title": key})
+        database.set_roles(media_id, database.upsert_person(f"tmdb:{key}", key), ["Role"])
+        time.sleep(0.01)
+    database.put_analysis(media_id, 1.0, 2, "model", {"people": [], "unknown_faces": 0}, 9.0)
+    assert database.get_cached(media_id, 2, "model") == {"people": [], "unknown_faces": 0}  # still saved
+    with database.connect() as connection:
+        assert [row[0] for row in connection.execute("SELECT media_key FROM media")] == ["b"]
+
+
+def test_reusable_database_pages_count_as_free(tmp_path, monkeypatch):
+    import shutil
+    from collections import namedtuple
+
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: namedtuple("u", "total used free")(0, 0, 1000))
+    with database.connect() as connection:
+        connection.execute("CREATE TABLE filler(x BLOB)")
+        connection.executemany("INSERT INTO filler VALUES(?)", [(b"\0" * 4000,)] * 50)
+    with database.connect() as connection:
+        connection.execute("DELETE FROM filler")
+    assert database._free_bytes() > 1000 + 40 * 4000

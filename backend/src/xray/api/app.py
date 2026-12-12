@@ -22,6 +22,7 @@ from xray.api.schemas import (
     HealthResponse,
     SessionStartRequest,
     SessionStartResponse,
+    VideoXRayRequest,
     XRayRequest,
     XRayResponse,
 )
@@ -117,6 +118,7 @@ def _checks() -> dict[str, object]:
         "media": media_checks,
         "file_mode": bool(svc.settings.path_maps),
         "screen_mode": svc.settings.screen.enabled,
+        "video_file": True,  # engine-v13: /api/v1/xray/video (Picture source: Video file)
         "ffmpeg": Path(svc.settings.media.ffmpeg).is_file(),
         "ffprobe": Path(svc.settings.media.ffprobe).is_file(),
     }
@@ -231,6 +233,33 @@ async def xray_frame(request: FrameXRayRequest) -> dict:
     svc.metrics["requests"] += 1
     try:
         result = await run_in_threadpool(svc.analyzer.analyze_frame, request, image)
+    except ValueError as exc:
+        svc.metrics["errors"] += 1
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        svc.metrics["errors"] += 1
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    svc.metrics["cache_hits" if result["cache_hit"] else "cache_misses"] += 1
+    return result
+
+
+@app.post("/api/v1/xray/video", response_model=XRayResponse, dependencies=[Depends(require_auth)])
+async def xray_video(request: VideoXRayRequest) -> dict:
+    """engine-v13, Picture source: Video file: the frame is read from the video the add-on
+    serves (see xray.media.stream). 502 when it can't be read from there."""
+    from xray.media.stream import VideoReadError, check_video_url
+
+    svc = services()
+    try:
+        check_video_url(request.video_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    svc.metrics["requests"] += 1
+    try:
+        result = await run_in_threadpool(svc.analyzer.analyze_video, request)
+    except VideoReadError as exc:
+        svc.metrics["errors"] += 1
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except ValueError as exc:
         svc.metrics["errors"] += 1
         raise HTTPException(status_code=422, detail=str(exc)) from exc

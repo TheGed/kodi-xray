@@ -16,11 +16,22 @@ if (-not $EngineDir) {
   $work = Join-Path $root "build-windows-setup"
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $work | Out-Null
-  $tag = gh release list --repo TheGed/kodi-xray --limit 50 --json tagName --jq ".[].tagName" |
-    Where-Object { $_ -match "^engine-v(\d+)$" } | Sort-Object { [int]($_ -replace "engine-v", "") } | Select-Object -Last 1
-  if (-not $tag) { throw "no engine release found" }
-  Write-Host "Engine from $tag"
   $asset = "xray-engine-windows-x86_64.tar.gz"
+  # The newest published engine release that already has the Windows build: an engine release
+  # is published by whichever build job ends first, the Windows files can still be on their way.
+  $tags = gh release list --repo TheGed/kodi-xray --limit 50 --exclude-drafts --exclude-pre-releases `
+    --json tagName --jq ".[].tagName" |
+    Where-Object { $_ -match "^engine-v(\d+)$" } | Sort-Object { [int]($_ -replace "engine-v", "") } -Descending
+  if ($LASTEXITCODE) { throw "gh release list failed" }
+  $tag = $null
+  foreach ($candidate in $tags) {
+    $names = gh release view $candidate --repo TheGed/kodi-xray --json assets --jq ".assets[].name"
+    if ($LASTEXITCODE) { throw "gh release view $candidate failed" }
+    if ($names -contains $asset -and $names -contains "$asset.sha256") { $tag = $candidate; break }
+    Write-Host "$candidate has no Windows build yet"
+  }
+  if (-not $tag) { throw "no engine release with a Windows build found" }
+  Write-Host "Engine from $tag"
   gh release download $tag --repo TheGed/kodi-xray --pattern "$asset*" --dir $work
   if ($LASTEXITCODE) { throw "download failed" }
   $want = (Get-Content "$work\$asset.sha256" -Raw).Split(" ")[0].Trim()

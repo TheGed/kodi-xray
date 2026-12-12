@@ -224,7 +224,6 @@
           <level>2</level>
           <default>screen</default>
           <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
-          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="list" format="string"/>
         </setting>
         <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>2</level><default>false</default><control type="toggle"/></setting>

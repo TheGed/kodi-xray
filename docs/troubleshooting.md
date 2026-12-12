@@ -60,9 +60,14 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
   timeout (seconds)* (an advanced setting under *Setup → Home server*). The
   first request for a new title is slower while the cast is fetched.
 - **The server can't read this picture source. Set Picture source to Screen.**
-  *Video file on the server* needs the server to see the file through NFS.
-  For streams and most setups use *Settings → Advanced → Picture source →
+  The server refused the request. Use *Settings → Advanced → Picture source →
   Screen*.
+- **The face engine couldn't read the video from Kodi.** With *Picture source:
+  Video file* the engine reads the video from Kodi over the home network. A firewall
+  on the Kodi device can block that (on Windows, allow Kodi on private networks); so
+  can a disc image (ISO) or a stream Kodi can't seek in. Use Screen for those.
+- **Picture source Video file needs a newer X-Ray server / face engine.** Update the
+  server (or *Settings → Update face engine*), or use Screen.
 - **No face engine for this device…** No engine build exists for this
   platform (builds exist for Linux and Windows on x86-64 and,
   experimental, Linux on 64-bit ARM; not for 32-bit ARM such as CoreELEC
@@ -79,9 +84,9 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
   download, the unpacked engine and 300 MB left over (the message gives both
   figures). Free some space and run *Download or update face engine* again; the
   old engine keeps working meanwhile.
-- **Under 300 MB free: X-Ray isn't saving new cast photos.** The device is nearly
-  full. X-Ray still works, but cards for new people show no photo until there is
-  room. Free some space, or use **Storage → Clear saved data** on the start page.
+- **Under 300 MB free: X-Ray is clearing its oldest saved photos to make room.** The
+  device is nearly full. Everything X-Ray saves is a cache, so it keeps working: the
+  oldest photos and analyses are deleted first and new ones are saved as usual.
 - **Check for Updates says it can't reach the update server.** The device can't
   open `https://theged.github.io/kodi-xray/`. Check the internet connection; Kodi's
   own daily repository check will pick up the update later anyway.

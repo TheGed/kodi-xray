@@ -67,7 +67,10 @@ def run():
     xbmc.executebuiltin("UpdateAddonRepos")
     mode = json_rpc("Settings.GetSettingValue", {"setting": "general.addonupdates"}).get("value")
     if mode == AUTO_INSTALL:
-        dialog.ok("Kodi X-Ray", have + " Kodi is installing it now; this takes a minute or two.")
+        # Kodi can also hold back updates for this add-on alone (its own Auto-update switch).
+        dialog.ok("Kodi X-Ray", have + " Kodi is checking for it now and normally installs it within a "
+                                       "minute or two. If it doesn\u2019t, open Add-ons \u2192 My Add-ons "
+                                       "\u2192 Kodi X-Ray and choose Update.")
     else:
         dialog.ok("Kodi X-Ray", have + " Kodi’s add-on updates are set to notify only: open Add-ons "
                                        "→ My Add-ons → Kodi X-Ray and choose Update.")

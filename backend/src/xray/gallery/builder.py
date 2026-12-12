@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import socket
 import time
 from pathlib import Path
@@ -58,6 +59,9 @@ class GalleryBuilder:
         return result
 
     def run_one(self) -> bool:
+        removed = self.database.make_room()  # short of space: the oldest saved data goes first
+        if any(removed.values()):
+            logging.info("low disk space: cleared %s", removed)
         job = self.database.claim_gallery_job()
         if not job:
             return False
