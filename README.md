@@ -79,7 +79,7 @@ The first time you use X-Ray on a title, it fetches the cast and a few photos of
 
 For Android, Apple TV or several Kodi devices, run one engine on a machine that's on when you watch:
 
-- **A Windows PC:** run [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe). It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi; Start and Stop are in the Start menu. Tested with LibreELEC 13 as the client.
+- **A Windows PC:** run [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe). It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi; Start, Stop and Check for Updates are in the Start menu. Tested with LibreELEC 13 as the client.
 - **Docker** on a NAS, mini PC or Proxmox VM: the image `ghcr.io/theged/kodi-xray` is built for x86-64 and 64-bit ARM (`linux/amd64`, `linux/arm64`) with every engine release, so Watchtower, Komodo or Portainer can keep it current.
 
 See [`docs/install.md`](docs/install.md) for every option.
@@ -103,6 +103,17 @@ The score is the similarity between the face on screen and the actor's reference
 - **Panel style, Colours, Panel opacity, Match score, Shortcut keys** (*Panel*): how the panel looks. Shortcut keys can show as *F1:* labels or coloured edges for remotes.
 - **Picture source** (*Advanced*): **Screen** (default) has Kodi capture the paused picture. **Video file** has the face engine read the picture from the video file itself, from any source Kodi plays from (SMB, NFS, WebDAV, FTP, local disks), with the passwords already saved in Kodi: they never leave it. The add-on hands the engine just the playing video, at a random address, and only while this is the setting. Use it where Kodi can't capture the picture. Not for Live TV or disc images (ISO). Needs face engine 13 or later, or an updated server.
 - **Storage** on the start page: how much the engine and saved data use and how much space is free, with **Clear saved data** and **Remove face engine**. Saved photos and results are a cache: with under 300 MB free the oldest go first, and X-Ray keeps working.
+
+## What this fork has built
+
+The original add-on (0.1.0) had the server read the same video file over NFS, set up in a Proxmox LXC container. Building on its engine and matching logic, this fork has grown into an add-on anyone can install from a Kodi repository:
+
+- **Works with anything Kodi plays.** Kodi captures the paused picture itself, so streams, debrid links and add-on videos work as well as your own files, and nothing about the stream leaves Kodi. For your own files there is also *Picture source: Video file*, tested over SMB, NFS, WebDAV, HTTP and FTP, up to 4K Dolby Vision.
+- **No server needed.** On LibreELEC, CoreELEC, Linux and Windows (x86-64) the face engine runs on the Kodi device itself, downloaded and checked by the add-on: about 0.3 s per 1080p frame on a 2016 laptop CPU (Intel i5-7200U). 64-bit ARM is experimental.
+- **A server when you want one.** A one-click Windows installer with Start, Stop and Check for Updates in the Start menu, and a Docker image for x86-64 and 64-bit ARM.
+- **A complete panel.** Two styles, four colour themes, X-Ray Info with biography and Known For, All Cast with episode and series casts, crew, page arrows, mouse support, and person pages in POV, Fen, Umbrella, TMDb Helper or your library.
+- **Keeps itself current and tidy.** Add-on updates through the X-Ray repository, engine updates when nothing plays, and saved data that behaves as a cache, so the device never fills up.
+- **Tested.** More than 470 automated tests (add-on and engine), 13 engine releases built and smoke-tested on GitHub for Linux, Windows and ARM, and every release checked by hand on a real LibreELEC box (and on a Windows PC since Windows support arrived).
 
 ## Status
 

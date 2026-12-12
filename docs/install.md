@@ -173,6 +173,8 @@ In the Start menu (type *Kodi X-Ray*):
 - **Stop Kodi X-Ray Server**: stops it until you start it again, also after a
   restart;
 - **Start Kodi X-Ray Server**: starts it, and with Windows again;
+- **Check for Kodi X-Ray Server Updates**: downloads and installs a newer
+  version if there is one, keeping the TMDb key, token and saved data;
 - **Kodi X-Ray Server Log**;
 - **Uninstall Kodi X-Ray Server**, also in Windows Settings → Apps. It asks
   before deleting the saved data.
@@ -187,8 +189,9 @@ What it sets up:
   only. The network must be set to **Private** in Windows Settings; the
   address window warns when it's Public.
 
-To update, run a newer setup over it: leave the TMDb key empty to keep it. The
-token stays the same, so Kodi needs no change.
+To update, use **Check for Kodi X-Ray Server Updates**, or run a newer setup
+over it and leave the TMDb key empty to keep it. The token stays the same, so
+Kodi needs no change.
 
 Kodi on the same Windows PC doesn't need this: it uses *On this device*.
 

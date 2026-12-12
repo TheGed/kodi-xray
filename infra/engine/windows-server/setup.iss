@@ -58,6 +58,7 @@ Type: files; Name: "{group}\Server Log.lnk"
 Name: "{group}\Kodi X-Ray Server Address and Token"; Filename: "powershell.exe"; Parameters: "{#PS} info"; IconFilename: "{app}\xray.ico"; Comment: "What to enter in Kodi"
 Name: "{group}\Start Kodi X-Ray Server"; Filename: "powershell.exe"; Parameters: "{#PS} start"; IconFilename: "{app}\xray.ico"; Comment: "Start the server and start it with Windows"
 Name: "{group}\Stop Kodi X-Ray Server"; Filename: "powershell.exe"; Parameters: "{#PS} stop"; IconFilename: "{app}\xray.ico"; Comment: "Stop the server until you start it again"
+Name: "{group}\Check for Kodi X-Ray Server Updates"; Filename: "powershell.exe"; Parameters: "{#PS} update"; IconFilename: "{app}\xray.ico"; Comment: "Download and install a new version, keeping your keys and data"
 Name: "{group}\Kodi X-Ray Server Log"; Filename: "notepad.exe"; Parameters: """{commonappdata}\{#AppName}\server.log"""; Comment: "What the server did"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 

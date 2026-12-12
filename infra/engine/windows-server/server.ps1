@@ -1,8 +1,8 @@
 # Kodi X-Ray Server for Windows: sets up and controls the face engine's background task.
 # The setup program (KodiXRayServerSetup.exe) runs "setup" and "remove"; the Start menu
-# shortcuts run "start", "stop" and "info".
+# shortcuts run "start", "stop", "info" and "update".
 param(
-  [Parameter(Position = 0)][ValidateSet("setup", "start", "stop", "info", "remove")][string]$Action = "info",
+  [Parameter(Position = 0)][ValidateSet("setup", "start", "stop", "info", "remove", "update")][string]$Action = "info",
   [string]$TmdbKeyFile = "",
   [switch]$Quiet
 )
@@ -228,6 +228,69 @@ function Install-Server {
   if (-not (Wait-Ready $token)) { throw "The server did not start. See $data\server.log" }
 }
 
+function ConvertTo-Version($text) {
+  # "2" or "2.1" (the N of server-vN) as a comparable version; anything else: 0.
+  if ("$text" -notmatch '^\d+(\.\d+){0,2}$') { return [version]"0.0" }
+  if ("$text".Contains(".")) { return [version]"$text" }
+  return [version]"$text.0"
+}
+
+function Get-InstalledVersion {
+  # What Setup recorded: its AppVersion, as text.
+  $key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5B7E0C4A-8F21-4D3B-9A6E-2C1F0D9E7A41}_is1"
+  return "$((Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).DisplayVersion)"
+}
+
+function Update-Server {
+  # The newest KodiXRayServerSetup.exe is GitHub's "latest" release of this project.
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $ProgressPreference = "SilentlyContinue"
+  Write-Host ""
+  Write-Host "  Checking for a new Kodi X-Ray Server..."
+  $release = Invoke-RestMethod "https://api.github.com/repos/TheGed/kodi-xray/releases/latest" -TimeoutSec 30
+  if ("$($release.tag_name)" -notmatch '^server-v(\d+(\.\d+)*)$') { throw "No server release found on GitHub." }
+  $latest = ConvertTo-Version $Matches[1]
+  $installed = Get-InstalledVersion
+  $setupAsset = $release.assets | Where-Object { $_.name -eq "KodiXRayServerSetup.exe" } | Select-Object -First 1
+  $sumAsset = $release.assets | Where-Object { $_.name -eq "KodiXRayServerSetup.exe.sha256" } | Select-Object -First 1
+  if ((ConvertTo-Version $installed) -ge $latest) {
+    Write-Host ""
+    Write-Host "  You have the newest version ($($release.tag_name))." -ForegroundColor Green
+    Write-Host ""
+    return
+  }
+  if (-not $setupAsset -or -not $sumAsset) { throw "$($release.tag_name) has no setup to download yet. Try again later." }
+  Write-Host ""
+  Write-Host "  $($release.tag_name) is available (installed: server-v$installed)." -ForegroundColor Yellow
+  Write-Host "  It keeps your TMDb key, access token and saved data; Kodi needs no change."
+  if (-not $Quiet) {
+    $answer = Read-Host "  Download ($([math]::Round($setupAsset.size / 1MB)) MB) and install it now? [Y/n]"
+    if ($answer -and $answer -notmatch '^(y|yes)$') { Write-Host "  Not updated."; return }
+  }
+  # A new folder of its own, readable and writable by administrators only.
+  $work = Join-Path $env:TEMP ("KodiXRayServerUpdate-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory $work | Out-Null
+  icacls $work /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
+  try {
+    $setup = Join-Path $work "KodiXRayServerSetup.exe"
+    Write-Host "  Downloading..."
+    Invoke-WebRequest $setupAsset.browser_download_url -OutFile $setup -UseBasicParsing -TimeoutSec 600
+    $want = "$(Invoke-RestMethod $sumAsset.browser_download_url -TimeoutSec 30)".Trim().Split(" ")[0].ToLower()
+    if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "The download is damaged (checksum). Try again." }
+    Write-Host "  Installing..."
+    # Silent with a saved TMDb key (Setup keeps it); otherwise Setup asks for the key.
+    $arguments = @("/NORESTART")
+    if ((Read-Saved)["XRAY_TMDB_TOKEN"]) { $arguments = @("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART") }
+    $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "Setup ended with code $($process.ExitCode). See $data\control.log" }
+  } finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Write-Host ""
+  Write-Host "  Updated to $($release.tag_name). The server is running." -ForegroundColor Green
+  Write-Host ""
+}
+
 function Remove-Server {
   Stop-Server
   if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
@@ -278,6 +341,12 @@ try {
       Show-Info
     }
     "info" { Show-Info }
+    "update" {
+      # Setup writes control.log itself: this transcript stops first.
+      Stop-Transcript | Out-Null
+      $transcript = $false
+      Update-Server
+    }
   }
 } catch {
   $code = 1

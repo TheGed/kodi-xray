@@ -4,6 +4,12 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Windows server 3
+
+- **Check for Kodi X-Ray Server Updates** in the Start menu: finds the newest server on
+  GitHub, checks the download's SHA-256 and installs it over the old one, keeping the TMDb
+  key, access token and saved data. Includes engine 13.
+
 ## Add-on 1.0.5
 
 - Fixes a Kodi crash that could happen now and then while X-Ray paused or started a video,
