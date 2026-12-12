@@ -134,7 +134,7 @@ def menu_rows(step, status, key, storage, version):
          else "Set your X-Ray button in Settings \u2192 Playback."),
         ("settings", "Settings", "Change recognition, controls or the panel."),
         ("storage", "Storage", storage),
-        ("updates", "Check for Updates", "Installed {} \u00b7 Kodi installs updates.".format(version)),
+        ("updates", "Check for Updates and See Changelog", "Installed {} \u00b7 Kodi installs updates.".format(version)),
     ]
 
 

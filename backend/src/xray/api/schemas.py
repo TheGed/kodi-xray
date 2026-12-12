@@ -49,6 +49,8 @@ class SessionStartResponse(BaseModel):
     media_key: str
     gallery_ready: int = 0
     gallery_queued: int = 0
+    crew: list["CrewResponse"] = Field(default_factory=list)
+    cast_scope: str | None = None  # film, episode or show: the add-on's cast button before any answer
 
 
 class PlaybackPayload(BaseModel):
@@ -59,6 +61,8 @@ class XRayRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
     media: MediaPayload
     playback: PlaybackPayload
+    # engine-v15: the add-on asks /api/v1/xray/progress/{progress_id} while it waits.
+    progress_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
 
 
 class FrameXRayRequest(XRayRequest):

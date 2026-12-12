@@ -1,21 +1,28 @@
 # Architecture
 
-The system has three deliberately separate layers:
+With **Screen**, Kodi captures the paused picture and sends it to the engine.
+With **Video file**, Kodi serves the playing file at a private address so the
+engine can read the paused frame. The engine detects and matches faces in one
+frame and returns normalized boxes. The add-on shows the results in the same
+**Cards** or **Faces** panel that opened when X-Ray was pressed.
 
-1. The backend resolves a configured NFS URL, extracts three short-lived
-   frames, detects/alines faces, compares embeddings with the current cast and
-   returns normalized source-frame boxes.
-2. The addon's layout engine maps normalized boxes into the active Kodi video
-   viewport and chooses placements while avoiding faces, subtitles and
-   skin-owned regions.
-3. A skin adapter supplies visibility, safe-area and visual theme semantics.
+Engine 15 returns the crew and cast scope at session start. The add-on uses
+separate lookups for recognition progress and cast photo counts. See the
+[API reference](api.md).
 
-The API and gallery worker are separate systemd services. Both use the same
-SQLite database in WAL mode. The worker runs at low CPU/I/O priority; no
-whole-library job exists in the default configuration. Model weights and
-application state live outside Git.
+The API and gallery worker run as separate services under systemd and in
+separate containers under Docker. The downloaded engine runs them together.
+They share a SQLite database in WAL mode. The systemd worker runs at low
+CPU and I/O priority. Background whole-library indexing is disabled by default.
+Engine 15 fetches photos for up to four people at once.
+The gallery worker processes faces one at a time and rests after each piece
+of face processing.
 
-Frames exist only below `/run/xray/analysis-*` and are removed in a `finally`
-block. The default deployment gives `/media` to the LXC through a Proxmox
-read-only bind mount.
+Screen and Video file handle the paused frame in memory by default. The
+upstream mapped NFS deployment resolves configured file paths and may use
+neighbouring frames to reinforce a match. Its original skin adapter provides
+the visibility, safe-area and theme settings for that layout. Under the
+upstream Proxmox setup, the LXC sees its media through a read-only bind at
+`/media`. The mapped-file analyser writes temporary frames under
+`/run/xray/analysis-*` and removes them after analysis by default.
 

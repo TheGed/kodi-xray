@@ -32,7 +32,8 @@ class Kodi:
     """What the stubs saw: toasts, and the conditions that are true."""
 
     def __init__(self):
-        self.toasts = []
+        self.toasts = []  # Kodi's own toasts: X-Ray never shows one (1.0.7)
+        self.oks = []
         self.true = {"Player.Paused"}
         self.settings = {"engine_mode": "internal", "engine_port": "8789"}
         self.aborting = False
@@ -71,6 +72,7 @@ def kodi(monkeypatch, tmp_path):
             state.toasts.append(message)
 
     xbmcgui.Dialog = Dialog
+    Dialog.ok = lambda self, _heading, message, *_a: state.oks.append(message)
     xbmcaddon = ModuleType("xbmcaddon")
 
     class Addon:
@@ -144,7 +146,7 @@ def service(kodi, monkeypatch):
     c.engine = engine
     c.api = importlib.import_module("resources.lib.api")
     c.home = controller.HOME
-    c.toasts = kodi.toasts
+    c.toasts = c.told  # what X-Ray said, on its own panel (Kodi toasts: kodi.toasts, always empty)
     return c
 
 
@@ -175,7 +177,7 @@ def test_lost_engine_is_restarted_and_the_request_retried_once(service):
     cool_down_over(c)
     feed(c, ("xray", 5, None, api.ApiError("refused", refused=True)))
     assert c.engine.starts == 1 and c.retry_pending
-    assert "Engine restarting…" in c.toasts
+    assert c._last_step == "Restarting face engine…" and c.toasts == []  # a step on the dock, not a message
     feed(c, ready(c))
     assert c.requests == 1  # the retry
     cool_down_over(c)
@@ -234,7 +236,7 @@ def test_press_while_the_engine_starts_is_retried_once_it_answers(service):
     c._set_state("analyzing", active=False, count=0)
     feed(c, ("xray", 3, None, api.ApiError("refused", refused=True)))
     assert c.engine.starts == 1 and c.retry_pending and c.retry_generation == 3
-    assert c.toasts == ["Engine starting…"]
+    assert c._last_step == "Starting face engine…" and c.toasts == []
     assert c.home.getProperty("XRay.State") == "analyzing"
     c.generation = 4  # a second press while it still starts
     feed(c, ("xray", 4, None, api.ApiError("backend returned 401", status=401)))
@@ -297,7 +299,7 @@ def test_new_engine_settings_or_using_xray_allow_another_attempt(service, kodi, 
     feed(c, ready(c, False), ping(c, "down"))
     assert c.engine_failures == 2
     kodi.true |= {"VideoPlayer.IsFullscreen"}
-    c._capture_and_send = lambda: None
+    c._capture_and_send = c._open_analysing = lambda *_: None
     c.screen_mode = lambda: True
     monkeypatch.setattr(sys.modules["resources.lib.controller"], "active_video_player_id", lambda: 1)
     c.manual_trigger()

@@ -4,6 +4,57 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7, engine 15, Windows server 5
+
+- **The panel opens the moment you press X-Ray.** Instead of a Kodi notice and a wait,
+  X-Ray's own panel appears at the bottom of the screen at once, with the director and
+  writers already on the right (the engine now sends them when the video starts). Its
+  status line and one bar follow the engine's real steps: *Capturing picture…*,
+  *Finding faces…*, *Matching faces · 2 of 3*. When the cast photos of a new title are
+  still coming, the same bar shows two steps: *1/2 Getting cast photos · 6 of 9*, then
+  *2/2 Matching faces*. OK shows what's ready so far, Back cancels, F4 or blue plays on.
+- **The answer grows into the same panel.** The cards, buttons and page arrows are added
+  to what is already on screen: nothing is drawn again and nothing jumps, at 23.976, 24
+  and 25 Hz too. The bar moves once a frame and never redraws. The panel stays at the
+  bottom where it opened; after F2 it moves to the top when that covers fewer faces.
+- **No more Kodi notices.** Problems after the X-Ray key are written in the panel, in
+  amber, with what to do on the line below (Android's *MediaCodec (Surface)* advice
+  included); it closes by itself after about 4 seconds, 10 with advice. Messages from
+  while nothing was on screen (server unreachable at the start of a video, engine
+  stopped, no engine for this device) are shown on a band above the panel at the next
+  press. Settings, key choices and the start page no longer pop up a confirmation: they
+  show the change themselves. The *Progress messages* setting is gone.
+- When X-Ray is pressed right after a new title starts, before the engine has sent the crew,
+  the crew goes into the open panel while it still loads, not with the answer.
+- Long hyphenated names break after the hyphen (*Horder-* / *Payton*), never inside a word.
+- **Four actors and three crew in one row.** The panel's side margins are narrower, so a
+  fourth cast card fits at full size; the crew shows three at a time. More of either pages
+  with Left/Right and the arrows, as before. The engine now sends every director and writer
+  (it stopped at eight), since the crew has pages.
+- **The focus moves in one frame.** Every card, button and tile has its own focus outline,
+  drawn with the panel and shown only while it has the focus, so moving between actors, onto
+  the crew or between pages changes in a single frame: no outline sliding or resizing on the
+  way. Turning back a page lands straight on its last card.
+- **Check for Updates and See Changelog** on the start page shows this changelog: the
+  one that came with the add-on when it is up to date, or what changed in the newer
+  version (from GitHub) before Kodi installs it. The add-on now carries this file as
+  `changelog.txt`.
+- **Settings in three tabs**: *Setup*, *Playback* and *Panel*, with *Picture source* first
+  under Playback. Stored values are kept.
+- **Picture source: Video file is faster on large files.** The add-on keeps one Kodi file
+  handle open while the engine reads the paused frame, instead of opening the video
+  again for every read. Measured on a LibreELEC box with a 4K film on a NAS hard disk over
+  SMB: 8.0 seconds from the X-Ray key to the answer instead of 10.2 (from an SSD the
+  difference is small).
+- **Cast photos come in faster** (engine 15): the engine fetches the photos of four people at
+  once instead of one after the other. The face work on them still runs one at a time and rests
+  as long as it worked, so a small Kodi box or a busy server gets no more load than before:
+  on our test server 41 people took 24 seconds instead of 31, at the same peak of one core.
+  TMDb was never the slow part (0.07 s a request).
+- Engine 15 (also the Docker image and Windows server 5): `/api/v1/xray/progress/{id}`
+  reports the step of a running X-Ray request, `/api/v1/media/{key}/gallery` the cast
+  photo count, and `session/start` answers the crew and the cast list's scope.
+
 ## Add-on 1.0.6.2
 
 - **X-Ray's key map is left as you chose it.** 1.0.6 and 1.0.6.1 added the Android keyboard

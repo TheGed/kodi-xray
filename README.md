@@ -1,107 +1,107 @@
 # Kodi X-Ray
 
-Press one key while a video plays in Kodi to see **who is on screen**. X-Ray pauses the video, recognises the faces in the frame and shows each actor's name, character, portrait and match score, with the director and writers beside them. Select anyone to read their biography and what else they've been in, or browse the whole cast.
+Press **F4** on a keyboard or the **blue button** on a remote while a film or episode is playing in Kodi. X-Ray pauses the video and opens a panel immediately. It checks the paused frame against the cast and shows who’s on screen, which characters they play, and who directed and wrote the title.
 
-It works with your own library, add-on streams and debrid links. On Android, Kodi's default video output hides the picture from add-ons: see [Two ways to get the picture](#two-ways-to-get-the-picture).
+[Install Kodi X-Ray](#install) to get started.
 
-![Cards style: four people recognised in a wide shot, with the crew on the right](docs/images/panel-cards.jpg)
+![Kodi X-Ray showing actor cards and crew in The Martian](docs/images/panel-cards.jpg)
 
-| Faces style | X-Ray Info |
+| Faces | X-Ray Info |
 |---|---|
-| ![A card beside each recognised face](docs/images/panel-faces.jpg) | ![Biography, age and Known For](docs/images/person-info.jpg) |
-| **All Cast** | **Second page of the cards** |
-| ![The whole cast in billing order](docs/images/all-cast.jpg) | ![Page arrows and the "4 of 4" counter](docs/images/panel-cards-page2.jpg) |
+| ![Actor cards beside their faces](docs/images/panel-faces.jpg) | ![A person's biography, age and Known For titles](docs/images/person-info.jpg) |
+| **All Cast** | **Paging through Cards** |
+| ![The film's cast in billing order](docs/images/all-cast.jpg) | ![The second page of actor cards](docs/images/panel-cards-page2.jpg) |
 
-*The Martian (2015), paused in Kodi 22 on LibreELEC 13 with the Estuary skin.*
+*The Martian (2015) in Kodi 22 on LibreELEC 13 with the Estuary skin.*
 
-This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray). Thanks to its authors for the original add-on, the face-recognition engine and matching logic, and the TMDb and TVmaze metadata providers.
+This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray), built with [Claude Code](https://claude.com/claude-code); see [Credits](#credits).
 
-> **Built with AI.** The changes in this fork (code, tests and documentation) were written with [Claude Code](https://claude.com/claude-code) (Anthropic). Parts of the panel design were worked out with OpenAI Codex. The maintainer directed the work and tested every release on real hardware.
+## Features
 
-## What it does
+- **See who’s in the shot.** Actor cards show names, characters, photos and match scores. An amber **Possible** label marks a less certain match. The score measures similarity to reference photos.
+- **Choose how cards appear.** **Cards** puts actors in a row. **Faces** puts cards beside the faces they belong to. The panel also shows directors and writers.
+- **Look beyond the shot.** **All Cast** lists the cast in billing order. For a TV episode, you can switch between **Episode Cast** and **Whole Series** when both lists are available. **X-Ray Info** shows a person’s biography, age and Known For titles.
+- **Use your library or streams.** The default **Screen** mode works with library videos, add-on streams and debrid links when Kodi can capture the picture. [Two ways to get the picture](#two-ways-to-get-the-picture)
 
-- **One key.** Press **F4** on a keyboard or the **blue** button on a remote. The video pauses, X-Ray captures the frame and the panel opens. Press the same key again, or Play, to carry on watching. You can choose another key in *Settings → Playback*. While the panel is open, the red, green and yellow buttons are X-Ray's (All Cast, Style, Score); once it closes they do what Kodi normally does with them.
-- **Who is on screen.** Each person gets a card with their portrait, name, character and match score. Faces that score just below the threshold still show their closest match, marked *Possible* in amber. Cards run left to right in the order the faces appear on screen. With more than three people, a counter (*1–3 of 4*) and arrows show there's another page.
-- **Two styles.** *Cards* puts everyone in a strip at the bottom. *Faces* puts each card beside the face it belongs to and draws a thin frame around the face. The panel moves to the top when it would cover fewer faces there. Switch with **F2** or **Style**.
-- **X-Ray Info.** Press OK on a person to see their photo, character, age, biography and the films and series they're known for. Scroll a long biography with Up and Down. From here you can open the person in another add-on, or pick one of their titles.
-- **All Cast.** Press **F1** for the whole cast in billing order. For a TV episode, **Episode Cast** lists that episode and **Whole Series** lists everyone in the show by episode count.
-- **Crew.** The director and writers appear on the right, in film order. Hide them in *Settings → Panel*.
-- **Four colour themes.** Estuary, Violet Dusk, Pine Shadow and Oxblood (*Settings → Panel → Colours*), with adjustable panel opacity.
-- **Private by design.** X-Ray captures the frame inside Kodi with `xbmc.RenderCapture`, so it sees only the video, never menus. It identifies titles by their TMDb or IMDb IDs: the stream URL, and any token in it, never leaves the Kodi device. The TMDb key is kept out of every log.
-- **Runs on the Kodi device or on a server.** On LibreELEC, CoreELEC, Linux and Windows on x86-64, X-Ray downloads its face engine and runs it on the device, no Docker needed (64-bit ARM such as a Raspberry Pi 4/5 is experimental). Anything else can use a server on your home network.
-- **Looks after itself.** X-Ray updates its face engine when nothing is playing, and **Check for Updates** on its start page asks Kodi to fetch a new add-on version straight away. It keeps a small photo cache, clears out old data on its own and never fills the device: with less than 300 MB free it deletes its oldest saved data first and keeps working.
+## Requirements
 
-![The four colour themes](docs/images/themes.jpg)
+- **Kodi**, tested on Kodi 22 with the Estuary skin.
+- A free [TMDb account](https://www.themoviedb.org/signup) and an **API Key** or **API Read Access Token**. Request one as a **Developer** under [Settings → API](https://www.themoviedb.org/settings/api).
+- A **face engine** on your Kodi device or an awake computer on your home network. On-device setup needs about **400 MB of free RAM** and **750 MB of free disk space during installation**. The download is about **135 MB**. [Installation guide](docs/install.md)
 
-## In a series
+## Install
 
-Four people in an episode of *Only Murders in the Building*, in both styles: **Faces** puts each card beside its face, **Cards** lines them up with a page counter. In **All Cast**, an episode has two lists: **Episode Cast** for this episode in billing order, and **Whole Series** for everyone in the show, most episodes first.
+### 1. Add the Kodi repository and install X-Ray
+
+1. In Kodi, go to **Settings → System → Add-ons**, turn on **Unknown sources**, and accept the prompt.
+2. Go to **Settings → File manager → Add source**. Select `<None>`, enter `https://theged.github.io/kodi-xray/`, and name the source `kodi-xray`.
+3. Go to **Settings → Add-ons → Install from zip file → kodi-xray** and select `repository.kodi-xray.zip`.
+4. Choose **Install from repository → Kodi X-Ray Repository → Program add-ons → Kodi X-Ray → Install**.
+
+### 2. Set up the face engine
+
+| Device running Kodi | **On this device** | **On my home network** |
+|---|---|---|
+| LibreELEC, CoreELEC or desktop Linux on x86-64, and Windows 10/11 on x86-64 | Available | Available |
+| LibreELEC 12+ on Raspberry Pi 4/5 and CoreELEC Amlogic-no on 64-bit ARM | Experimental | Available |
+| Android and Android TV, including Fire TV and Shield, plus macOS, Apple TV/iOS and 32-bit ARM boxes | No on-device build | Use a server |
+| Samsung Tizen with unofficial Kodi | Unsupported | Unsupported |
+
+**On this device.** Open **Add-ons → Program add-ons → Kodi X-Ray → Finish Setup**. Enter your TMDb key or token, then follow **Finish Setup** to download the engine. Kodi X-Ray checks the download before using it.
+
+**On my home network.** Set up one server that stays awake while you watch. You can share it across Kodi devices.
+
+- **Windows 10/11, x86-64.** Run [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe), enter your TMDb key when asked, and copy the address and access token shown at the end.
+- **Docker on a Linux server, NAS or VM.** Follow the [Docker Compose instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). The image is `ghcr.io/theged/kodi-xray` for `linux/amd64` and `linux/arm64`. Put the TMDb key in the server configuration.
+
+In Kodi X-Ray, open **Settings → Setup → Where faces are checked** and select **On my home network**. Fill in **Server address**, including the port, and **Server access token**. The [installation guide](docs/install.md) also covers Python with systemd and ways to enter the token with a remote.
+
+The start page shows **Ready** when setup is complete.
+
+![Kodi X-Ray start page](docs/images/start-page.jpg)
+
+## First use
+
+Play a film or episode full screen and press **F4** or **blue**. The panel opens at the bottom with a status line and a progress bar. The director and writers appear as soon as their credits are available. The actor cards appear in the same panel as matching finishes. If a new title’s cast photos are still coming in, the bar shows **1/2 Getting cast photos** and then **2/2 Matching faces**. Choose **Show Now** with **OK** to see the matches available so far.
+
+| Key or button | Action |
+|---|---|
+| **F4** / **blue** | Open X-Ray. Press it again or choose **Play** to resume. |
+| **Arrow keys** | Move between cards and buttons. In **Cards** style, a row fits four actors and three crew members. Use **Left** and **Right** at the ends of a row, or the on-screen arrows, to page through more. |
+| **OK** | Select a card or button. On a person, **Playback** settings decide what opens. |
+| **F1** / **red** | Open **All Cast**. In an episode’s cast view, switch to **Episode Cast**. |
+| **F2** / **green** | Switch between **Cards** and **Faces**. In an episode’s cast view, switch to **Whole Series** when available. |
+| **F3** / **yellow** | Show or hide match scores. |
+| **Back** | Go back from **All Cast** or **X-Ray Info**, close the panel, or cancel while X-Ray is working. |
+
+To open **X-Ray Info** when you select a person, set **Settings → Playback → Show X-Ray Info first** to **Always** or **Local videos only**. In X-Ray Info, use **Up** and **Down** to scroll a long biography. Choose **Open** or a **Known For** title to follow it to the destination set under **Person page**.
 
 | Faces | Cards |
 |---|---|
-| ![Four people, each with a card beside the face](docs/images/series-faces.jpg) | ![The same four in a strip, with the "1–3 of 4" counter](docs/images/series-cards.jpg) |
+| ![Faces view in Only Murders in the Building](docs/images/series-faces.jpg) | ![Cards view in Only Murders in the Building](docs/images/series-cards.jpg) |
 | **Episode Cast** | **Whole Series** |
-| ![The 15 people in this episode, in billing order](docs/images/series-episode-cast.jpg) | ![All 80 people in the show, by episode count](docs/images/series-whole-series.jpg) |
+| ![Episode cast in billing order](docs/images/series-episode-cast.jpg) | ![Series cast sorted by episode count](docs/images/series-whole-series.jpg) |
 
-## Install it (about ten minutes)
+## Settings
 
-You need Kodi (tested on Kodi 22) and a free TMDb account.
+| Tab | What you can change |
+|---|---|
+| **Setup** | Choose **Where faces are checked**. Set the **TMDb API key or token** for the local engine, or enter the **Server address** and **Server access token**. You can also **Download or update face engine**, set **Update face engine automatically**, or **Clear saved data**. |
+| **Playback** | Set **Picture source**, **Choose X-Ray button**, **Show X-Ray when I pause**, **Shortcut labels**, **Show X-Ray Info first**, and **Person page**. **Person page for local videos** sets the destination for your own files when **Person page** is set to **Auto (where the video came from)**. |
+| **Panel** | Set **Panel style**, **Panel opacity**, and **Colours**. Choose whether to show **Character names**, **Photos**, **Director and writers**, and **Show match score**. Set **Match score format** to **Percent** or **Statistics**. |
 
-1. **Allow add-ons from outside Kodi's own list.** Open **Settings → System → Add-ons** and turn on **Unknown sources**. Choose **Yes** at the warning.
-2. **Add the X-Ray source.** Go to **Settings → File manager → Add source**. Select `<None>`, enter `https://theged.github.io/kodi-xray/` and choose **OK**. Name it `kodi-xray` and choose **OK**.
-3. **Install the repository.** Go to **Settings → Add-ons → Install from zip file → kodi-xray → repository.kodi-xray.zip**. Wait for *Add-on installed*. Kodi now updates X-Ray like any other add-on.
-4. **Install Kodi X-Ray.** In the same menu, choose **Install from repository → Kodi X-Ray Repository → Program add-ons → Kodi X-Ray → Install**. If Kodi still says *Could not connect to repository*, restart Kodi and try again.
-5. **Get a free TMDb key.** Create an account at [themoviedb.org](https://www.themoviedb.org/signup), open [Settings → API](https://www.themoviedb.org/settings/api) and request a key (choose **Developer**). Copy either the **API Read Access Token** or the shorter **API Key**.
-6. **Finish setup.** Open **Add-ons → Program add-ons → Kodi X-Ray** and choose **Finish Setup**. Paste your TMDb key and let X-Ray download the face engine (about 135 MB, checked before use). On a device without a ready-made engine, choose **Settings → Setup → On my home network** and enter your server instead. The start page says **Ready** when you're done.
-7. **Try it.** Play a film or episode and press **F4** or the **blue** button.
+The start page’s **Storage** row shows how much space X-Ray uses and gives you access to **Clear saved data** and **Remove face engine** when applicable. See the [add-on guide](docs/kodi-addon.md#settings) for the full settings list.
 
-The first time you use X-Ray on a title, it fetches the cast and a few photos of each actor. The leading actors are ready in seconds and a whole film cast in about a minute; a bar shows the progress, and the panel opens by itself when it's ready.
+![The four panel colour themes](docs/images/themes.jpg)
 
-**Something wrong?** The start page says what's missing. See [`docs/troubleshooting.md`](docs/troubleshooting.md).
+### Two ways to get the picture
 
-![The start page](docs/images/start-page.jpg)
+**Settings → Playback → Picture source** controls how the engine gets the paused frame. It’s independent of **Where faces are checked**.
 
-## Where it runs
+- **Screen** is the default. Kodi captures just the video picture. Use this for add-on streams, including debrid links.
+- **Video file** lets the engine read the paused frame through Kodi from a seekable library file, including files Kodi opens over SMB, NFS or WebDAV. Use it for your own files when Kodi can’t capture the picture. For Live TV, disc images and add-on streams, use **Screen**.
 
-| Kodi platform | Engine on the Kodi device | Engine on a server |
-|---|---|---|
-| LibreELEC / CoreELEC, x86-64 | ✅ Tested on LibreELEC 13 (a virtual machine with 2 cores of an Intel i5-7200U): about 0.3 s per 1080p frame, ~375 MB RAM | ✅ |
-| Linux desktop, x86-64 | ✅ Same engine as LibreELEC (not separately tested) | ✅ |
-| LibreELEC 12+ on Raspberry Pi 4/5, CoreELEC Amlogic-no (64-bit ARM) | 🧪 Experimental: the engine is built and tested on GitHub's ARM machines, but not yet on a real ARM Kodi box | ✅ |
-| CoreELEC Amlogic-ng, Raspberry Pi 2/3 (32-bit ARM) | ❌ No engine build | ✅ |
-| Windows 10/11, x86-64 | ✅ Downloaded like on LibreELEC | ✅ |
-| macOS | ⏳ No engine build yet | ✅ |
-| Android TV, Fire TV, Shield, phones and tablets | ❌ Android doesn't let apps run downloaded programs | ✅ Tested on a Sony Android TV (Kodi 22). With *MediaCodec (Surface)* on, Kodi's default, use *Picture source: Video file* or turn Surface off |
-| Apple TV / iOS | ❌ | ✅ |
-| Samsung Tizen (unofficial Kodi) | ❌ | ❌ The TV plays the video itself, so Kodi can't capture the frame |
-
-### Running the engine on a server
-
-For Android, Apple TV or several Kodi devices, run one engine on a machine that's on when you watch:
-
-- **A Windows PC:** run [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe). It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi; Start, Stop and Check for Updates are in the Start menu. Tested with LibreELEC 13 as the client.
-- **Docker** on a NAS, mini PC or Proxmox VM: the image `ghcr.io/theged/kodi-xray` is built for x86-64 and 64-bit ARM (`linux/amd64`, `linux/arm64`) with every engine release, so Watchtower, Komodo or Portainer can keep it current.
-
-See [`docs/install.md`](docs/install.md) for every option.
-
-Recognition can't run in Kodi's own Python: it has no NumPy or OpenCV, and the same networks in plain Python would take minutes per face.
-
-## Two ways to get the picture
-
-*Settings → Advanced → Picture source* decides how the face engine gets the paused frame:
-
-| | Screen (default) | Video file |
-|---|---|---|
-| How it works | Kodi captures the paused picture: only the video, never menus | The face engine reads the paused frame from the video file, which the add-on hands it at a private address while the video plays |
-| Your library and network files (SMB, NFS, WebDAV, HTTP, FTP, local disks) | ✅ | ✅ |
-| Add-on streams (POV, debrid links) | ✅ | ❌ Not yet: reading a stream through Kodi takes longer than X-Ray waits |
-| Live TV, disc images (ISO) | ✅ | ❌ |
-| Android with *MediaCodec (Surface)* on, Kodi's default there | ❌ The picture goes straight to the display hardware, so Kodi can't capture it: turn Surface off, or use Video file | ✅ |
-| Time per X-Ray, engine on the Kodi device (LibreELEC, 2 cores of an Intel i5-7200U) | about 0.3 s | 1–5 s for 1080p, 8–9 s for 4K HEVC |
-| Time per X-Ray, engine on a server (Debian virtual machine, 2 cores of the same i5-7200U) | 1.3–3 s | 0.8–12 s, depending on the file and where it is stored |
-| What the engine gets | the paused picture | the part of the file around the paused point; passwords and stream links stay in Kodi |
-
-*Where faces are checked* is a separate choice (*Settings → Setup*): **On this device** runs the face engine on the Kodi device itself, **On my home network** sends the work to a server.
+On Android, **MediaCodec (Surface)** can prevent Kodi from capturing the picture. Use **Video file** for your own files, or turn off **MediaCodec (Surface)** in Kodi to use **Screen**. [Android capture troubleshooting](docs/troubleshooting.md#add-on-messages)
 
 ## How well it recognises people
 
@@ -113,13 +113,29 @@ Recognition can't run in Kodi's own Python: it has no NumPy or OpenCV, and the s
 
 The score is the similarity between the face on screen and the actor's reference photos, not a probability.
 
-## Settings worth knowing
+## Updating and changelog
 
-- **When I select a person** (*Playback*): what OK opens from a card. **Auto** opens POV, Fen, Umbrella or TMDb Helper if you started the video there, and your Kodi library otherwise. You can also pick one of those, or **Nothing**.
-- **Show X-Ray Info first** (*Playback*): **Always** opens X-Ray Info before anything else, **Local videos only** does that just for your own files, and **Off** goes straight to the person page above.
-- **Panel style, Colours, Panel opacity, Match score, Shortcut keys** (*Panel*): how the panel looks. Shortcut keys can show as *F1:* labels or coloured edges for remotes.
-- **Picture source** (*Advanced*): **Screen** or **Video file**, compared in [Two ways to get the picture](#two-ways-to-get-the-picture). Video file reads from any source Kodi plays from, with the passwords already saved in Kodi: they never leave it. Use it where Kodi can't capture the picture, such as Android with MediaCodec (Surface) on. Needs face engine 13 or later, or an updated server.
-- **Storage** on the start page: how much the engine and saved data use and how much space is free, with **Clear saved data** and **Remove face engine**. Saved photos and results are a cache: with under 300 MB free the oldest go first, and X-Ray keeps working.
+| Component | Version in this release | How to update |
+|---|---|---|
+| Kodi add-on | **1.0.7** | Through the **Kodi X-Ray Repository** |
+| Face engine and Docker image | **15** (`engine-v15`) | On-device engines update automatically while nothing is playing if enabled. For Docker, pull the new image and recreate the containers. |
+| Windows server | **5** (`server-v5`) | Use **Check for Kodi X-Ray Server Updates** in the Windows Start menu. |
+
+Open **Check for Updates and See Changelog** on the Kodi X-Ray start page. It shows the installed changelog when you’re up to date, or what changed in the newer version before asking Kodi to check for the update. If automatic add-on updates are off, open the add-on’s page in Kodi and choose **Update**.
+
+See the [changelog](CHANGELOG.md) for release history and the [installation guide](docs/install.md) for server updates.
+
+## Troubleshooting
+
+Start with **Kodi X-Ray** in your add-on list. Its start page checks the setup and shows the next step. During playback, X-Ray reports problems in amber in its own panel in place of Kodi pop-up notices. A problem detected in the background appears above the panel the next time you open it.
+
+For repository errors, connection problems, Android capture and other messages, see the [troubleshooting guide](docs/troubleshooting.md).
+
+## Privacy
+
+Face matching runs on your Kodi device or on the server you set up on your home network. In **Screen** mode, the engine gets the paused picture. In **Video file** mode, it reads the video through a temporary private address provided by Kodi. The original stream links, embedded tokens and file-share passwords stay in Kodi.
+
+The engine uses your TMDb API credential for metadata lookups, using identifiers such as TMDb or IMDb IDs, or title and episode details when needed. It downloads credits, reference photos and person information. TVmaze can supplement missing metadata. Video frames and face embeddings stay on your device or home server. Repository checks and software downloads also use the internet.
 
 ## What this fork has built
 
@@ -130,25 +146,30 @@ The original add-on (0.1.0) had the server read the same video file over NFS, se
 - **A server when you want one.** A one-click Windows installer with Start, Stop and Check for Updates in the Start menu, and a Docker image for x86-64 and 64-bit ARM.
 - **A complete panel.** Two styles, four colour themes, X-Ray Info with biography and Known For, All Cast with episode and series casts, crew, page arrows, mouse support, and person pages in POV, Fen, Umbrella, TMDb Helper or your library.
 - **Keeps itself current and tidy.** Add-on updates through the X-Ray repository, engine updates when nothing plays, and saved data that behaves as a cache, so the device never fills up.
-- **Tested.** More than 470 automated tests (add-on and engine), 13 engine releases built and smoke-tested on GitHub for Linux, Windows and ARM, and every release checked by hand on LibreELEC (and on a Windows PC since Windows support arrived).
+- **Tested.** About 690 automated tests (add-on and engine), 15 engine releases built and smoke-tested on GitHub for Linux, Windows and ARM, and every release checked by hand on LibreELEC (and on a Windows PC since Windows support arrived).
 
 ## Status
 
-This is version 1.0. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
+This is add-on 1.0.7 with engine 15. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
-*Picture source: Video file* was tested from Kodi 22 on Windows, on LibreELEC and on a Sony Android TV against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server. Times are in [Two ways to get the picture](#two-ways-to-get-the-picture).
+*Picture source: Video file* was tested from Kodi 22 on Windows, on LibreELEC and on a Sony Android TV against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server.
 
 On the Sony Android TV (Kodi 22, MediaCodec (Surface) on by default) Screen can't capture the picture, and X-Ray says so; Video file works there, and so does Screen with Surface turned off. The TV's remote colour buttons were tested too.
 
 Not tested yet: a CEC or IR remote's colour buttons (only an Android TV remote and a keyboard), Fen and Umbrella person pages, skins other than Estuary (the panel uses Estuary's font names), and any ARM device (the 64-bit ARM engine is experimental: reports are welcome).
 
-Issues and pull requests are welcome. What changed in each release: [`CHANGELOG.md`](CHANGELOG.md).
 
-## Credits and licence
+## Building and contributing
 
-- Original project: [Zewkin/kodi-xray](https://github.com/Zewkin/kodi-xray), MIT licence.
-- This fork: MIT licence, see [`LICENSE`](LICENSE).
-- Face models: YuNet and SFace from [OpenCV Zoo](https://github.com/opencv/opencv_zoo).
-- Metadata and images: [TMDB](https://www.themoviedb.org/) and [TVmaze](https://www.tvmaze.com/). This product uses the TMDB API but is not endorsed or certified by TMDB.
+Issues and pull requests are welcome. See the [add-on developer notes](docs/kodi-addon.md#for-developers), the [add-on packaging script](infra/packaging/build-addon.sh), and the [Docker build instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). The [upstream README](docs/upstream-readme.md) documents the original NFS file mode and Proxmox LXC deployment.
 
-The upstream README, which covers the original NFS/file mode and Proxmox LXC deployment, is in [`docs/upstream-readme.md`](docs/upstream-readme.md).
+## Licence
+
+Kodi X-Ray is released under the MIT licence. [LICENSE](LICENSE)
+
+## Credits
+
+- Kodi X-Ray is a fork of the original add-on and face engine from [Zewkin/kodi-xray](https://github.com/Zewkin/kodi-xray).
+- The face engine uses YuNet and SFace from [OpenCV Zoo](https://github.com/opencv/opencv_zoo).
+- Metadata and images come from [TMDb](https://www.themoviedb.org/) and [TVmaze](https://www.tvmaze.com/). This product uses the TMDb API but is not endorsed or certified by TMDb.
+- The fork was developed with [Claude Code](https://claude.com/claude-code), with help from OpenAI Codex on parts of the panel design. The maintainer directed the work and tested releases on real hardware.

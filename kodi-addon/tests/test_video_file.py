@@ -3,6 +3,7 @@ face engine; the setting switches it strictly on or off."""
 import http.client
 import importlib
 import os
+import time
 
 import pytest
 
@@ -84,6 +85,33 @@ def test_a_new_video_or_a_stop_ends_the_old_address(files):
     assert get(port, second)[0] == 404
 
 
+def test_one_open_file_serves_every_range_of_the_same_video(files, monkeypatch):
+    """Option A (owner, 2026-12-12): FFmpeg asks for several ranges per frame; the file is opened
+    once for them, not once per range (each open is a round trip to the NAS)."""
+    module, server, video = files
+    VfsFile.opened.clear()
+    server.start("127.0.0.1")
+    address, port = server.share(str(video))
+    # 0 after another range too: the kept handle is still where that range ended (CB1, 2026-12-12)
+    for first in (0, 900000, 4096, 0, 512000, 0):
+        status, _headers, body = get(port, address, {"Range": "bytes={}-{}".format(first, first + 9)})
+        assert status == 206 and list(body) == [(first + i) % 256 for i in range(10)]
+    assert VfsFile.opened == [str(video)]
+    for _ in range(100):  # the handle comes back just after the last byte is sent
+        if server._idle is not None:
+            break
+        time.sleep(0.01)
+    clock = [time.monotonic() + module.IDLE_CLOSE + 1]  # a minute later: closed, opened again
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    server.tidy()
+    assert get(port, address, {"Range": "bytes=0-9"})[0] == 206 and len(VfsFile.opened) == 2
+    other = video.with_name("other.mkv")
+    other.write_bytes(b"y" * 100)
+    second, _port = server.share(str(other))  # a new video: the old handle goes
+    assert server._idle is None
+    assert get(port, second)[2] == b"y" * 100 and VfsFile.opened[-1] == str(other)
+
+
 @pytest.mark.parametrize("client, ok", [
     ("127.0.0.1", True), ("192.168.1.150", True), ("10.0.0.7", True), ("100.89.103.37", True),  # Tailscale
     ("::ffff:192.168.1.150", True), ("8.8.8.8", False), ("::ffff:8.8.8.8", False), ("2a00:1450::1", False)])
@@ -145,6 +173,9 @@ class Files:
         self.shared = path
         return "/token/video", 40123
 
+    def tidy(self):
+        pass
+
 
 @pytest.fixture
 def controller(service, kodi, monkeypatch):
@@ -159,6 +190,9 @@ def controller(service, kodi, monkeypatch):
     sent = []
     monkeypatch.setattr(service, "_spawn", lambda kind, generation, path, payload: sent.append((kind, path, payload)))
     monkeypatch.setattr(service, "_live_tv", lambda: False)
+    from test_service_fixes import AnalysingPanel, _PanelAdapter
+    monkeypatch.setattr(module, "create_overlay", lambda result, *_: AnalysingPanel(result))
+    monkeypatch.setattr(module, "load_adapter", lambda: _PanelAdapter())
     return module, service, files, sent
 
 
@@ -216,7 +250,7 @@ def test_an_old_engine_says_so_instead_of_falling_back(controller, kodi, monkeyp
     monkeypatch.setattr(module, "engine_version_number", lambda *_: 12)
     module.Controller._request_scene(c)
     assert sent == [] and files.shared is None
-    assert any("newer face engine" in toast for toast in kodi.toasts)
+    assert any("newer face engine" in told for told in c.told) and not kodi.toasts
 
 
 def test_session_start_never_sends_the_file_path(controller, kodi):
@@ -250,4 +284,22 @@ def test_video_file_requests_wait_at_least_30_seconds(controller, kodi, monkeypa
     monkeypatch.setattr(c, "_thread", lambda target, name: target())
     module.Controller._spawn(c, "xray", c.generation, "/api/v1/xray/video", {})
     module.Controller._spawn(c, "xray", c.generation, "/api/v1/xray/frame", {})
-    assert seen[0] >= 30 and seen[1] == c.settings()["timeout"]
+    requests = seen[0::2]  # each request is followed by its progress watcher (2 s looks)
+    assert seen[1::2] == [2, 2]
+    assert requests[0] >= 30 and requests[1] == c.settings()["timeout"]
+
+
+def test_a_kept_handle_that_cannot_seek_is_replaced(files):
+    """A NAS that dropped the connection: the kept handle's seek fails; a new one serves the range."""
+    _module, server, video = files
+    VfsFile.opened.clear()
+    server.start("127.0.0.1")
+    address, port = server.share(str(video))
+    assert get(port, address, {"Range": "bytes=500-509"})[0] == 206
+    for _ in range(100):
+        if server._idle is not None:
+            break
+        time.sleep(0.01)
+    server._idle[1].seek = lambda *_: -1
+    status, _headers, body = get(port, address, {"Range": "bytes=0-9"})
+    assert status == 206 and list(body) == list(range(10)) and len(VfsFile.opened) == 2

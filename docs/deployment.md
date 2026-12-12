@@ -1,5 +1,8 @@
 # Deployment
 
+This page records the upstream Proxmox LXC deployment. For add-on 1.0.7
+setup with engine 15 or Windows server 5, see the [installation guide](install.md).
+
 On Proxmox, `provision-host.sh` inventories first and then creates CT 113 only
 if that ID is unused. Defaults: unprivileged Debian 12, six visible CPUs,
 `cpulimit=4`, 8 GiB RAM, 2 GiB swap, 32 GiB root on `nvme1-lvm`, static

@@ -1,5 +1,12 @@
 # Security
 
+The rules below describe the upstream Proxmox LXC deployment. In 1.0.7, the
+downloaded on-device engine listens on loopback. With **On my home network**,
+recognition runs on a server over the LAN and Kodi authenticates with a bearer
+token. Video file gives the engine a private address for the playing video
+and keeps the original stream URL in Kodi. See the [installation guide](install.md)
+for the token and network settings for each deployment.
+
 - The API is reachable only on the new LXC's LAN address and nftables allows
   port 8787 only from the routed private LANs `10.42.42.0/24`,
   `10.21.21.0/24`, and `192.168.1.0/24`.

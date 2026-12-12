@@ -1,5 +1,9 @@
 # Pellucid adapter
 
+This page records the upstream Pellucid adapter at the commit listed below.
+For the Cards and Faces panel in 1.0.7, see the
+[current add-on guide](kodi-addon.md#using-the-panel).
+
 Reference repository: `chrisbevan/skin.pellucid`.
 Reference commit: `1394c02fc8b189263ae6abf1b1102b2a4d7bc7f1`.
 

@@ -1,9 +1,11 @@
-# Installing Kodi X-Ray (screen mode)
+# Installing Kodi X-Ray
 
-When you press the X-Ray button, Kodi pauses, captures the paused video frame
-and has it checked against the title's cast. This works the same for library
-files, add-on streams and debrid links; the stream URL never leaves the Kodi
-device.
+When you press the X-Ray button, Kodi pauses and the engine checks the paused
+frame against the title's cast. With **Screen** (the default), Kodi captures the
+picture. With **Video file**, the engine reads the paused frame through Kodi
+from a seekable library file. On Android with MediaCodec (Surface) enabled,
+use Video file for those files or turn Surface off to use Screen. See
+[the Android capture options](troubleshooting.md#add-on-messages).
 
 ## Most users: nothing to install but the add-on
 
@@ -31,10 +33,12 @@ and have no engine; macOS has none yet either.
 ## Android, Fire TV, Apple TV and 32-bit ARM boxes: a server on your network
 
 Android does not let apps run downloaded programs, so these devices use
-**Settings → Setup → Where faces are checked → On my home network**: the engine runs
-on another machine and the add-on only sends the paused frame to it. The
-easiest is a Windows PC ([Option C](#option-c-windows-pc)); on a Linux server,
-NAS or Proxmox VM use Docker (Option A).
+**Settings → Setup → Where faces are checked → On my home network** to run the
+engine on another machine. Screen sends the paused picture to the server.
+Video file sends a private address the server uses to read the frame through
+Kodi. The original stream URL stays in Kodi. The easiest option is a Windows
+PC ([Option C](#option-c-windows-pc)). On a Linux server, NAS or Proxmox VM,
+use Docker (Option A).
 
 Options A and B use two secrets (the Windows installer makes and stores them itself):
 
@@ -233,7 +237,15 @@ Kodi's keyboard is on screen, then send the text from:
 
 ## Using it
 
-During video, press the X-Ray key. Kodi pauses at once and shows who is on
-screen. Use the arrows to choose a person or crew member, OK to open their
-page (set under *Settings → Playback → When I select a person*: your Kodi library, POV, Fen, Umbrella or TMDb Helper), Back to close, and the X-Ray key or Play to
-continue watching.
+During video, press the X-Ray key. Kodi pauses and the panel opens immediately
+with a progress bar. With crew enabled, directors and writers appear as their
+credits arrive, and the results fill the same panel. While cast photos are
+coming in, press **OK** when **Show Now** appears to see the result available
+so far.
+
+Use the arrow keys to choose an actor or crew member. In Cards, press Left or
+Right at the edge of either section to turn its page, or click the on-screen
+arrows. **Settings → Playback → Show X-Ray Info first** controls whether OK on
+a person opens X-Ray Info first or goes straight to the destination chosen in
+**Person page**. Press Back to close the panel, or press the X-Ray key or Play
+to continue watching.

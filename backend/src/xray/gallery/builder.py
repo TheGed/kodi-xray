@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import socket
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,42 @@ from xray.recognition import FaceRecognitionBackend
 
 class GalleryBuilder:
     RECHECK_AFTER = 7 * 24 * 3600  # a person checked for another title this recently is not asked again
+    # Several people at once (owner, 2026-12-12: photos were slow; measured on the server, a
+    # person took 0.8 s, almost all of it waiting on TMDb, one person after the other). The
+    # waiting is shared, the load is not: at most DOWNLOADS images come in at once over all
+    # people (about what one person used to fetch), and the face work runs one at a time, on
+    # one core, so a small Kodi box or a busy server never gets a sudden load from X-Ray.
+    PEOPLE_AT_ONCE = 4
+    DOWNLOADS = 6
+    _cpu_lock = threading.Lock()
+    REST = 1.0  # after each piece of face work, a pause as long as it took: at most half the time busy
+
+    class _Paced:
+        """The face work, one piece at a time over all threads, then a rest as long as it took:
+        the old one-person-at-a-time worker rested while it waited for TMDb; with several people
+        at once there is always work waiting, and OpenCV uses every core it gets."""
+
+        def __init__(self, owner):
+            self.owner = owner
+
+        def __enter__(self):
+            GalleryBuilder._cpu_lock.acquire()
+            self.started = time.monotonic()
+
+        def __exit__(self, *_exc):
+            try:
+                time.sleep((time.monotonic() - self.started) * self.owner.REST)
+            finally:
+                GalleryBuilder._cpu_lock.release()
+            return False
+
+    @property
+    def _cpu(self):
+        return GalleryBuilder._Paced(self)
+    _claim = threading.Lock()
+    _downloads = threading.BoundedSemaphore(DOWNLOADS)
+    _in_flight: set[int] = set()
+
     def __init__(
         self,
         settings: Settings,
@@ -59,12 +96,43 @@ class GalleryBuilder:
         return result
 
     def run_one(self) -> bool:
+        job = self.claim()
+        if not job:
+            return False
+        self.process(job)
+        return True
+
+    def claim(self):
+        """The next job, never one for a person another thread is fetching right now."""
         removed = self.database.make_room()  # short of space: the oldest saved data goes first
         if any(removed.values()):
             logging.info("low disk space: cleared %s", removed)
-        job = self.database.claim_gallery_job()
-        if not job:
-            return False
+        with self._claim:
+            skipped = []
+            try:
+                while True:
+                    job = self.database.claim_gallery_job()
+                    if not job or int(job["person_id"]) not in self._in_flight:
+                        break
+                    skipped.append(job)  # the same person for another title: after this one
+                    if len(skipped) > 8:
+                        job = None
+                        break
+                if job:
+                    self._in_flight.add(int(job["person_id"]))
+                return job
+            finally:
+                for other in skipped:
+                    self.database.release_gallery_job(int(other["id"]))
+
+    def process(self, job) -> None:
+        try:
+            self._process(job)
+        finally:
+            with self._claim:
+                self._in_flight.discard(int(job["person_id"]))
+
+    def _process(self, job) -> None:
         try:
             if not self.recognizer.ready:
                 raise RuntimeError("recognition model is not ready")
@@ -102,11 +170,12 @@ class GalleryBuilder:
             for url, image in self._download_batches(urls, lambda: wanted - existing - successes, failures):
                 if existing + successes >= wanted:
                     break
-                face, quality, inference_image = self._select_reference_face(image)
-                if face is None:
-                    continue
-                aligned = self.recognizer.align(inference_image, face)
-                vector = self.recognizer.embed(aligned)
+                with self._cpu:  # the face work: one image at a time over all threads
+                    face, quality, inference_image = self._select_reference_face(image)
+                    if face is None:
+                        continue
+                    aligned = self.recognizer.align(inference_image, face)
+                    vector = self.recognizer.embed(aligned)
                 self.database.add_embedding(
                     int(job["person_id"]),
                     vector,
@@ -116,7 +185,8 @@ class GalleryBuilder:
                     quality,
                 )
                 if not person.get("portrait_path"):
-                    self._store_portrait(int(job["person_id"]), person["external_id"], image)
+                    with self._cpu:
+                        self._store_portrait(int(job["person_id"]), person["external_id"], image)
                     person["portrait_path"] = "stored"
                 successes += 1
             if existing + successes == 0:
@@ -124,7 +194,6 @@ class GalleryBuilder:
             self.database.finish_gallery_job(int(job["id"]))
         except Exception as exc:
             self.database.finish_gallery_job(int(job["id"]), str(exc))
-        return True
 
     def _download_batches(self, urls, remaining, failures):
         """Yield (url, image) in order, downloading as many images at once as
@@ -140,7 +209,7 @@ class GalleryBuilder:
                     return
                 batch = urls[index : index + min(5, need)]
                 index += len(batch)
-                futures = [pool.submit(self._download, url) for url in batch]
+                futures = [pool.submit(self._download_limited, url) for url in batch]
                 for url, future in zip(batch, futures):
                     try:
                         image = future.result()
@@ -148,6 +217,10 @@ class GalleryBuilder:
                         failures.append(str(exc))
                         continue
                     yield url, image
+
+    def _download_limited(self, url: str) -> np.ndarray:
+        with self._downloads:  # over all people fetched at once
+            return self._download(url)
 
     def _download(self, url: str) -> np.ndarray:
         import cv2
@@ -168,7 +241,8 @@ class GalleryBuilder:
             content_type = response.headers.get("content-type", "")
             if not content_type.startswith("image/"):
                 raise RuntimeError("reference URL did not return an image")
-        image = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+        with self._cpu:  # decoding is face work too: one image at a time
+            image = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise RuntimeError("reference image could not be decoded")
         return image

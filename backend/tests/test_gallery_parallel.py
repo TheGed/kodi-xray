@@ -112,3 +112,126 @@ def test_person_checked_for_another_title_this_week_is_not_asked_again():
     builder.metadata = SimpleNamespace(get_person_images=lambda _id: (_ for _ in ()).throw(AssertionError("asked TMDb")))
     assert builder.run_one()
     assert db.finished == (1, None) and seen == [(7, 1)] and db.added == []
+
+
+class QueueDb(FakeDb):
+    """Jobs for several people (one of them twice, for two titles)."""
+
+    def __init__(self, people):
+        super().__init__()
+        import threading
+        self.lock = threading.Lock()
+        self.jobs = [{"id": i, "person_id": p, "state": "queued",
+                      "urls_json": json.dumps(["https://img/{}-{}.jpg".format(p, k) for k in range(5)])}
+                     for i, p in enumerate(people, 1)]
+        self.done = []
+
+    def claim_gallery_job(self):
+        with self.lock:
+            for job in self.jobs:
+                if job["state"] == "queued":
+                    job["state"] = "running"
+                    return job
+        return None
+
+    def release_gallery_job(self, job_id):
+        with self.lock:
+            next(j for j in self.jobs if j["id"] == job_id)["state"] = "queued"
+
+    def finish_gallery_job(self, job_id, error=None):
+        with self.lock:
+            next(j for j in self.jobs if j["id"] == job_id)["state"] = "done"
+            self.done.append((job_id, error))
+
+
+def test_four_people_at_once_with_one_face_job_and_six_downloads_at_a_time():
+    """Owner, 2026-12-12: faster photos without a sudden load on a small Kodi box or a server."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    db = QueueDb([1, 2, 3, 4, 5, 6, 7, 1])  # person 1 again, for another title
+    gauge = {"cpu": 0, "cpu_max": 0, "dl": 0, "dl_max": 0, "people": set(), "together": 0}
+    lock = threading.Lock()
+
+    def count(key, step):
+        with lock:
+            gauge[key] += step
+            gauge[key + "_max"] = max(gauge[key + "_max"], gauge[key])
+
+    def download(url):
+        count("dl", 1)
+        time.sleep(0.05)
+        count("dl", -1)
+        return np.zeros((10, 10, 3), np.uint8)
+
+    def select(image):
+        count("cpu", 1)
+        time.sleep(0.005)
+        count("cpu", -1)
+        return "face", 1.0, image
+
+    recognizer = SimpleNamespace(ready=True, model_id="m", model_version="1",
+                                 align=lambda img, face: img, embed=lambda img: np.zeros(128))
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+    builder.settings = SimpleNamespace(metadata=SimpleNamespace(reference_images_per_actor=5))
+    builder.database, builder.recognizer, builder.metadata = db, recognizer, None
+    builder._download, builder._select_reference_face = download, select
+    builder.REST = 0.0  # the pace has its own test
+    seen_together = []
+
+    per_person, twice = {}, []
+
+    def process(job):
+        with lock:
+            seen_together.append(set(GalleryBuilder._in_flight))
+            per_person[job["person_id"]] = per_person.get(job["person_id"], 0) + 1
+            if per_person[job["person_id"]] != 1:
+                twice.append(job["person_id"])  # (an assert here would die quietly in the thread)
+        builder.process(job)
+        with lock:
+            per_person[job["person_id"]] -= 1
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(builder.PEOPLE_AT_ONCE) as pool:
+        futures = []
+        while True:
+            futures = [f for f in futures if not f.done()]
+            while len(futures) < builder.PEOPLE_AT_ONCE:
+                job = builder.claim()
+                if not job:
+                    break
+                futures.append(pool.submit(process, job))
+            if not futures and all(j["state"] == "done" for j in db.jobs):
+                break
+            time.sleep(0.01)
+    elapsed = time.monotonic() - started
+    assert sorted(j for j, _e in db.done) == list(range(1, 9)) and all(e is None for _j, e in db.done)
+    assert gauge["cpu_max"] == 1                    # the face work never runs twice at once
+    assert 2 <= gauge["dl_max"] <= GalleryBuilder.DOWNLOADS
+    assert max(len(s) for s in seen_together) > 1   # people fetched together
+    assert elapsed < 8 * 0.05                        # faster than one after the other
+    assert GalleryBuilder._in_flight == set() and twice == []
+
+
+def test_face_work_rests_as_long_as_it_took():
+    """At most half the time busy with faces, however many people are fetched at once."""
+    import threading
+
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+    spans = []
+
+    def work():
+        with builder._cpu:
+            started = time.monotonic()
+            time.sleep(0.05)
+            spans.append((started, time.monotonic()))
+
+    threads = [threading.Thread(target=work) for _ in range(3)]
+    started = time.monotonic()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    spans.sort()
+    assert all(b[0] >= a[1] + 0.045 for a, b in zip(spans, spans[1:]))  # one at a time, a rest between
+    assert time.monotonic() - started >= 0.29

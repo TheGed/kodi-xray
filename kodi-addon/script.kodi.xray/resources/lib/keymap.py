@@ -177,8 +177,7 @@ def assign_panel_key(which):
     name = key_name(code)[1] or "Button {}".format(code)
     addon.setSetting(which + "_button", str(code))
     addon.setSetting(which + "_button_name", panel_key_label(which, name))
-    xbmcgui.Dialog().notification("Kodi X-Ray", "{}: {}".format(what.capitalize(), name), xbmcgui.NOTIFICATION_INFO,
-                                  3000, False)
+    xbmc.log("Kodi X-Ray: {} key: {}".format(what, name), xbmc.LOGINFO)  # the setting shows the new key
 
 
 def assign_key():
@@ -205,7 +204,7 @@ def assign_key():
         name, section, open_tag, close_tag = PRESETS[index - 1]
         write_keymap(section, open_tag, close_tag)
     remember_name(name)
-    xbmcgui.Dialog().notification("Kodi X-Ray", "X-Ray button: {}".format(name), xbmcgui.NOTIFICATION_INFO, 3000, False)
+    xbmc.log("Kodi X-Ray: X-Ray button: {}".format(name), xbmc.LOGINFO)  # the setting and start page show it
 
 
 def current_key():

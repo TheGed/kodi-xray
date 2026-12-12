@@ -20,25 +20,32 @@ landmark alignment before returning an L2-normalized embedding. Gallery images
 are rejected when the face is small, blurred, absent, or ambiguous among
 multiple similarly-sized faces.
 
-Only the current media's cast is considered. Each identity is scored by its
-best validated reference image, so a weak portrait cannot dilute a strong one.
-Acceptance requires both a minimum cosine score and a top-one minus top-two margin. The deployed baseline
-uses a `0.36` match threshold, a `0.10` margin and a `0.45` YuNet detector
-threshold, calibrated for tone-mapped dark HDR frames. Neighbour frames at
-±0.5 seconds may reinforce identity; only the central frame defines geometry.
+Screen and Video file match one paused frame. Each identity is scored by its
+best validated reference image. Acceptance requires a minimum cosine score
+and a margin over the runner-up. For episodes, eligible cast members from
+elsewhere in the series can qualify as confident matches in recaps and
+flashbacks. Candidates that fall short of acceptance can appear as **Possible**
+if they meet the engine's rules. Cast members credited only elsewhere in the
+series appear only as confident matches.
+
+In legacy mapped NFS mode, neighbouring frames at ±0.5 seconds may reinforce
+a match. The central frame defines the face boxes. The upstream Proxmox
+configuration uses a `0.36` match threshold, a `0.10` margin and a `0.45` YuNet
+detector threshold.
 
 InsightFace remains a possible future backend, but its public pretrained model
 packs are restricted to non-commercial research. They are not downloaded or
 accepted by this deployment.
 
-For raw `Show (Year) - S01E02...` filenames, the backend extracts the normalized
-show title, year, season and episode. With `XRAY_TMDB_TOKEN` configured it first
-searches TMDb for the show, then requests the exact episode's credits from
-`/tv/{series_id}/season/{season}/episode/{episode}/credits`. Kodi cast data is
-merged only to fill gaps.
+Metadata lookup uses film and parent series IDs when available. For an episode,
+TMDb uses the series ID and season and episode numbers to request the episode's
+credits. The providers can look up a series by title when needed. If the legacy
+mapped-file request supplies a filename such as `Show (Year) - S01E02...`, the
+backend can infer the show, year, season and episode from it.
 
-If TMDb is unavailable or has no result, the deployed configuration falls back
-to TVmaze. It combines the show's main cast with `/episodes/:id/guestcast` and
-caches both actor and character portraits when present. No video frames or
-embeddings leave the backend. TVmaze data is used under its CC BY-SA
-attribution terms: https://www.tvmaze.com/api
+The engine can supplement TMDb credits with TVmaze and Kodi cast data. TVmaze
+can provide the show's main cast and episode guests. Its data is used under the
+[TVmaze CC BY-SA terms](https://www.tvmaze.com/api).
+
+Engine 15 fetches reference photos for up to four people at once. The gallery
+worker processes faces one at a time and rests between pieces of face work.

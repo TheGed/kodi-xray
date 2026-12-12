@@ -212,6 +212,8 @@ class TmdbMetadataProvider(MetadataProvider):
         "Novel": "Writer",
     }
 
+    MAX_CREW = 40
+
     def get_crew(self, media: MediaPayload) -> list[dict[str, Any]]:
         """Directors and writers of this film or this episode, directors first."""
         crew = self._credits(media).get("crew", [])
@@ -225,8 +227,10 @@ class TmdbMetadataProvider(MetadataProvider):
                 # Small public TMDb thumbnail; the add-on shows it as-is.
                 entry["image"] = "https://image.tmdb.org/t/p/w185" + item["profile_path"]
             found.setdefault((item["id"], job), entry)
+        # Every director and writer: the add-on pages through them (owner, 2026-12-12; the cut at
+        # eight was from before the crew had pages). The cap only guards against a broken answer.
         ordered = sorted(found.values(), key=lambda entry: entry["job"] != "Director")
-        return ordered[:8]
+        return ordered[: self.MAX_CREW]
 
     def _credits(self, media: MediaPayload) -> dict[str, Any]:
         cache_key = (
@@ -636,7 +640,7 @@ class CompositeMetadataProvider(MetadataProvider):
         # Fall back to the names Kodi knows; the add-on opens POV by name then.
         fallback = [{"id": None, "name": name, "job": "Director"} for name in media.director]
         fallback += [{"id": None, "name": name, "job": "Writer"} for name in media.writer]
-        return fallback[:8]
+        return fallback[: TmdbMetadataProvider.MAX_CREW]
 
     def cast_scope(self, media: MediaPayload) -> str:
         """"film"; "episode" when TMDb has credits for this very episode (we are sure the list is

@@ -13,8 +13,70 @@ import pytest
 from test_service import cool_down_over, feed, kodi, ready, service  # noqa: F401  (fixtures)
 
 
+class AnalysingPanel:
+    """The panel from the X-Ray press until the answer, without Kodi."""
+    def __init__(self, result):
+        self.result, self.closed, self.cancelled = result, False, False
+        self.view = "analysing" if result.get("analysing") else ("loading" if result.get("loading") else "strip")
+        self.progress, self.on_closed, self.notices, self.show_now = [], None, [], False
+
+    def show(self):
+        pass
+
+    def activate(self, _select, on_closed, *_args, **_kwargs):
+        self.on_closed = on_closed
+
+    def set_progress(self, fraction):
+        self.progress.append(fraction)
+
+    def set_status(self, text):
+        self.result["analysing"]["text"] = text
+        return True
+
+    def show_problem(self, message, advice=None):
+        self.result["analysing"].update(error=message, advice=advice)
+        return True
+
+    def set_show_now(self, on):
+        self.show_now = on
+
+    def set_crew(self, crew):
+        changed = crew != self.result.get("crew")
+        self.result["crew"] = crew
+        return changed
+
+    def notice(self, text, seconds=4.0):
+        self.notices.append(text)
+        return True
+
+    def show_result(self, result, *_args, **_kwargs):
+        self.result, self.view = result, "strip"
+        return True
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            if self.on_closed:
+                self.on_closed(self)
+
+
+class _PanelAdapter:
+    @staticmethod
+    def visibility_condition():
+        return "Player.Paused"
+
+
 @pytest.fixture
-def controller(service):
+def panels(monkeypatch):
+    module = sys.modules["resources.lib.controller"]
+    made = []
+    monkeypatch.setattr(module, "create_overlay", lambda result, *_: made.append(AnalysingPanel(result)) or made[-1])
+    monkeypatch.setattr(module, "load_adapter", lambda: _PanelAdapter())
+    return made
+
+
+@pytest.fixture
+def controller(service, panels):
     return sys.modules["resources.lib.controller"]
 
 
@@ -72,12 +134,12 @@ def test_no_engine_for_this_device_is_external_with_one_toast_per_session(servic
     assert c.engine_mode() == "external"
     assert c.settings()["backend_url"] == "http://server:8000"
     assert c.start_engine() is False and c.engine.starts == 0
-    assert len(kodi.toasts) == 1 and "No face engine for this device" in kodi.toasts[0]
+    assert len(c.told) == 1 and "No face engine for this device" in c.told[0] and c._later == c.told[0]
     again = controller.Controller()  # the service restarted in the same Kodi session
     again.start_engine()
     kodi.settings["engine_port"] = "8790"
     c.start_engine()
-    assert len(kodi.toasts) == 1
+    assert len(c.told) == 1 and not again.told and kodi.toasts == []
 
 
 # -- 5. actionable error toasts (external server) -------------------------------
@@ -200,25 +262,81 @@ def test_all_cast_uses_a_short_timeout(service, kodi, controller, monkeypatch):
     assert seen["timeout"] <= 3
 
 
-# -- 9. one toast per press ------------------------------------------------------
+# -- 9. the X-Ray press opens our own panel at once, with a bar; no toast ------------
 
-def test_press_shows_only_analysing(service, kodi, controller, monkeypatch):
-    c = service
-    kodi.true |= {"VideoPlayer.IsFullscreen"}
+def _press(c, kodi, controller, monkeypatch, capture=lambda: (b"\0" * 16, 2, 2)):
+    kodi.true |= {"VideoPlayer.IsFullscreen", "Player.Paused"}
     monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
-    monkeypatch.setattr(controller, "capture_video", lambda: (b"\0" * 16, 2, 2))
+    monkeypatch.setattr(controller, "capture_video", capture)
     monkeypatch.setattr(controller, "current_media", lambda **_: {"title": "Film"})
     monkeypatch.setattr(controller, "playback_position", lambda: 1.0)
     monkeypatch.setattr(controller, "video_color", lambda: "sdr")
     c._spawn = lambda *_: None
     c.manual_trigger()
-    assert c.toasts == ["Analysing faces\u2026"]
+
+
+def test_press_opens_the_analysing_panel_instead_of_a_toast(service, kodi, controller, panels, monkeypatch):
+    c = service
+    _press(c, kodi, controller, monkeypatch)
+    assert c.toasts == [] and len(panels) == 1 and c.overlay is panels[0]
+    assert panels[0].result["analysing"]["text"] == "Finding faces\u2026"
+
+
+def test_the_bar_fills_in_the_time_answers_took_and_never_before_the_answer(service, kodi, controller, panels,
+                                                                            monkeypatch):
+    c = service
+    clock = [100.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    _press(c, kodi, controller, monkeypatch)
+    clock[0] += 1.5  # half of the 3 s a screen picture is expected to take
+    c._analysing_tick()
+    clock[0] += 30.0  # far longer than expected
+    c._analysing_tick()
+    assert panels[0].progress[0] == pytest.approx(0.45) and 0.95 < panels[0].progress[1] < 1.0
+    c._took()
+    assert c._expected["/api/v1/xray/frame"] == pytest.approx((3.0 + 31.5) / 2)  # the next bar is slower
+
+
+def test_back_while_analysing_drops_the_answer(service, kodi, controller, panels, monkeypatch):
+    c = service
+    _press(c, kodi, controller, monkeypatch)
+    generation = c.generation
+    panels[0].cancelled = True
+    panels[0].close()
+    assert c.overlay is None and c.generation == generation + 1
+
+
+def test_a_problem_is_written_on_the_panel_and_it_closes_by_itself(service, kodi, controller, panels,
+                                                                   monkeypatch):
+    c = service
+    clock = [100.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+
+    def no_picture():
+        raise controller.CaptureError("video frame capture failed")
+
+    monkeypatch.setattr(controller, "android_surface_video", lambda: False)
+    _press(c, kodi, controller, monkeypatch, capture=no_picture)
+    assert panels[0].result["analysing"]["error"] == "Couldn\u2019t capture the frame" and kodi.toasts == []
+    clock[0] += 3.9  # a short problem: about 4 s
+    c._analysing_tick()
+    assert not panels[0].closed
+    clock[0] += 0.2
+    c._analysing_tick()
+    assert panels[0].closed and c.overlay is None
+
+
+def test_without_the_panel_a_problem_waits_for_the_next_press(service, kodi, controller, panels, monkeypatch):
+    service._problem("Face analysis failed")
+    assert service.toasts == ["Face analysis failed"] and kodi.toasts == [] and service._later == "Face analysis failed"
+    _press(service, kodi, controller, monkeypatch)
+    assert panels[0].notices == ["Face analysis failed"] and service._later is None
 
 
 @pytest.mark.parametrize("surface, toast", [
-    (True, "Kodi can\u2019t capture video played with MediaCodec (Surface). "
-           "Set Picture source to Video file, or turn Surface off."),
-    (False, "Couldn\u2019t capture the frame"),
+    (True, ("Can\u2019t capture video with MediaCodec (Surface)",
+            "In X-Ray settings, set Playback \u203a Picture source to Video file, or turn Surface off.")),
+    (False, ("Couldn\u2019t capture the frame", None)),
 ])
 def test_empty_capture_names_android_surface_when_it_is_on(service, kodi, controller, monkeypatch, surface, toast):
     """Issue #1: Kodi on Android plays through MediaCodec (Surface) by default, which hides the
@@ -234,7 +352,9 @@ def test_empty_capture_names_android_surface_when_it_is_on(service, kodi, contro
     monkeypatch.setattr(controller, "android_surface_video", lambda: surface)
     c._spawn = lambda *_: None
     c.manual_trigger()
-    assert c.toasts[-1] == toast
+    state = c.overlay.result["analysing"]
+    assert (state["error"], state["advice"]) == toast and kodi.toasts == []
+    assert c._analysing["close_at"] - c._analysing["started"] == pytest.approx(10.0 if surface else 4.0, abs=0.5)
 
 
 def test_android_surface_video_needs_android_and_both_settings(kodi, monkeypatch):
@@ -271,7 +391,7 @@ def test_show_closes_instead_of_activating_when_stopping(service, controller, mo
     stop = {"now": False}
     monkeypatch.setattr(controller, "stopping", lambda: stop["now"])
     monkeypatch.setattr(controller, "create_overlay", lambda *_: Overlay())
-    monkeypatch.setattr(controller, "load_adapter", lambda: _Adapter())
+    monkeypatch.setattr(controller, "load_adapter", lambda: _PanelAdapter())
     service._show({"people": [], "media_key": "m"})
     assert calls == ["show", "close"] and service.overlay is None
 
@@ -317,17 +437,17 @@ def test_timeout_setting_is_clamped(service, kodi, value, expected):
 def test_manual_run_without_service_only_says_so(service, kodi, controller, monkeypatch):
     monkeypatch.setattr(controller, "Controller", lambda: pytest.fail("no second controller"))
     controller.run_manual()
-    assert kodi.toasts == ["X-Ray service isn\u2019t running. Restart Kodi or re-enable the add-on."]
+    assert kodi.oks == ["X-Ray service isn\u2019t running. Restart Kodi or re-enable the add-on."] and not kodi.toasts
     controller.HOME.setProperty("XRay.Service", "true")
     controller.run_manual()
-    assert controller.HOME.getProperty("XRay.Manual") == "true" and len(kodi.toasts) == 1
+    assert controller.HOME.getProperty("XRay.Manual") == "true" and len(kodi.oks) == 1
 
 
 # -- 14. setting name in the person-page toasts -------------------------------------
 
 def test_missing_app_toast_names_the_setting(service):
     assert service._missing("plugin.video.fen", "Fen") is True
-    assert service.toasts == ["Fen isn\u2019t installed: change \u201cWhen I select a person\u201d in the settings"]
+    assert service.toasts == ["Fen isn\u2019t installed: change Settings \u203a Playback \u203a Person page"]
 
 
 # -- 8. engine download: cancel is quiet, never a modal on abort ---------------------
@@ -546,68 +666,150 @@ def test_browsing_an_add_on_root_is_remembered(service, kodi, monkeypatch):
     assert c.last_plugin == "plugin.video.pov"
 
 
-# -- F5 before the cast photos are in: a loading panel that asks again --------------
+# -- cast photos still coming: "1/2 Getting cast photos", then "2/2 Matching faces" -------------
 
-class _Adapter:
-    @staticmethod
-    def visibility_condition():
-        return "Player.Paused"
-
-
-class _LoadingPanel:
-    def __init__(self, result):
-        self.result, self.closed, self.view = result, False, "loading" if result.get("loading") else "strip"
-        self.updates = []
-
-    def show(self):
-        pass
-
-    def activate(self, *_args):
-        pass
-
-    def update_loading(self, ready, queued):
-        self.updates.append((ready, queued))
-
-    def close(self):
-        self.closed = True
+def _press_recording(c, kodi, controller, monkeypatch, clock):
+    spawned = []
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    _press(c, kodi, controller, monkeypatch)
+    c._spawn = lambda kind, generation, path, payload: spawned.append((kind, generation, path))
+    return spawned
 
 
-def test_early_press_shows_loading_then_the_panel_once_photos_are_in(service, controller, monkeypatch):
+def _session(c, **answer):
+    c.playback_generation = 1
+    feed(c, ("session", 1, dict({"media_key": "k1", "gallery_ready": 3, "gallery_queued": 9}, **answer), None))
+
+
+CREW = [{"id": "tmdb:1", "name": "Ridley Scott", "job": "Director"}]
+
+
+def test_a_session_answer_after_the_press_puts_the_crew_in_the_open_dock(service, kodi, controller, panels,
+                                                                         monkeypatch):
     c = service
-    panels, shown, spawned = [], [], []
-    monkeypatch.setattr(controller, "create_overlay", lambda result, *_: panels.append(_LoadingPanel(result)) or panels[-1])
-    monkeypatch.setattr(controller, "load_adapter", lambda: _Adapter())
-    c._show = shown.append
-    c._spawn = lambda kind, generation, path, payload: spawned.append((kind, path, payload))
-    c.generation, c.last_payload = 7, {"frame": 1}
-    feed(c, ("xray", 7, {"people": [], "gallery_ready": 3, "gallery_queued": 9}, None))
-    assert len(panels) == 1 and panels[0].result["loading"] == (3, 9) and not shown
-    c.overlay = panels[0]
-    c.loading["next_at"] = 0  # a few seconds later
-    c.tick()
-    assert spawned == [("xray", "/api/v1/xray/frame", {"frame": 1})]
-    feed(c, ("xray", 7, {"people": [], "gallery_ready": 8, "gallery_queued": 4}, None))
-    assert panels[0].updates == [(8, 4)] and len(panels) == 1
-    feed(c, ("xray", 7, {"people": [{"name": "A"}], "gallery_ready": 12, "gallery_queued": 0}, None))
-    assert shown and shown[-1]["people"] == [{"name": "A"}] and c.loading is None
+    c.playback_generation = 1
+    _press(c, kodi, controller, monkeypatch)  # pressed before the session start answered
+    assert panels[0].result["crew"] == []
+    feed(c, ("session", 1, {"media_key": "k1", "crew": CREW, "gallery_ready": 3, "gallery_queued": 0}, None))
+    assert panels[0].result["crew"] == CREW and panels[0].view == "analysing"
 
 
-def test_show_now_opens_what_there_is_and_progress_toasts_can_be_turned_off(service, controller, kodi,
-                                                                           monkeypatch):
+def test_the_dock_shows_the_crew_from_the_session_at_once(service, kodi, controller, panels, monkeypatch):
     c = service
-    panels, shown = [], []
-    monkeypatch.setattr(controller, "create_overlay", lambda result, *_: panels.append(_LoadingPanel(result)) or panels[-1])
-    monkeypatch.setattr(controller, "load_adapter", lambda: _Adapter())
-    c._show = shown.append
-    c.generation, c.last_payload = 2, {"frame": 1}
-    feed(c, ("xray", 2, {"people": [{"name": "B"}], "gallery_ready": 1, "gallery_queued": 5}, None))
-    panels[0].on_show_now()
-    assert shown[-1]["people"] == [{"name": "B"}] and c.loading is None
-    before = len(kodi.toasts)
-    kodi.settings["progress_toasts"] = "false"
-    c._notify("Getting cast photos (5)…", progress=True)
-    c._notify("Face analysis failed", warning=True)
-    assert len(kodi.toasts) == before + 1 and "failed" in kodi.toasts[-1]
+    _session(c, crew=CREW, cast_scope="episode", gallery_queued=0)
+    _press(c, kodi, controller, monkeypatch)
+    assert panels[0].result["crew"] == CREW and panels[0].result["cast_scope"] == "episode"
+    kodi.settings["show_crew"] = "false"
+    panels[0].close()
+    _press(c, kodi, controller, monkeypatch)
+    assert panels[1].result["crew"] == []
+
+
+def test_missing_photos_are_step_one_then_the_same_bar_matches(service, kodi, controller, panels, monkeypatch):
+    c, clock = service, [100.0]
+    _session(c, crew=CREW)  # an engine-v15 session: nine photos still to fetch
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    spawned = []
+    monkeypatch.setattr(c, "_spawn", lambda kind, generation, path, payload: spawned.append((kind, path)), raising=False)
+    kodi.true |= {"VideoPlayer.IsFullscreen", "Player.Paused"}
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(controller, "capture_video", lambda: (b"\0" * 16, 2, 2))
+    monkeypatch.setattr(controller, "current_media", lambda **_: {"title": "Film"})
+    monkeypatch.setattr(controller, "playback_position", lambda: 1.0)
+    monkeypatch.setattr(controller, "video_color", lambda: "sdr")
+    c.manual_trigger()
+    panel, g = panels[0], c.generation
+    assert spawned == [("gallery", "/api/v1/media/k1/gallery")]  # a quick look before the faces
+    feed(c, ("gallery", g, {"gallery_ready": 6, "gallery_queued": 3}, None))
+    assert panel.result["analysing"]["text"] == "1/2 Getting cast photos \u00b7 6 of 9"
+    c._analysing_tick()
+    assert panel.progress[-1] == pytest.approx(6 / 9.0)
+    clock[0] += 0.6
+    c._analysing_tick()
+    assert spawned[-1] == ("gallery", "/api/v1/media/k1/gallery") and len(spawned) == 2
+    feed(c, ("gallery", g, {"gallery_ready": 9, "gallery_queued": 0}, None))
+    assert spawned[-1] == ("xray", "/api/v1/xray/frame")
+    assert panel.result["analysing"]["text"] == "2/2 Reading picture\u2026" and panel.progress[-1] == 0.0  # from the start
+    c._progress = {"generation": g, "engine": (0.45, 0.6, clock[0]), "portraits": None, "step": ("matching", 1, 3)}
+    c._analysing_tick()
+    assert panel.result["analysing"]["text"] == "2/2 Matching faces \u00b7 2 of 3"
+    feed(c, ("xray", g, {"people": [{"name": "A"}], "crew": CREW, "gallery_ready": 9, "gallery_queued": 0}, None))
+    assert panel.view == "strip" and panel.result["people"] == [{"name": "A"}] and len(panels) == 1  # same dock
+
+
+def test_photos_in_by_the_press_mean_one_step_without_a_counter(service, kodi, controller, panels, monkeypatch):
+    c, clock = service, [100.0]
+    _session(c, crew=CREW)
+    spawned = _press_recording(c, kodi, controller, monkeypatch, clock)
+    c._dispatch()
+    feed(c, ("gallery", c.generation, {"gallery_ready": 9, "gallery_queued": 0}, None))
+    assert spawned[-1][0] == "xray" and c._analysing["steps"] == 1
+    assert not panels[0].result["analysing"]["text"].startswith(("1/2", "2/2"))
+
+
+def test_an_answer_short_of_photos_waits_and_offers_show_now(service, kodi, controller, panels, monkeypatch):
+    c, clock = service, [100.0]
+    _session(c, crew=CREW, gallery_queued=0)
+    spawned = _press_recording(c, kodi, controller, monkeypatch, clock)
+    g = c.generation
+    feed(c, ("xray", g, {"people": [{"name": "B"}], "gallery_ready": 5, "gallery_queued": 4}, None))
+    panel = panels[0]
+    assert panel.view == "analysing" and panel.show_now
+    assert panel.result["analysing"]["text"] == "1/2 Getting cast photos \u00b7 5 of 9"
+    panel.on_show_now()
+    assert panel.view == "strip" and panel.result["people"] == [{"name": "B"}]
+
+
+def test_an_engine_before_15_asks_again_every_few_seconds(service, kodi, controller, panels, monkeypatch):
+    c, clock = service, [100.0]
+    _session(c)  # no crew in the answer: an older engine, no /gallery
+    spawned = _press_recording(c, kodi, controller, monkeypatch, clock)
+    c._dispatch()
+    assert spawned == [("xray", c.generation, "/api/v1/xray/frame")]
+    g = c.generation
+    feed(c, ("xray", g, {"people": [], "gallery_ready": 3, "gallery_queued": 9}, None))
+    assert panels[0].result["analysing"]["text"] == "Getting cast photos \u00b7 3 of 12"
+    clock[0] += 3.1
+    c._analysing_tick()
+    assert spawned[-1] == ("xray", g, "/api/v1/xray/frame") and len(spawned) == 2
+    feed(c, ("xray", g, {"people": [{"name": "A"}], "gallery_ready": 12, "gallery_queued": 0}, None))
+    assert panels[0].view == "strip" and panels[0].result["people"] == [{"name": "A"}]
+
+
+def test_back_while_photos_come_drops_every_late_answer(service, kodi, controller, panels, monkeypatch):
+    c, clock = service, [100.0]
+    _session(c, crew=CREW)
+    spawned = _press_recording(c, kodi, controller, monkeypatch, clock)
+    c._dispatch()
+    g = c.generation
+    panels[0].cancelled = True
+    panels[0].close()
+    feed(c, ("gallery", g, {"gallery_ready": 9, "gallery_queued": 0}, None))
+    assert [s for s in spawned if s[0] == "xray"] == [] and c.overlay is None
+
+
+@pytest.mark.parametrize("step, steps, video, text", [
+    (("reading", 0, 0), 1, False, "Reading picture\u2026"),
+    (("reading", 0, 0), 1, True, "Reading frame from video file\u2026"),
+    (("detecting", 0, 0), 2, False, "2/2 Finding faces\u2026"),
+    (("matching", 0, 3), 1, False, "Matching faces \u00b7 1 of 3"),
+    (("done", 3, 3), 1, False, "Matching faces \u00b7 3 of 3"),
+    (("matching", 0, 0), 1, False, None),
+])
+def test_the_status_line_says_the_engines_real_step(service, step, steps, video, text):
+    c = service
+    state = {"generation": 4, "steps": steps, "endpoint": "/api/v1/xray/video" if video else "/api/v1/xray/frame"}
+    c._progress = {"generation": 4, "step": step}
+    assert c._match_text(state) == text
+
+
+def test_x_ray_never_uses_kodi_toasts():
+    root = os.path.join(os.path.dirname(__file__), "..", "script.kodi.xray")
+    for folder, _dirs, files in os.walk(root):
+        for name in files:
+            if name.endswith(".py"):
+                text = open(os.path.join(folder, name), encoding="utf-8").read()
+                assert ".notification(" not in text and "Notification(" not in text, name
 
 
 def test_open_panel_waits_in_short_slices_so_keys_land_sooner(controller):
@@ -620,7 +822,7 @@ def test_open_panel_waits_in_short_slices_so_keys_land_sooner(controller):
 
     assert controller._wait(Monitor(), False) is False and waits == [0.1]
     waits.clear()
-    assert controller._wait(Monitor(), True) is False and waits == [0.02] * 5
+    assert controller._wait(Monitor(), True) is False and waits == [0.02] * 2  # a step every 40 ms
 
 
 # -- storage: clear saved data / remove the engine -----------------------------------
@@ -765,7 +967,7 @@ def test_known_for_title_opens_the_extras_page_of_the_chosen_add_on(service, kod
     assert opened == ["plugin://plugin.video.themoviedb.helper/?info=details&tmdb_type=tv&tmdb_id=4"]
     kodi.settings["person_page"] = "library"
     c.open_title("movie", 76203, "12 Years a Slave", 2013)
-    assert kodi.toasts == ["12 Years a Slave isn\u2019t in your library"]
+    assert c.told == ["12 Years a Slave isn\u2019t in your library"] and kodi.toasts == []
 
 
 def test_person_info_asks_the_engine_without_the_title_playing(service, kodi, monkeypatch):
@@ -841,14 +1043,17 @@ def test_settings_saved_after_kodi_started_reach_the_panel(service, kodi, monkey
 def updater(kodi, monkeypatch):
     """Check for Updates with Kodi's dialogs, builtins and JSON-RPC recorded."""
     updates = importlib.import_module("resources.lib.updates")
-    seen = {"ok": [], "builtins": [], "served": b"", "mode": 0}
+    seen = {"ok": [], "builtins": [], "served": b"", "mode": 0, "viewer": [], "log": CHANGELOG}
     xbmc, xbmcgui, xbmcaddon = (sys.modules[n] for n in ("xbmc", "xbmcgui", "xbmcaddon"))
     monkeypatch.setattr(xbmcgui.Dialog, "ok", lambda self, _h, text: seen["ok"].append(text), raising=False)
+    monkeypatch.setattr(xbmcgui.Dialog, "textviewer", lambda self, head, text: seen["viewer"].append((head, text)),
+                        raising=False)
     monkeypatch.setattr(xbmc, "executebuiltin", lambda command, *_: seen["builtins"].append(command))
     monkeypatch.setattr(xbmc, "executeJSONRPC",
                         lambda *_: json.dumps({"result": {"value": seen["mode"]}}))
     monkeypatch.setattr(xbmcaddon.Addon, "getAddonInfo",
-                        lambda self, key: "0.9.14" if key == "version" else "", raising=False)
+                        lambda self, key: "0.9.14" if key == "version" else ADDON_DIR if key == "path" else "",
+                        raising=False)
 
     class Response(io.BytesIO):
         def __enter__(self):
@@ -858,10 +1063,10 @@ def updater(kodi, monkeypatch):
             return False
 
     def urlopen(request, timeout=0):
-        assert request.full_url == updates.ADDONS_XML and timeout
-        if seen["served"] is None:
+        assert request.full_url in (updates.ADDONS_XML, updates.CHANGELOG_URL) and timeout
+        if seen["served"] is None or (request.full_url == updates.CHANGELOG_URL and seen["log"] is None):
             raise OSError("offline")
-        return Response(seen["served"])
+        return Response(seen["served"] if request.full_url == updates.ADDONS_XML else seen["log"].encode())
 
     monkeypatch.setattr(updates.urllib.request, "urlopen", urlopen)
     kodi.true.add("System.HasAddon(repository.kodi-xray)")
@@ -874,10 +1079,59 @@ def served(version):
             '<addon id="script.kodi.xray" name="Kodi X-Ray" version="{}"/></addons>'.format(version)).encode()
 
 
-def test_check_for_updates_up_to_date_asks_kodi_nothing(updater):
+ADDON_DIR = os.path.join(os.path.dirname(__file__), os.pardir, "script.kodi.xray")
+CHANGELOG = """# Changelog
+
+Intro.
+
+## Add-on 0.10.0, engine 20
+
+- **Big change.** Wrapped
+  on two lines, with *Italic* and `code`.
+
+## Windows server 9
+
+- Server note.
+
+## Add-on 0.9.15
+
+- Fifteen.
+
+## Add-on 0.9.14
+
+- Fourteen.
+"""
+
+
+def test_the_add_on_ships_the_changelog_as_released():
+    """Owner, 2026-12-12: the changelog in the add-on too; changelog.txt is CHANGELOG.md."""
+    root = os.path.join(os.path.dirname(__file__), os.pardir, os.pardir)
+    with open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8") as md, \
+            open(os.path.join(ADDON_DIR, "changelog.txt"), encoding="utf-8") as txt:
+        assert md.read() == txt.read(), "copy CHANGELOG.md to kodi-addon/script.kodi.xray/changelog.txt"
+
+
+def test_changelog_text_for_kodi(updater):
+    updates = updater["updates"]
+    text = updates.changelog_text(CHANGELOG, newer_than="0.9.14")
+    assert text.startswith("[B]Add-on 0.10.0, engine 20[/B]\n\u2022 [B]Big change.[/B] Wrapped on two lines")
+    assert "[I]Italic[/I] and code." in text and "Server note." in text and "Fifteen." in text
+    assert "Fourteen" not in text and "Intro" not in text
+    assert "Fourteen" in updates.changelog_text(CHANGELOG)
+    # up to date with 0.9.15: nothing of 0.10.0 (CB1, 2026-12-12: newer files copied by hand
+    # under an older addon.xml showed the next version's news as "up to date")
+    upto = updates.changelog_text(CHANGELOG, up_to="0.9.15")
+    assert upto.startswith("[B]Add-on 0.9.15[/B]") and "Fourteen." in upto and "Big change" not in upto
+
+
+def test_check_for_updates_up_to_date_shows_the_changelog(updater, monkeypatch):
     updater["served"] = served("0.9.14")
+    monkeypatch.setattr(updater["updates"], "local_changelog", lambda: CHANGELOG)  # the add-on's own copy
     assert updater["updates"].run() is False
-    assert updater["ok"] == ["Kodi X-Ray is up to date (0.9.14)."] and updater["builtins"] == []
+    head, text = updater["viewer"][0]
+    assert "0.9.14 is up to date" in head and "Changelog" in head
+    assert text.startswith("[B]Add-on 0.9.14[/B]") and "Big change" not in text  # nothing newer than installed
+    assert updater["ok"] == [] and updater["builtins"] == []
     updater["served"] = served("0.9.9")  # an older listing (Kodi's cache, a slow CDN) is never a "downgrade"
     assert updater["updates"].run() is False and updater["builtins"] == []
 
@@ -887,6 +1141,21 @@ def test_check_for_updates_lets_kodi_install_a_newer_version(updater):
     assert updater["updates"].run() is True  # the menu closes while Kodi replaces the add-on
     assert updater["builtins"] == ["UpdateAddonRepos"]
     assert "0.9.15 is available (you have 0.9.14)" in updater["ok"][0] and "normally installs it" in updater["ok"][0] and "choose Update" in updater["ok"][0]
+    head, text = updater["viewer"][0]  # what changed since the installed version, from GitHub
+    assert head == "Kodi X-Ray 0.9.15 \u00b7 What\u2019s New"
+    assert "Fifteen." in text and "Big change." in text and "Fourteen" not in text
+
+
+def test_the_shipped_changelog_reads_from_its_own_version(updater):
+    updates = updater["updates"]
+    text = updates.changelog_text(updates.local_changelog(), up_to="1.0.7")
+    assert text.startswith("[B]Add-on 1.0.7")
+
+
+def test_check_for_updates_without_github_shows_the_add_ons_own_changelog(updater):
+    updater["served"], updater["log"] = served("9.0"), None
+    assert updater["updates"].run() is True and updater["builtins"] == ["UpdateAddonRepos"]
+    assert updater["viewer"][0][1].startswith("[B]Add-on 1.0.7")
 
 
 def test_check_for_updates_with_notify_only_says_where_to_update(updater):
@@ -909,7 +1178,7 @@ def test_start_page_fits_without_scrolling(kodi):
     home = importlib.import_module("resources.lib.home")
     rows = home.menu_rows(None, "Ready", "F4", "120 MB", "0.9.16")
     assert len(rows) == home.MENU_ROWS == 5
-    assert [r[1] for r in rows] == ["Status", "How to Use X-Ray", "Settings", "Storage", "Check for Updates"]
+    assert [r[1] for r in rows] == ["Status", "How to Use X-Ray", "Settings", "Storage", "Check for Updates and See Changelog"]
     assert rows[1][2] == "Press F4 while a video plays." and "0.9.16" in rows[4][2]
     rows = home.menu_rows("key", "Add your TMDb key.", None, "", "0.9.16")
     assert rows[0][:2] == ("setup", "Finish Setup") and "Settings \u2192 Playback" in rows[1][2]
@@ -1199,3 +1468,20 @@ def test_colour_buttons_are_the_panels_while_open_or_analysing(service, controll
     c.overlay = None
     c._sync_panel_keys()
     assert seen == [False, True, False]
+
+
+def test_the_bar_follows_the_engine_steps_and_then_the_photos(service, kodi, controller, panels, monkeypatch):
+    c = service
+    clock = [100.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    _press(c, kodi, controller, monkeypatch)
+    state = c._analysing
+    c._progress = {"generation": state["generation"], "engine": (0.45, 0.71, clock[0]), "portraits": None}
+    first = c._bar_fraction(state, clock[0])
+    assert first == pytest.approx(0.9 * 0.45)  # the real step, at once
+    clock[0] += 60
+    assert 0.9 * 0.45 < c._bar_fraction(state, clock[0]) < 0.9 * 0.71 + 1e-9  # never past the step's end
+    c._progress["engine"] = (0.15, 0.45, clock[0])  # a late, older answer: the bar never goes back
+    assert c._bar_fraction(state, clock[0]) >= 0.9 * 0.45
+    c._progress["portraits"] = (1, 2)
+    assert c._bar_fraction(state, clock[0]) == pytest.approx(0.95)

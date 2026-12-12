@@ -225,6 +225,11 @@ class Database:
                 (json.dumps(crew), media_id),
             )
 
+    def media_id(self, media_key: str) -> int | None:
+        with self.connect() as connection:
+            row = connection.execute("SELECT id FROM media WHERE media_key=?", (media_key,)).fetchone()
+        return int(row[0]) if row else None
+
     def media_crew(self, media_id: int) -> list[dict[str, Any]] | None:
         """Stored directors/writers, or None when they were never looked up."""
         with self.connect() as connection:
@@ -327,6 +332,14 @@ class Database:
                     (time.time(), row["id"]),
                 )
             return row
+
+    def release_gallery_job(self, job_id: int) -> None:
+        """A claimed job put back untouched (its person is being fetched for another title)."""
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE gallery_jobs SET state='queued',attempts=MAX(0,attempts-1) WHERE id=? AND state='running'",
+                (job_id,),
+            )
 
     def person_checked_since(self, person_id: int, job_id: int, since: float) -> bool:
         """Another title's photo job for this person finished after `since`."""

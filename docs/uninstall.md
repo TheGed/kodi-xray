@@ -1,5 +1,11 @@
 # Uninstall and rollback
 
+This page records upstream Proxmox LXC rollback. For current servers, see the
+[Docker removal instructions](install.md#option-a-docker-compose-linux-server-nas-proxmox-vm)
+or [Windows uninstall instructions](install.md#option-c-windows-pc). To remove
+the downloaded engine, open **Storage → Remove face engine** on the
+[Kodi X-Ray start page](kodi-addon.md#the-start-page).
+
 Application-only removal keeps the dedicated CT and media intact:
 
 ```bash

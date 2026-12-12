@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <settings version="1">
   <section id="script.kodi.xray">
-    <!-- Levels: 0 basic, 1 standard (Kodi's default view), 2 advanced, 4 hidden. -->
+    <!-- Levels: 0 basic, 1 standard (Kodi's default view), 2 advanced, 4 hidden.
+         Advanced is only for settings that can stop X-Ray working when changed blindly. -->
     <category id="general" label="32091">
       <group id="1" label="32083">
         <setting id="engine_mode" type="string" label="32060" help="32061">
@@ -10,7 +11,7 @@
           <constraints><options><option label="32062">internal</option><option label="32063">external</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
-        <!-- The server settings sit in the same group as engine_mode: Kodi 22 does not show a
+        <!-- The server and engine settings sit in the same group as engine_mode: Kodi 22 does not show a
              group that was empty when the dialog opened (seen on Windows, 2026-12-12). -->
         <setting id="backend_url" type="string" label="32002" help="32003">
           <level>0</level>
@@ -51,12 +52,6 @@
           <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
           <control type="toggle"/>
         </setting>
-        <setting id="clear_data" type="action" label="32139" help="32140">
-          <level>0</level>
-          <data>RunScript(script.kodi.xray,clear_data)</data>
-          <constraints><allowempty>true</allowempty></constraints>
-          <control type="button" format="action"><close>true</close></control>
-        </setting>
         <setting id="remove_engine" type="action" label="32141" help="32142">
           <level>1</level>
           <data>RunScript(script.kodi.xray,remove_engine)</data>
@@ -79,7 +74,24 @@
           <control type="edit" format="integer"><heading>32068</heading></control>
         </setting>
       </group>
-      <group id="2" label="32093">
+      <group id="2" label="32161">
+        <setting id="clear_data" type="action" label="32139" help="32140">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,clear_data)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
+        <setting id="portrait_cache_max" type="integer" label="32052" help="32053">
+          <level>1</level>
+          <default>100</default>
+          <constraints><minimum>10</minimum><step>10</step><maximum>2000</maximum></constraints>
+          <control type="slider" format="integer"><popup>false</popup></control>
+        </setting>
+      </group>
+      <group id="3" label="32162">
+        <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>1</level><default>false</default><control type="toggle"/></setting>
+      </group>
+      <group id="4" label="32093">
         <setting id="style_migrated" type="boolean" label="32005"><level>4</level><default>false</default><control type="toggle"/></setting>
         <setting id="default_key_done" type="boolean" label="32005">
           <level>4</level>
@@ -89,7 +101,15 @@
       </group>
     </category>
     <category id="behavior" label="32092">
-      <group id="1" label="32084">
+      <group id="1" label="32154">
+        <setting id="frame_source" type="string" label="32013" help="32090">
+          <level>0</level>
+          <default>screen</default>
+          <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+      </group>
+      <group id="2" label="32155">
         <setting id="key_name" type="string" label="32106" help="32107">
           <level>0</level>
           <default>F5</default>
@@ -103,6 +123,19 @@
           <constraints><allowempty>true</allowempty></constraints>
           <control type="button" format="action"><close>true</close></control>
         </setting>
+        <setting id="auto_pause" type="boolean" label="32011" help="32085">
+          <level>1</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="pause_debounce_ms" type="integer" label="32012" help="32097">
+          <level>1</level>
+          <default>350</default>
+          <dependencies><dependency type="visible" setting="auto_pause">true</dependency></dependencies>
+          <control type="edit" format="integer"><heading>32012</heading></control>
+        </setting>
+      </group>
+      <group id="3" label="32156">
         <setting id="style_button_name" type="string" label="32121" help="32122">
           <level>0</level>
           <default>Menu</default>
@@ -131,6 +164,14 @@
           <control type="button" format="action"><close>true</close></control>
         </setting>
         <setting id="score_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
+        <setting id="shortcut_keys" type="string" label="32143" help="32144">
+          <level>0</level>
+          <default>fkeys</default>
+          <constraints><options><option label="32145">fkeys</option><option label="32146">colours</option></options></constraints>
+          <control type="list" format="string"/>
+        </setting>
+      </group>
+      <group id="4" label="32157">
         <setting id="info_first" type="string" label="32149" help="32150">
           <level>0</level>
           <default>off</default>
@@ -150,38 +191,14 @@
           <dependencies><dependency type="visible" setting="person_page">auto</dependency></dependencies>
           <control type="list" format="string"/>
         </setting>
-        <setting id="auto_pause" type="boolean" label="32011" help="32085">
-          <level>1</level>
-          <default>false</default>
-          <control type="toggle"/>
-        </setting>
-        <setting id="pause_debounce_ms" type="integer" label="32012" help="32097">
-          <level>2</level>
-          <default>350</default>
-          <dependencies><dependency type="visible" setting="auto_pause">true</dependency></dependencies>
-          <control type="edit" format="integer"><heading>32012</heading></control>
-        </setting>
       </group>
     </category>
     <category id="display" label="32087">
-      <group id="1" label="32094">
+      <group id="1" label="32158">
         <setting id="panel_style" type="string" label="32109" help="32110">
           <level>0</level>
           <default>bottom</default>
           <constraints><options><option label="32027">bottom</option><option label="32026">faces</option></options></constraints>
-          <control type="list" format="string"/>
-        </setting>
-        <setting id="match_score" type="string" label="32112" help="32113">
-          <level>0</level>
-          <default>percentage</default>
-          <constraints><options><option label="32114">percentage</option><option label="32115">statistics</option></options></constraints>
-          <control type="list" format="string"/>
-        </setting>
-        <setting id="show_score" type="boolean" label="32135" help="32136"><level>0</level><default>true</default><control type="toggle"/></setting>
-        <setting id="shortcut_keys" type="string" label="32143" help="32144">
-          <level>0</level>
-          <default>fkeys</default>
-          <constraints><options><option label="32145">fkeys</option><option label="32146">colours</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
         <setting id="panel_opacity" type="integer" label="32127" help="32128">
@@ -203,30 +220,23 @@
           </constraints>
           <control type="list" format="string"/>
         </setting>
-        <setting id="face_outlines" type="boolean" label="32032" help="32117"><level>1</level><default>false</default><control type="toggle"/></setting>
-        <setting id="show_actor" type="boolean" label="32028" help="32098"><level>4</level><default>true</default><control type="toggle"/></setting>
+      </group>
+      <group id="2" label="32159">
         <setting id="show_character" type="boolean" label="32029" help="32099"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_portrait" type="boolean" label="32030" help="32100"><level>0</level><default>true</default><control type="toggle"/></setting>
         <setting id="show_crew" type="boolean" label="32034" help="32101"><level>0</level><default>true</default><control type="toggle"/></setting>
-        <setting id="progress_toasts" type="boolean" label="32137" help="32138"><level>0</level><default>true</default><control type="toggle"/></setting>
-        <setting id="show_unknown" type="boolean" label="32031" help="32089"><level>1</level><default>false</default><control type="toggle"/></setting>
-        <setting id="portrait_cache_max" type="integer" label="32052" help="32053">
-          <level>2</level>
-          <default>100</default>
-          <constraints><minimum>10</minimum><step>10</step><maximum>2000</maximum></constraints>
-          <control type="slider" format="integer"><popup>false</popup></control>
-        </setting>
+        <setting id="show_actor" type="boolean" label="32028" help="32098"><level>4</level><default>true</default><control type="toggle"/></setting>
       </group>
-    </category>
-    <category id="advanced" label="32082">
-      <group id="1" label="32095">
-        <setting id="frame_source" type="string" label="32013" help="32090">
-          <level>2</level>
-          <default>screen</default>
-          <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
+      <group id="3" label="32160">
+        <setting id="show_score" type="boolean" label="32135" help="32136"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="match_score" type="string" label="32112" help="32113">
+          <level>0</level>
+          <default>percentage</default>
+          <constraints><options><option label="32114">percentage</option><option label="32115">statistics</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
-        <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>2</level><default>false</default><control type="toggle"/></setting>
+        <setting id="face_outlines" type="boolean" label="32032" help="32117"><level>1</level><default>false</default><control type="toggle"/></setting>
+        <setting id="show_unknown" type="boolean" label="32031" help="32089"><level>1</level><default>false</default><control type="toggle"/></setting>
       </group>
     </category>
   </section>

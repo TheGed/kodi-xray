@@ -24,6 +24,7 @@ def _stopping():
 
 
 PANEL_PROPERTY = "XRay.Panel"  # Home property: the token of the panel that may be seen
+FOCUS_PROPERTY = "XRay.Focus"  # Home property: which target's focus frame and fill show
 _ABANDONED = []                 # key dialogs Kodi could not close in time (see OverlayWindow.abort)
 _TOKENS = itertools.count(1)
 
@@ -155,6 +156,31 @@ class OverlayWindow:
     _recording = None
     _pending = None
     _pending_focus = None
+    _draw_no = 0
+    _conditions = None   # control -> its own visibility condition (focus frames and fills)
+    _reveal = None       # (control, colour): hidden focus controls get their colour once hidden
+
+    def _focus_value(self, index):
+        return "{}-{}-{}".format(self.token, self._draw_no, index)
+
+    def _focus_condition(self, index):
+        return "{} + String.IsEqual(Window(Home).Property({}),{})".format(
+            self._visible, FOCUS_PROPERTY, self._focus_value(index))
+
+    def _focus_control(self, x, y, w, h, color, index):
+        """A focus edge or fill of target `index`, drawn with the rest and shown only while that
+        target has the focus: a move is one Home property, every control of both targets changes
+        in the same frame (owner, 2026-12-12: the frame broke up crossing to the crew, as the four
+        edges moved and resized one Kodi call, one frame, at a time). Added transparent, coloured
+        once its condition hides it: never a flash of every frame at once."""
+        control = xbmcgui.ControlImage(x, y, max(1, w), max(1, h), self.white_texture, colorDiffuse="00FFFFFF")
+        if self._conditions is None:
+            self._conditions = {}
+        if self._reveal is None:
+            self._reveal = []
+        self._conditions[control] = self._focus_condition(index)
+        self._reveal.append((control, color))
+        return self._add(control)
 
     def _add(self, control):
         if self._recording is not None:
@@ -163,6 +189,69 @@ class OverlayWindow:
             self._pending = []
         self._pending.append(control)  # added in one batch by _commit
         return control
+
+    # -- one dock from the X-Ray press to the answer (owner, 2026-12-12): every control of a draw
+    # is kept under its place; the answer's draw takes over the loading dock's controls that sit
+    # in the same place (text, colour and width changed in place), so nothing on screen is drawn
+    # again. Only new things are added and only what the answer has no use for goes.
+    _keyed = None
+    _adopt = None
+    kept = 0                          # controls taken over by the last answer (tests, the log)
+
+    def _keep(self, key, control, state):
+        if self._keyed is None:
+            self._keyed = {}
+        self._keyed.setdefault(key, []).append((control, state))
+
+    def _take(self, key):
+        """A control of the loading dock in this place, now part of this draw; None if none."""
+        found = (self._adopt or {}).get(key)
+        if not found:
+            return None
+        control, state = found.pop(0)
+        stale = getattr(self, "_stale", None) or []
+        if control in stale:
+            stale.remove(control)
+        self.dynamic_controls.append(control)
+        self.kept += 1
+        return control, state
+
+    def _label_control(self, x, y, w, h, text, font, color, align):
+        key = ("label", x, y, h, align)
+        taken = self._take(key)
+        if taken is not None:
+            control, state = taken
+            try:
+                if (state["text"], state["font"], state["color"]) != (text, font, color):
+                    control.setLabel(text, font, color)
+                if state["w"] != w:
+                    control.setWidth(w)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+            self._keep(key, control, {"text": text, "font": font, "color": color, "w": w})
+            return control
+        control = xbmcgui.ControlLabel(x, y, w, h, text, font=font, textColor=color, alignment=align)
+        self._keep(key, control, {"text": text, "font": font, "color": color, "w": w})
+        return self._add(control)
+
+    def _image_control(self, x, y, w, h, source, color, aspect=0):
+        key = ("image", x, y, w, h, source)
+        taken = self._take(key)
+        if taken is not None:
+            control, state = taken
+            if state["color"] != color:
+                try:
+                    control.setColorDiffuse(color)
+                except (AttributeError, RuntimeError):
+                    pass
+            self._keep(key, control, {"color": color})
+            return control
+        if aspect:
+            control = xbmcgui.ControlImage(x, y, w, h, source, aspectRatio=aspect, colorDiffuse=color)
+        else:
+            control = xbmcgui.ControlImage(x, y, w, h, source, colorDiffuse=color)
+        self._keep(key, control, {"color": color})
+        return self._add(control)
 
     def _remove(self, controls):
         if not controls:
@@ -198,13 +287,20 @@ class OverlayWindow:
             # Shown only while the Home property holds this panel's token, so an abort can hide
             # everything with one posted ClearProperty (about 40 ms for 120 controls on CB1).
             added = time.monotonic()
+            conditions = self._conditions or {}
             for control in self.dynamic_controls[start:]:
                 try:
-                    control.setVisibleCondition(self._visible)
+                    control.setVisibleCondition(conditions.get(control, self._visible))
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+            for control, color in self._reveal or []:
+                try:
+                    control.setColorDiffuse(color)
                 except (AttributeError, RuntimeError, TypeError):
                     pass
             xbmc.log("Kodi X-Ray: drew {} controls: add {:.0f} ms, visibility {:.0f} ms".format(
                 len(pending), (added - began) * 1000, (time.monotonic() - added) * 1000), xbmc.LOGDEBUG)
+        self._conditions, self._reveal = {}, []
         focus, self._pending_focus = self._pending_focus, None
         if focus is not None:
             self._select(focus)
@@ -237,6 +333,10 @@ class OverlayWindow:
                 dialog.close()
             except BaseException:
                 pass
+        try:
+            self._drop_notice()
+        except BaseException:
+            pass
         try:
             self._clear(now=True)
         except BaseException:
@@ -294,19 +394,21 @@ class OverlayWindow:
         self._people, self._unknown = people, unknown
         self._pages = {"cast": 0, "crew": 0}
         self._sections = {}
-        # Computed once per render: drawing and the Style key use the same answers.
-        self._faces_top = self._faces_dock_goes_up()
+        # Computed once per render: drawing and the Style key use the same answers. A panel that
+        # opened as the loading dock stays at the bottom, where that dock was (no jump).
+        down = getattr(self, "_stay_down", False)
+        self._faces_top = False if down else self._faces_dock_goes_up()
         self._face_cards = self._place_cards()
-        self._bottom_shift = self._bottom_dock_shift()
+        self._bottom_shift = 0 if down else self._bottom_dock_shift()
         style = self.settings.get("panel_style", "bottom")
         if style not in self.STYLES:
             style = "bottom"  # "compact" (removed) or anything unknown
         if style == "faces" and self._face_cards is None:
             style = "bottom"  # whole frame falls back, never a mix
         self.style = style
-        if self.result.get("loading"):
-            self.view = "loading"
-            self._draw_loading()
+        if self.result.get("analysing"):
+            self.view = "analysing"
+            self._draw_analysing()
             return
         self.view = "strip"
         self._draw_strip(focus=None)
@@ -319,36 +421,307 @@ class OverlayWindow:
             return (0, rect[0] + rect[2] / 2.0, rect[1]) if rect else (1, 0, 0)
         return sorted(people, key=key)
 
-    # -- loading: cast photos still on their way (F5 pressed early) ----------
-    L_TOP = 936
+    # -- the dock while X-Ray works, from the press until the answer (owner, 2026-12-12) --------
+    # Drawn at once in the place and shape the answer will have: the backdrop, X-RAY, Back, the
+    # Play box where it will stay, the rule and the crew (from the session start). The body holds
+    # one status line and one bar; the answer's cards are then added into the same dock.
+    cancelled = False
+    _prelim = False
+    STATUS_FONT, ADVICE_FONT, SHOW_NOW_FONT = "font12", "font10", "font10"
+    BAR_H = 8
+    SHOW_NOW = "OK: Show Now"
 
-    def _draw_loading(self):
-        """A slim panel instead of an incomplete answer: how many cast photos are ready, a bar,
-        and what OK and Back do. The controller asks again until every photo is in."""
-        b = self.BOTTOM
-        label, block = self._helpers(0)[2], self._helpers(0)[3]
-        ready, queued = self.result["loading"]
-        total = max(1, ready + queued)
-        top = self.L_TOP
-        block(0, top, 1920, 1080 - top, self._backdrop_colour())
-        label(72, top + 22, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
-        label(200, top + 22, 1000, 36, "Getting cast photos: {} of {} ready".format(ready, total), "font12",
-              b["primary"], exact=True)
-        label(744, top + 22, 1104, 36, "OK: Show Now \u00b7 Back: Close", self.B_SMALL, b["secondary"], self.RIGHT)
-        bar_w = 1776
-        block(72, top + 84, bar_w, 8, b["card"])
-        block(72, top + 84, max(8, int(bar_w * ready / float(total))), 8, b["focus"])
-        label(72, top + 100, 1776, 30, "The panel opens by itself when they are ready.", self.B_SMALL,
-              b["secondary"], exact=True)
+    def _draw_analysing(self):
+        style = self.settings.get("panel_style", "bottom")
+        self.style = style if style in self.STYLES else "bottom"
+        self._prelim, self._back_label = True, None
+        try:
+            self._draw_strip(focus=None, commit=False)
+        finally:
+            self._prelim = False
+        self.selectables, self.click_extras, self.frame = [], [], []  # keys only: Back, OK, Play
+        self._pending_focus = None
+        self._draw_body()
         self._commit()
 
-    def update_loading(self, ready, queued):
-        """New progress from the controller's next look."""
-        if self.closed or self.view != "loading":
+    def _draw_body(self):
+        b = self.BOTTOM
+        label, block = self._helpers(0)[2], self._helpers(0)[3]
+        body = self._body
+        state = self.result["analysing"]
+        x, y, w = body["x"], body["y"], body["w"]
+        self._status = label(x, y, w, 36, state.get("text") or "", self.STATUS_FONT, b["primary"], exact=True)
+        self._status_state = (state.get("text") or "", self.STATUS_FONT, b["primary"])
+        self._track = block(x, y + body["bar"], w, self.BAR_H, b["card"])
+        self._fill_w = self._bar_w(state.get("progress", 0.0))
+        self._fill = block(x, y + body["bar"], self._fill_w, self.BAR_H, b["focus"])
+        self._show_now = None  # the keys label at the right end of the status line
+        self._advice = []
+        self._update_keys(commit=False)
+
+    def _bar_w(self, fraction):
+        return max(self.BAR_H, int(self._body["w"] * min(1.0, max(0.0, fraction))))
+
+    def _x(self, value):
+        return int(round(value * self._size[0] / 1920.0))
+
+    def _analysing_open(self):
+        return not self.closed and self.view == "analysing" and not _stopping()
+
+    def set_progress(self, fraction):
+        """Moves the bar: one control gets a new width, only when it changes by a pixel."""
+        if not self._analysing_open() or self.result["analysing"].get("error"):
             return
-        self.result["loading"] = (ready, queued)
+        self.result["analysing"]["progress"] = fraction
+        width = self._bar_w(fraction)
+        if width == self._fill_w or self._x(width) == self._x(self._fill_w):
+            return
+        self._fill_w = width
+        try:
+            self._fill.setWidth(max(1, self._x(width)))
+        except (AttributeError, RuntimeError):
+            pass
+
+    def set_status(self, text):
+        """A new step: the status line's text, nothing else."""
+        if not self._analysing_open() or self.result["analysing"].get("error"):
+            return False
+        self.result["analysing"]["text"] = text
+        self._set_label(self._status, text, self.STATUS_FONT, self.BOTTOM["primary"], "_status_state")
+        return True
+
+    def _set_label(self, control, text, font, color, attr):
+        if control is None or getattr(self, attr, None) == (text, font, color):
+            return
+        setattr(self, attr, (text, font, color))
+        self._restate(control, text=text, font=font, color=color)
+        try:
+            control.setLabel(text, font, color)
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+
+    def _restate(self, control, **changes):
+        """A control changed in place: what the answer's draw compares against changes too."""
+        for entries in (self._keyed or {}).values():
+            for kept, state in entries:
+                if kept is control:
+                    state.update(changes)
+                    return
+
+    def set_crew(self, crew):
+        """The crew came after the dock opened (a new title, X-Ray pressed right after the start;
+        CB1, 2026-12-12): it goes in now, once, while the dock has only its status line and bar,
+        so the answer later adds to it without a move. What stays in place is kept."""
+        if not self._analysing_open() or self.result["analysing"].get("error"):
+            return False
+        names = [member.get("name") for member in crew or []]
+        if names == [member.get("name") for member in self.result.get("crew") or []]:
+            return False
+        adopt = self._keyed
         self._clear()
-        self._draw_loading()
+        self._adopt, self.kept = adopt, 0
+        self.result["crew"] = list(crew or [])
+        try:
+            self._draw_analysing()
+        finally:
+            self._adopt = None
+        return True
+
+    def set_show_now(self, on):
+        """OK: Show Now at the right end of the status line while a usable answer waits."""
+        if not self._analysing_open() or self.result["analysing"].get("error"):
+            return
+        self.show_now = bool(on)
+        self._update_keys()
+
+    show_now = False
+
+    def _keys_text(self):
+        """The status line's right end: OK: Show Now while offered, and Back when the header
+        has no room for it (Faces style beside four crew)."""
+        parts = [self.SHOW_NOW] if self.show_now else []
+        if getattr(self, "_back_label", None) is None:
+            parts.append("{}: {}".format(self._back_key(), "Close" if self.result["analysing"].get("error")
+                                         else "Cancel"))
+        return self.HINT_SEP.join(parts)
+
+    def _update_keys(self, commit=True):
+        text = self._keys_text()
+        if self._show_now is None:
+            if not text:
+                return
+            body = self._body
+            label = self._helpers(0)[2]
+            self._show_now = label(body["x"], body["y"], body["w"], 36, text, self.SHOW_NOW_FONT,
+                                   self.BOTTOM["secondary"], self.RIGHT, exact=True)
+            self._show_now_state = (text, self.SHOW_NOW_FONT, self.BOTTOM["secondary"])
+            if commit:
+                self._commit()
+            return
+        self._set_label(self._show_now, text, self.SHOW_NOW_FONT, self.BOTTOM["secondary"], "_show_now_state")
+
+    def show_problem(self, message, advice=None):
+        """What went wrong, in the dock: the status line in the warning colour, the bar gone, the
+        advice below on up to two lines. Back now closes."""
+        if not self._analysing_open():
+            return False
+        state = self.result["analysing"]
+        state["error"] = message
+        b = self.BOTTOM
+        head, font, lines, advice_font = self._problem_layout(message, advice)
+        self._set_label(self._status, head, font, b["possible"], "_status_state")
+        body = self._body
+        if lines and body["advice"] < 36:  # the advice right below: the status line a little shorter
+            try:
+                self._status.setHeight(max(1, int(round(body["advice"] * self._size[1] / 1080.0))))
+            except (AttributeError, RuntimeError):
+                pass
+        for bar in (self._track, self._fill):
+            self._restate(bar, color="00FFFFFF")
+            try:
+                bar.setColorDiffuse("00FFFFFF")
+            except (AttributeError, RuntimeError):
+                pass
+        self.show_now = False
+        self._update_keys(commit=False)
+        back = getattr(self, "_back_label", None)
+        if back is not None:
+            text = "{}: Close".format(self._back_key())
+            self._set_label(back, text, self.B_SMALL, b["secondary"], "_back_state")
+            width = max(1, self._x(int(self._text_width(text, self.B_SMALL)) + 2))
+            self._restate(back, w=width)
+            try:
+                back.setWidth(width)
+            except (AttributeError, RuntimeError):
+                pass
+        label = self._helpers(0)[2]
+        top = body["y"] + body["advice"]
+        step = self._advice_step(len(lines))
+        for i, line in enumerate(lines):
+            self._advice.append(label(body["x"], top + i * step, body["w"], step, line, advice_font,
+                                      b["secondary"], exact=True))
+        self._commit()
+        return True
+
+    ADVICE_STEPS = (26,)               # the tightest advice line (font10 needs 23 px)
+
+    def _advice_step(self, lines):
+        """Advice line height: the body's own, tighter when that runs past the dock's bottom."""
+        body = self._body
+        room = body["bottom"] - (body["y"] + body["advice"])
+        for step in (body["line"], 28) + self.ADVICE_STEPS:
+            if lines * step <= room:
+                return step
+        return self.ADVICE_STEPS[-1]
+
+    def _problem_layout(self, message, advice):
+        """(status text, its font, advice lines, their font): never cut, never past the body."""
+        body = self._body
+        w = body["w"]
+        rows = max(1, (body["bottom"] - (body["y"] + body["advice"])) // self.ADVICE_STEPS[-1])
+        room = w  # the status line: what Back: Close at its right end leaves
+        if getattr(self, "_back_label", None) is None:
+            room -= int(self._text_width("{}: Close".format(self._back_key()), self.SHOW_NOW_FONT)) + 24
+        if advice is None and self._text_width(message, self.STATUS_FONT) > room:
+            for sep, keep in ((". ", "."), (": ", ""), (", ", "")):
+                head, found, rest = message.partition(sep)
+                if found and self._text_width(head + keep, self.STATUS_FONT) <= room:
+                    message, advice = head + keep, rest[:1].upper() + rest[1:]
+                    break
+        font = self.STATUS_FONT
+        if self._text_width(message, font) > room:
+            font = self.ADVICE_FONT
+        if not advice:
+            return message, font, [], self.ADVICE_FONT
+        for advice_font in (self.ADVICE_FONT, "font20_title"):
+            lines = self._wrap(advice, w, advice_font)
+            if len(lines) == 2:  # two even lines, never one word alone on the second
+                even = self._lines(advice, w, advice_font)
+                lines = even if len(even) == 2 else lines
+            if len(lines) <= rows:
+                return message, font, lines, advice_font
+        return message, font, lines[:rows], advice_font
+
+    def show_result(self, result, cast_loader=None, info_loader=None, on_title=None):
+        """The answer into the same dock: what is already on screen in the same place stays (text,
+        colour and width changed in place), the cards and buttons are added, the status line and
+        the bar go once the new controls show."""
+        if self.closed or _stopping():
+            return False
+        self.cast_loader, self.info_loader, self.on_title = cast_loader, info_loader, on_title
+        adopt = self._keyed
+        self._clear()
+        self._adopt, self.kept = adopt, 0
+        self._stay_down = True  # the dock stays where it was opened: no jump to the top
+        self.result = result
+        try:
+            self._render()
+        finally:
+            self._adopt = None
+        xbmc.log("Kodi X-Ray: answer drawn into the dock ({} controls kept)".format(self.kept), xbmc.LOGDEBUG)
+        return True
+
+    # -- a short message on the panel, never Kodi's toast (owner, 2026-12-12) -----------------
+    NOTICE_H = 52
+    _notice = None
+
+    def _panel_span(self):
+        """(top, bottom) of what the panel covers now, in design units."""
+        if self.view == "cast":
+            return self.A_TOP, 1080
+        if self.view == "info":
+            return self.I_Y, self.I_Y + self.I_H
+        if self.style == "faces" and self.view != "analysing" or (self.view == "analysing" and self.style == "faces"):
+            if getattr(self, "_faces_top", False) and self.view != "analysing":
+                crew = self.merged_crew(self.result.get("crew"))
+                return 0, self.T_FACES_H if crew else self.T_FACES_H_NO_CREW
+            return self._faces_dock_top(), 1080
+        if getattr(self, "_bottom_shift", 0) < 0:
+            return 0, self.T_CARDS_H
+        return self.B_TOP, 1080
+
+    def notice(self, text, seconds=4.0):
+        """A one-line message on a band against the panel's edge, gone after `seconds`."""
+        if self.closed or _stopping() or not text:
+            return False
+        self._drop_notice()
+        top, bottom = self._panel_span()
+        y = top - self.NOTICE_H if top >= self.NOTICE_H else bottom
+        X, Y = self._helpers(0)[0], self._helpers(0)[1]
+        b = self.BOTTOM
+        font = self.STATUS_FONT
+        for smaller in ("font12", "font10"):
+            font = smaller
+            if self._text_width(text, font) <= self.B_RIGHT - self.B_LEFT:
+                break
+        controls = [xbmcgui.ControlImage(X(0), Y(y), X(1920), Y(self.NOTICE_H) - Y(0), self.white_texture,
+                                         colorDiffuse=self._backdrop_colour()),
+                    xbmcgui.ControlLabel(X(self.B_LEFT), Y(y + 8), X(self.B_RIGHT - self.B_LEFT), Y(36) - Y(0),
+                                         text, font=font,
+                                         textColor=b["possible"], alignment=0x00000004)]
+        try:
+            self.window.addControls(controls)
+        except (AttributeError, RuntimeError, TypeError):
+            return False
+        for control in controls:
+            try:
+                control.setVisibleCondition(self._visible)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+        self._notice = (controls, time.monotonic() + seconds, text)
+        xbmc.log("Kodi X-Ray: panel says: {}".format(text), xbmc.LOGINFO)
+        return True
+
+    def _drop_notice(self):
+        notice, self._notice = self._notice, None
+        if notice:
+            self._remove(notice[0])
+
+    def animate(self):
+        """Called a few times a second while the panel is up: takes an expired notice away."""
+        notice = self._notice
+        if notice and time.monotonic() >= notice[1] and not self.closed:
+            self._drop_notice()
 
     # -- shared text helpers --------------------------------------------
     FONT_SIZES = {"font10": (23, False), "font12": (25, False), "font13": (30, False), "font14": (33, False),
@@ -498,21 +871,18 @@ class OverlayWindow:
                 if self._text_width(text, font) <= w:
                     break
                 font = smaller
-            return self._add(xbmcgui.ControlLabel(X(x), Y(y), X(w), H(h), text, font=font,
-                                                  textColor=color, alignment=align | 0x00000004))
+            return self._label_control(X(x), Y(y), X(w), H(h), text, font, color, align | 0x00000004)
 
         def block(x, y, w, h, color):
             if self._recording is not None:
                 return None
-            return self._add(xbmcgui.ControlImage(X(x), Y(y), max(1, X(w)), max(1, H(h)),
-                                                  self.white_texture, colorDiffuse=color))
+            return self._image_control(X(x), Y(y), max(1, X(w)), max(1, H(h)), self.white_texture, color)
 
         def photo(x, y, w, h, source, dim=False):
             if self._recording is not None:
                 return
             if source and self.settings.get("show_portrait"):
-                self._add(xbmcgui.ControlImage(X(x), Y(y), X(w), H(h), source, aspectRatio=1,
-                                               colorDiffuse="B3FFFFFF" if dim else "FFFFFFFF"))
+                self._image_control(X(x), Y(y), X(w), H(h), source, "B3FFFFFF" if dim else "FFFFFFFF", 1)
                 return
             block(x, y, w, h, c["tile"])
             cx = x + w // 2
@@ -525,6 +895,9 @@ class OverlayWindow:
             entry = {"kind": kind, "row": row, "col": col, "id": person_id, "fill": fill,
                      "name": name, "base": base, "x": x, "y": y, "w": w, "h": h,
                      "gui": (X(x), Y(y), X(w), H(h))}  # where a mouse click lands on it
+            if base is not None and self._recording is None:  # the focused fill, under the texts
+                entry["focus_base"] = self._focus_control(X(x), Y(y), X(w), H(h),
+                                                          focus_fill or c["card_focus"], len(self.selectables))
             if item is not None:
                 entry["item"] = item
             if focus_fill:
@@ -541,13 +914,20 @@ class OverlayWindow:
             # _commit once the controls of this draw are on the window.
             t = frame
             self._frame_color = frame_color
-            self.frame = [block(0, 0, t, t, frame_color) for _ in range(4)]
             self._frame_geometry = lambda e: [
                 (X(e["x"]), Y(e["y"]), X(e["w"]), Y(t) - Y(0)),
                 (X(e["x"]), Y(e["y"] + e["h"] - t), X(e["w"]), Y(t) - Y(0)),
                 (X(e["x"]), Y(e["y"]), X(t), Y(e["h"]) - Y(0)),
                 (X(e["x"] + e["w"] - t), Y(e["y"]), X(t), Y(e["h"]) - Y(0)),
             ]
+            for index, entry in enumerate(self.selectables):
+                # A face card's edge on the face frame takes the card's fill: one outline there.
+                joined = self.JOINED_EDGE.get(entry.get("attach"))
+                entry["frame"] = [
+                    self._focus_control(x, y, w, h, entry.get("focus_fill") if edge == joined and entry.get(
+                        "focus_fill") else frame_color, index)
+                    for edge, (x, y, w, h) in enumerate(self._frame_geometry(entry))]
+            self.frame = []
             self.selected = 0
             self._pending_focus = focus_index
 
@@ -568,6 +948,9 @@ class OverlayWindow:
         self.click_extras = []
         self.frame = []
         self._pending, self._pending_focus = [], None
+        self._keyed = {}
+        self._draw_no += 1  # focus values of the old draw never match the new one's
+        self._conditions, self._reveal = {}, []
 
     # -- strip view ------------------------------------------------------
     # Key hints in Title Case (the owner's choice, 2026-12-11)
@@ -630,13 +1013,22 @@ class OverlayWindow:
 
     def _key_hints(self, label, block, pairs, x, y):
         """Draws the hint line from x on a 36 px row; returns the right end. Everything before
-        "Play" is one right-aligned label, so Kodi's narrower text never leaves a gap before it."""
+        "Play" is one right-aligned label, so Kodi's narrower text never leaves a gap before it.
+        In the loading dock only Back is shown, as Back: Cancel, where the answer's Back will be."""
+        if self._prelim:
+            back = self._back_key()
+            pairs = [(key, "Cancel", False) for key, _action, _play in pairs if key == back]
+            if not pairs:
+                return x
         runs = self._hint_parts(pairs)
         play = runs.pop() if pairs and pairs[-1][2] else None
         if runs:
             text = "".join(t for t, _, _ in runs)
             w = sum(int(self._text_width(t, f)) + 2 for t, f, _ in runs)
-            label(x, y, w, 36, text, self.B_SMALL, runs[0][2], self.RIGHT if play else 0, exact=True)
+            control = label(x, y, w, 36, text, self.B_SMALL, runs[0][2], self.RIGHT if play else 0, exact=True)
+            if self._prelim:
+                self._back_label = control
+                self._back_state = (text, self.B_SMALL, runs[0][2])
             x += w
         if play:
             w = int(self._text_width(play[0], play[1])) + 2
@@ -644,7 +1036,7 @@ class OverlayWindow:
             x += w
         return x
 
-    def _draw_strip(self, focus):
+    def _draw_strip(self, focus, commit=True):
         """Two passes: the first only collects texts so every text type gets one font size
         (all names alike), the second draws."""
         self._recording, self._group_font = {}, {}
@@ -656,7 +1048,8 @@ class OverlayWindow:
             self._recording = None
             self.selectables, self.frame = [], []  # the measuring pass registered them too
         self._draw_style(focus)
-        self._commit()
+        if commit:
+            self._commit()
 
     def _uniform(self, entries):
         """Largest font in the chain that shows every text of the group whole."""
@@ -672,7 +1065,8 @@ class OverlayWindow:
         lines = self._lines(text, width, font)
         if len(lines) <= 2:
             return lines
-        if max_lines >= 3 and all(self._text_width(word, font) <= width for word in text.split()):
+        pieces = [piece for word in text.split() for piece in self._hyphen_parts(word)]
+        if max_lines >= 3 and all(self._text_width(piece, font) <= width for piece in pieces):
             lines = self._wrap(text, width, font)
             if len(lines) <= max_lines:
                 return lines
@@ -748,10 +1142,12 @@ class OverlayWindow:
     T_OSD, T_SHIFT = 0, 16 - 852
     T_CARDS_H, T_ROW_Y = 300, 252     # Cards: backdrop 0..300, buttons at 252
     T_FACES_H, T_FACES_H_NO_CREW = 244, 144
-    B_LEFT = 72
+    # Side margins (owner, 2026-12-12: the panel had too much room at the left and right): 36 px,
+    # so four cast cards and three crew tiles fit one row with the cards at their full size.
+    B_LEFT, B_RIGHT = 36, 1884
     B_CAST_W, B_CREW_W, B_GAP = 280, 216, 8
     B_SEP, B_CREW_X = 16, 32          # separator and Crew start, after the cast area used
-    B_CAST_N, B_CREW_N = 3, 4         # one row, no paging below these
+    B_CAST_N, B_CREW_N = 4, 3         # one row each; more page with Left/Right and the arrows
     B_FRAME = 4
     B_NAME = ("font25_title", "font12", "font10")       # names: 25 bold, two lines reserved
     B_ROLE, B_SCORE, B_SMALL = "font10", "font12", "font10"
@@ -828,15 +1224,27 @@ class OverlayWindow:
             self._bottom_header(label, selectable, block, None, top + self.T_ROW_Y, crew=len(crew))
         else:
             block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
-            rule_end = self._crew_left(len(crew)) - self.C_DOCK_PAD - 16 if crew else 1848
+            rule_end = self._crew_left(len(crew)) - self.C_DOCK_PAD - 16 if crew else self.B_RIGHT
             self._bottom_header(label, selectable, block, rule_end, crew=len(crew))
+        if self._prelim:
+            # The loading dock: the body left of the crew holds the status line and the bar
+            # (they end where the rule does: 16 px before the crew dock).
+            self._body = {"x": self.B_LEFT, "y": self.B_ROW_Y, "w": rule_end - self.B_LEFT, "bar": 64,
+                          "advice": 44, "line": 32, "bottom": 1068}
+            if crew:
+                self._crew_dock(X, Y, label, block, selectable, crew, crew_page, crew_pages, 0, 0)
+            return
         y = self.B_ROW_Y
         slots = min(len(self._people), self.B_CAST_N)
         full = self.B_CAST_N * self.B_CAST_W + (self.B_CAST_N - 1) * self.B_GAP
         cast_end = self.B_LEFT + (slots * self.B_CAST_W + (slots - 1) * self.B_GAP if slots else full)
-        self._section_title(label, self.B_LEFT, 852, 30, "On Screen", cast_page, cast_pages,
+        # Paged like the crew: the left arrow takes the title's place, the right one ends on the
+        # last card's edge (the margin is too narrow for an arrow beside the title).
+        title_x = self.B_LEFT + self.CREW_TITLE_SHIFT if cast_pages > 1 else self.B_LEFT
+        self._section_title(label, title_x, 852, 30, "On Screen", cast_page, cast_pages,
                             total=len(self._people), per=self.B_CAST_N)
-        self._page_arrows(X, Y, block, 852, cast_page, cast_pages, *self.CAST_ARROWS, section="cast")
+        self._page_arrows(X, Y, block, 852, cast_page, cast_pages, self.B_LEFT,
+                          self.B_LEFT + full - self.ARROW_BOX[0], section="cast")
         if cast:
             for col, person in enumerate(cast):
                 x = self.B_LEFT + col * (self.B_CAST_W + self.B_GAP)
@@ -933,26 +1341,31 @@ class OverlayWindow:
         b = self.BOTTOM
         for col, (kind, text) in enumerate(zip(self.BOX_KINDS, self._button_texts())):
             w = self._box_width(col, text)
+            if self._prelim and kind != "play":  # the loading dock: only Play, where it will stay
+                x += w + self.BOX_STEPS[self._box_step()][1]
+                continue
             selectable(kind, row, col, x, y, w, 36, fill=b["crew"], focus_fill=b["crew_focus"])
             self._key_box_text(label, block, col, x, y, w, text, self.PANEL["brand"] if kind == "play" else b["primary"])
             x += w + self.BOX_STEPS[self._box_step()][1]
         return x - self.BOX_STEPS[self._box_step()][1]
 
-    def _bottom_header(self, label, selectable, block, rule_end=1848, y=808, crew=0):
+    def _bottom_header(self, label, selectable, block, rule_end=B_RIGHT, y=808, crew=0):
         """X-RAY, Back, the three buttons, key hints right, a thin rule below (it stops before the
         Crew dock; none when rule_end is None)."""
         b = self.BOTTOM
-        label(72, y, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
+        left = self.B_LEFT
+        label(left, y, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
         back, right = self._key_pairs()
         # The row stops 16 px before the Crew dock. Too long for that (four crew, F4: Play, Episode
         # Cast), Back: Close joins the hints over the dock and the buttons follow X-RAY.
-        limit = self._crew_left(crew) - self.C_DOCK_PAD - 16 if crew else 1848
+        limit = self._crew_left(crew) - self.C_DOCK_PAD - 16 if crew else self.B_RIGHT
         self._tight_boxes = 0
-        if 184 + self._pairs_width([back]) + 24 + self._buttons_width() <= limit:
-            x = self._key_hints(label, block, [back], 184, y) + 24
+        if left + 112 + self._pairs_width([back]) + 24 + self._buttons_width() <= limit:
+            self._key_hints(label, block, [back], left + 112, y)
+            x = left + 112 + self._pairs_width([back]) + 24  # where the answer's buttons start
         else:
-            x, right = 188, [back] + right
-            self._fit_boxes(limit - 188)  # then less padding in each box
+            x, right = left + 116, [back] + right
+            self._fit_boxes(limit - x)  # then less padding in each box
         end = self._buttons(label, selectable, -1, y, x, block)
         # Over the Crew dock the hints sit in the strip between the panel's top and the dock's tint,
         # centred in it (equal space above and below; owner, 2026-12-11). At the top dock (no rule)
@@ -960,7 +1373,7 @@ class OverlayWindow:
         dock_y = (self.B_TOP + 852 - self.C_DOCK_PAD) // 2 - 18 if crew and rule_end is not None else y
         self._dock_hints(label, block, right, y, crew, end + 24, dock_y)
         if rule_end is not None:
-            block(72, 852, rule_end - 72, 1, b["rule"])
+            block(left, 852, rule_end - left, 1, b["rule"])
 
     def _dock_hints(self, label, block, pairs, y, crew, min_x, dock_y=None):
         """Over the Crew dock the hints sit on its columns (owner, 2026-12-11): each starts where a
@@ -978,18 +1391,17 @@ class OverlayWindow:
                 x = column if column is not None and (not xs or x + 16 <= column) else (x + 16 if xs else x)
                 xs.append(x)
                 x += w
-            if x <= 1848:
+            if x <= self.B_RIGHT:
                 for pair, x in zip(pairs, xs):
                     self._key_hints(label, block, [pair], x, y if dock_y is None else dock_y)
                 return
-        self._key_hints(label, block, pairs, 1848 - self._pairs_width(pairs), y)
+        self._key_hints(label, block, pairs, self.B_RIGHT - self._pairs_width(pairs), y)
 
     # Page arrows (owner, 2026-12-11; sol): a slate box with a triangle beside a paged section's
     # title, only where a page exists that way. Pure indicators: Right/Left past the row end turn
     # the page as before. A PNG, not a glyph: the skin fonts have no \u25c0 \u25b6.
     ARROW_BOX, ARROW_TRI = (40, 30), (14, 20)
-    CAST_ARROWS = (24, 888)           # cast row: left margin, and ending on the third card's edge
-    CREW_RIGHT_ARROW, CREW_TITLE_SHIFT = 1864, 52  # crew: right margin; left arrow takes the title's place
+    CREW_RIGHT_ARROW, CREW_TITLE_SHIFT = 1844, 52  # ends on the last tile's edge; left arrow takes the title's place
 
     def _page_arrows(self, X, Y, block, y, page, pages, left_x, right_x, section=None):
         if pages <= 1 or self._recording is not None:
@@ -1005,8 +1417,8 @@ class OverlayWindow:
                 self.click_extras.append(((X(x), Y(y), X(bw), Y(bh) - Y(0)),
                                           ("page", section, -1 if name == "arrow-left" else 1)))
             source = os.path.join(os.path.dirname(self.white_texture), name + ".png")
-            self._add(xbmcgui.ControlImage(X(x + (bw - tw) // 2), Y(y + (bh - th) // 2), X(tw), Y(th) - Y(0),
-                                           source, colorDiffuse=b["primary"]))
+            self._image_control(X(x + (bw - tw) // 2), Y(y + (bh - th) // 2), X(tw), Y(th) - Y(0), source,
+                                b["primary"])
 
     def _section_title(self, label, x, y, h, text, page, pages, below=False, total=None, per=None):
         """Section title; when the section pages, which of how many are shown beside it (or below):
@@ -1031,8 +1443,7 @@ class OverlayWindow:
             return
         b = self.BOTTOM
         if source and self.settings.get("show_portrait"):
-            self._add(xbmcgui.ControlImage(X(x), Y(y), X(w), Y(h) - Y(0), source, aspectRatio=1,
-                                           colorDiffuse=self.B_DIM if dim else "FFFFFFFF"))
+            self._image_control(X(x), Y(y), X(w), Y(h) - Y(0), source, self.B_DIM if dim else "FFFFFFFF", 1)
             return
         block(x, y, w, h, b["portrait"])
         cx = x + w // 2
@@ -1241,7 +1652,7 @@ class OverlayWindow:
     C_DOCK_PAD = 12                   # Crew dock: 12 px left of and above its title and tiles
 
     def _crew_left(self, count):
-        return 1856 - (self.C_W + self.B_GAP) * count
+        return self.B_RIGHT + self.B_GAP - (self.C_W + self.B_GAP) * count
 
     def _bottom_empty(self, label, block, x, y, w, h):
         """Where the cast cards would be: says plainly that nobody was recognised (not selectable)."""
@@ -1261,7 +1672,7 @@ class OverlayWindow:
 
     # -- faces style: design F2 "Arctic Slate / Split dock" -----------------
     F_CARD_W, F_CARD_MAX, F_CARD_H, F_WIDEN = 202, 282, 138, 16  # compact; the 84x126 photo is the anchor
-    F_PAD, F_MARGIN = 12, 48           # around faces; screen margin
+    F_PAD, F_MARGIN = 12, 36           # around faces; screen margin (the panel's B_LEFT)
     F_SLIDES = (0, -24, 24, -48, 48, -72, 72, -96, 96, -120, 120)
     F_MAX_CARDS = 5                    # owner, 2026-12-11: 4 people must get Faces too
     F_DOCK_H, F_DOCK_H_NO_CREW = 240, 144  # with crew: 12 px above the Crew title as below the tiles
@@ -1481,13 +1892,21 @@ class OverlayWindow:
             y0 += 52
         else:
             self._buttons(label, selectable, 1, y0, left + 116 + back_w, block)
-        self._key_hints(label, block, pairs, left + (width - self._pairs_width(pairs)) // 2, y0 + 52)
+        if self._prelim:
+            # The loading dock: the status line on the hint row, the bar below it, as wide as the
+            # X-RAY row above; problem advice below the status line, as far as the dock goes.
+            y = y0 + 52
+            self._body = {"x": left, "y": y, "w": width, "bar": 44, "advice": 32, "line": 30, "bottom": end - 2}
+        else:
+            self._key_hints(label, block, pairs, left + (width - self._pairs_width(pairs)) // 2, y0 + 52)
         if crew:
             if up:
                 self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, self.HEAD, dy=self.T_SHIFT,
                                 tint=(0, self.T_FACES_H))
             else:
                 self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, self.HEAD)
+        if self._prelim:
+            return
         for col, (person, face, side, card, layout) in enumerate(placed):
             self._face_card(X, Y, label, block, selectable, col, card, person, layout)
             self.selectables[-1]["attach"] = side
@@ -1526,7 +1945,7 @@ class OverlayWindow:
 
     # -- all cast view ---------------------------------------------------
     # -- all cast view: design C1 (sol), 12 per page in a 6 x 2 grid ---------
-    A_TOP, A_TILE_W, A_TILE_H, A_COL, A_ROW, A_GRID_Y = 484, 344, 240, 358, 252, 580
+    A_TOP, A_TILE_W, A_TILE_H, A_COL, A_ROW, A_GRID_Y = 484, 352, 240, 366, 252, 580  # 36..1852, bar at 1868
     A_NAME = ("font30_title", "font25_title", "font12", "font10")  # bold first; regular only for a giant word
     A_ROLE = ("font12", "font10")
 
@@ -1553,23 +1972,34 @@ class OverlayWindow:
                 return fonts[-1], lines
         return fonts[-1], self._wrap(options[-1], width, fonts[-1])
 
+    @staticmethod
+    def _hyphen_parts(word):
+        """"Horder-Payton" as "Horder-" and "Payton": where a long name may break (CB1, 2026-12-12)."""
+        parts = re.findall(r"[^-]+-*|-+", word)
+        return parts or [word]
+
     def _wrap(self, text, width, font):
-        """Greedy word wrap; a single word wider than `width` is broken between letters."""
+        """Greedy word wrap; a word wider than `width` breaks after a hyphen, and only a part
+        still too wide is broken between letters."""
         lines = []
-        words = []
+        pieces = []  # (text, joined to the one before without a space)
         for word in text.split():
-            while self._text_width(word, font) > width and len(word) > 1:
-                cut = len(word) - 1
-                while cut > 1 and self._text_width(word[:cut], font) > width:
-                    cut -= 1
-                words.append(word[:cut])
-                word = word[cut:]
-            words.append(word)
-        for word in words:
-            if lines and self._text_width(lines[-1] + " " + word, font) <= width:
-                lines[-1] += " " + word
+            parts = self._hyphen_parts(word) if self._text_width(word, font) > width else [word]
+            for index, part in enumerate(parts):
+                glued = index > 0
+                while self._text_width(part, font) > width and len(part) > 1:
+                    cut = len(part) - 1
+                    while cut > 1 and self._text_width(part[:cut], font) > width:
+                        cut -= 1
+                    pieces.append((part[:cut], glued))
+                    part, glued = part[cut:], True
+                pieces.append((part, glued))
+        for piece, glued in pieces:
+            joined = lines[-1] + ("" if glued else " ") + piece if lines else None
+            if joined is not None and self._text_width(joined, font) <= width:
+                lines[-1] = joined
             else:
-                lines.append(word)
+                lines.append(piece)
         return lines or [text]
 
     def _cast_role_options(self, person):
@@ -1661,12 +2091,13 @@ class OverlayWindow:
         rows = self._cast_rows()
         page = max(0, min(page, rows - self.A_VISIBLE_ROWS))
         self.cast_page = page
-        label(72, top + 12, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
+        left, right, width = self.B_LEFT, self.B_RIGHT, self.B_RIGHT - self.B_LEFT
+        label(left, top + 12, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
         tabs = self._cast_tabs()
         self._cast_scrolls = rows > self.A_VISIBLE_ROWS
         self._hint_mode = "tab" if tabs and (self._focus_tab is not None or not cast) else "grid"
         back, right_pairs = self._key_pairs(self._hint_mode)
-        tab_x, tab_boxes = self._key_hints(label, block, [back], 184, top + 12) + 24, []
+        tab_x, tab_boxes = self._key_hints(label, block, [back], left + 112, top + 12) + 24, []
         if tabs:  # two tabs, focusable: Up from the first row; the active one is underlined
             for which, text in tabs:
                 w = self._box_width(len(tab_boxes), text)
@@ -1679,10 +2110,10 @@ class OverlayWindow:
             block(tab_x, top + 12, w, 36, b["crew"])
             label(tab_x, top + 12, w, 36, text, self.B_SCORE, b["primary"], self.CENTER, exact=True)
             tab_x += w + 8
-        self._key_hints(label, block, right_pairs, 1848 - self._pairs_width(right_pairs), top + 12)
-        block(72, top + 56, 1776, 1, b["rule"])
+        self._key_hints(label, block, right_pairs, right - self._pairs_width(right_pairs), top + 12)
+        block(left, top + 56, width, 1, b["rule"])
         if not cast:
-            label(72, top + 80, 1776, 36, "Cast unavailable for this title", self.B_SCORE, b["secondary"])
+            label(left, top + 80, width, 36, "Cast unavailable for this title", self.B_SCORE, b["secondary"])
             self.selected = 0
             if tab_boxes:
                 self._draw_tabs(label, block, selectable, tab_boxes, top)
@@ -1691,28 +2122,28 @@ class OverlayWindow:
             return
         first = page * self.A_COLS
         shown = cast[first:first + self.A_COLS * self.A_VISIBLE_ROWS]
-        label(72, top + 62, 900, 30, self._cast_heading(), "font25_title", b["primary"])
+        label(left, top + 62, 900, 30, self._cast_heading(), "font25_title", b["primary"])
         counter = "{}\u2013{} of {}".format(first + 1, first + len(shown), len(cast))
         info = self.cast_info or {}
         if self.cast_list == "series" and info.get("series_ready", 0) < info.get("series_total", 0):
             # photos for recognising the rest of the show still coming (sol: no per-tile badge)
             counter = "Getting Photos: {} of {} Ready \u00b7 {}".format(
                 info.get("series_ready", 0), info.get("series_total", 0), counter)
-        label(980, top + 62, 868, 30, counter, self.B_SCORE, b["secondary"], self.RIGHT)
+        label(980, top + 62, right - 980, 30, counter, self.B_SCORE, b["secondary"], self.RIGHT)
         if rows > self.A_VISIBLE_ROWS:  # where in the list: a thin bar right of the grid
             track_top, track_h = self.A_GRID_Y, self.A_ROW * (self.A_VISIBLE_ROWS - 1) + self.A_TILE_H
-            block(1858, track_top, 6, track_h, b["card"])
+            block(right - 16, track_top, 6, track_h, b["card"])
             thumb = max(24, int(track_h * self.A_VISIBLE_ROWS / float(rows)))
-            block(1858, track_top + int((track_h - thumb) * page / float(rows - self.A_VISIBLE_ROWS)), 6, thumb,
+            block(right - 16, track_top + int((track_h - thumb) * page / float(rows - self.A_VISIBLE_ROWS)), 6, thumb,
                   b["focus"])
-        column = 204  # text left of the portrait (sol: photo and text side by side, both centred)
+        column = self.A_TILE_W - 140  # text left of the portrait (sol: photo and text side by side, both centred)
         for i, person in enumerate(shown):
             row, col = divmod(i, self.A_COLS)
-            x, y = 72 + self.A_COL * col, self.A_GRID_Y + self.A_ROW * row
+            x, y = left + self.A_COL * col, self.A_GRID_Y + self.A_ROW * row
             selectable("person", row, col, x, y, self.A_TILE_W, self.A_TILE_H, person.get("id"),
                        person.get("name", ""), fill=b["card"], focus_fill=b["card_focus"],
                        item=self._info_item(person.get("name", ""), person.get("roles"), person.get("image")))
-            self._portrait(X, Y, block, x + 228, y + 42, 104, 156, person.get("image"))
+            self._portrait(X, Y, block, x + self.A_TILE_W - 116, y + 42, 104, 156, person.get("image"))
             if self._recording is not None:
                 continue
             fit = column - 12  # bold text renders wider than measured: wrap before Kodi cuts it
@@ -2083,7 +2514,7 @@ class OverlayWindow:
             if style != "faces" or self._face_cards is not None:
                 break
             # The key did something: say why the style stays (cards beside every face don't fit).
-            xbmc.executebuiltin("Notification(X-Ray,Faces Style Doesn\u2019t Fit This Frame,2500)")
+            self.notice("Faces style doesn\u2019t fit this frame")
         self.settings["panel_style"] = style
         try:
             xbmcaddon.Addon().setSetting("panel_style", style)
@@ -2098,21 +2529,17 @@ class OverlayWindow:
         if not self.selectables:
             return
         index = max(0, min(index, len(self.selectables) - 1))
-        previous = self.selectables[self.selected] if self.selected < len(self.selectables) else None
+        began = time.monotonic()
         entry = self.selectables[index]
-        if previous is not None and previous.get("base") is not None:
-            previous["base"].setColorDiffuse(previous.get("fill") or self.PANEL["card"])
-        if entry.get("base") is not None:
-            entry["base"].setColorDiffuse(entry.get("focus_fill") or self.PANEL["card_focus"])
-        # A face card's edge on the face frame takes the card's fill: one outline there, not two.
-        joined = self.JOINED_EDGE.get(entry.get("attach"))
-        for i, (control, (x, y, w, h)) in enumerate(zip(self.frame, self._frame_geometry(entry))):
-            control.setPosition(x, y)
-            control.setWidth(max(1, w))
-            control.setHeight(max(1, h))
-            control.setColorDiffuse(entry.get("focus_fill") if i == joined and entry.get("focus_fill")
-                                    else getattr(self, "_frame_color", None) or self.PANEL["focus"])
+        # One Kodi call for every move, of any size: the old target's frame and fill hide and the
+        # new one's show in the same frame (each Kodi call waits for the frame being drawn).
+        try:
+            xbmcgui.Window(10000).setProperty(FOCUS_PROPERTY, self._focus_value(index))
+        except Exception:
+            pass
+        self.frame = entry.get("frame") or []
         self.selected = index
+        xbmc.log("Kodi X-Ray: focus moved in {:.0f} ms".format((time.monotonic() - began) * 1000), xbmc.LOGDEBUG)
         if self.view == "info":
             self._bio_hint_for(entry)
         if self.view == "cast" and not self._drawing_cast:
@@ -2173,13 +2600,19 @@ class OverlayWindow:
             return False
         self._pages[name] = page
         self._clear()
-        self._draw_strip(None)
+        self._draw_strip(None, commit=False)
         target = 0 if first else self._sections[name][0] - 1
-        index = next((i for i, e in enumerate(self.selectables)
-                      if e.get("section") == name and e["slot"] == target), None)
-        if index is not None:
-            self._select(index)
+        self._focus_after_draw(name, target)
         return True
+
+    def _focus_after_draw(self, section, slot):
+        """The new page shows with the focus already on `slot`: placing it after the draw showed
+        it on the first card for a moment (owner, 2026-12-12: "goes to the first, then the fourth")."""
+        index = next((i for i, e in enumerate(self.selectables)
+                      if e.get("section") == section and e.get("slot") == slot), None)
+        if index is not None:
+            self._pending_focus = index
+        self._commit()
 
     def _cast_move(self, d_col, d_row):
         """Left/Right run through the list (past a row end to the next row), Up/Down go a row;
@@ -2256,7 +2689,7 @@ class OverlayWindow:
 
     def _tab_key(self, index):
         """True when the key did something (else it is handled as before)."""
-        if index == 3 and self.view in ("strip", "cast", "info"):
+        if index == 3 and self.view in ("strip", "cast", "info", "analysing"):
             self._resume()
             return True
         if self.view == "strip":
@@ -2283,6 +2716,7 @@ class OverlayWindow:
         # F4/blue is also the X-Ray key in Kodi's keymap: its press reaches the service as well and
         # must not start a new capture once the panel is gone.
         xbmcgui.Window(10000).setProperty("XRay.ResumedAt", repr(time.time()))
+        self.cancelled = self.view == "analysing"
         self.close()
         # Kodi often handles Play itself as well; pause() toggles, so only
         # resume if playback is still paused a moment later.
@@ -2349,19 +2783,16 @@ class OverlayWindow:
             return
         self._pages[section] = page
         self._clear()
-        self._draw_strip(None)
-        index = next((i for i, e in enumerate(self.selectables)
-                      if e.get("section") == section and e.get("slot") == 0), None)
-        if index is not None:
-            self._select(index)
+        self._draw_strip(None, commit=False)
+        self._focus_after_draw(section, 0)
 
     _clicked_at = -1e9
     CLICK_DEDUPE_S = 0.5
 
     def _activate(self):
         """What OK does on the focused target."""
-        if self.view == "loading":
-            if getattr(self, "on_show_now", None):
+        if self.view == "analysing":
+            if self.show_now and getattr(self, "on_show_now", None):
                 self.on_show_now()
             return
         if not self.selectables:
@@ -2429,6 +2860,7 @@ class OverlayWindow:
             elif self.view == "cast":
                 self._show_view("strip", 0)  # back to X-Ray, All cast focused
             else:
+                self.cancelled = self.view == "analysing"  # the answer on its way is not wanted
                 self.close()
         elif action_id in self.ACTION_PLAY_PAUSE:
             self._resume()

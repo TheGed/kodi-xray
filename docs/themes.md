@@ -1,5 +1,10 @@
 # Themes
 
+In 1.0.7, the four palettes under **Panel → Colours** are **Estuary**,
+**Violet Dusk**, **Pine Shadow** and **Oxblood**. See the
+[current add-on guide](kodi-addon.md#settings). The JSON files and
+`theme-overrides.json` below describe the upstream skin adapter configuration.
+
 Bundled themes are `generic.json` and `pellucid.json`. Theme selection defaults
 to Auto based on `xbmc.getSkinDir()`.
 

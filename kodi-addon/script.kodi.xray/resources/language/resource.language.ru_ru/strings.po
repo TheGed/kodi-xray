@@ -83,11 +83,11 @@ msgid "Choose what opens X-Ray while watching."
 msgstr ""
 
 msgctxt "#32052"
-msgid "Photo cache limit"
+msgid "Maximum cached actor photos"
 msgstr ""
 
 msgctxt "#32053"
-msgid "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
+msgid "How many actor photos this device keeps (about 15 KB each). Older ones are deleted first."
 msgstr ""
 
 msgctxt "#32060"
@@ -135,7 +135,7 @@ msgid "Installs the face engine (about 135 MB) or updates it when a newer one is
 msgstr ""
 
 msgctxt "#32071"
-msgid "When I select a person"
+msgid "Person page"
 msgstr ""
 
 msgctxt "#32072"
@@ -267,11 +267,11 @@ msgid "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Sty
 msgstr ""
 
 msgctxt "#32112"
-msgid "Match score"
+msgid "Match score format"
 msgstr ""
 
 msgctxt "#32113"
-msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor)."
+msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor). The Score button on the panel turns the score on or off."
 msgstr ""
 
 msgctxt "#32114"
@@ -303,7 +303,7 @@ msgid "Used by Auto for your own files and library (not add-on streams)."
 msgstr ""
 
 msgctxt "#32121"
-msgid "Panel style button"
+msgid "Current panel style button"
 msgstr ""
 
 msgctxt "#32122"
@@ -315,7 +315,7 @@ msgid "Choose panel style button"
 msgstr ""
 
 msgctxt "#32124"
-msgid "Match score button"
+msgid "Current match score button"
 msgstr ""
 
 msgctxt "#32125"
@@ -366,14 +366,6 @@ msgctxt "#32136"
 msgid "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
 msgstr ""
 
-msgctxt "#32137"
-msgid "Progress messages"
-msgstr ""
-
-msgctxt "#32138"
-msgid "Small notices such as “Analysing faces…” and “Getting cast photos…”. Warnings are always shown."
-msgstr ""
-
 msgctxt "#32139"
 msgid "Clear saved data"
 msgstr ""
@@ -391,11 +383,11 @@ msgid "Delete the face engine from this device. Download it again to use X-Ray h
 msgstr ""
 
 msgctxt "#32143"
-msgid "Shortcut keys"
+msgid "Shortcut labels"
 msgstr ""
 
 msgctxt "#32144"
-msgid "How the panel shows its shortcuts: F1, F2, F3 on a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
+msgid "Which shortcuts the panel shows: F1, F2, F3 for a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
 msgstr ""
 
 msgctxt "#32145"
@@ -432,4 +424,40 @@ msgstr ""
 
 msgctxt "#32153"
 msgid "Always"
+msgstr ""
+
+msgctxt "#32154"
+msgid "Picture"
+msgstr ""
+
+msgctxt "#32155"
+msgid "Open X-Ray"
+msgstr ""
+
+msgctxt "#32156"
+msgid "Panel buttons"
+msgstr ""
+
+msgctxt "#32157"
+msgid "When I select a person"
+msgstr ""
+
+msgctxt "#32158"
+msgid "Appearance"
+msgstr ""
+
+msgctxt "#32159"
+msgid "Card details"
+msgstr ""
+
+msgctxt "#32160"
+msgid "Recognition feedback"
+msgstr ""
+
+msgctxt "#32161"
+msgid "Storage"
+msgstr ""
+
+msgctxt "#32162"
+msgid "Troubleshooting"
 msgstr ""

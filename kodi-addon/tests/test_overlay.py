@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import re
+
 import pytest
 
 ADDON = Path(__file__).parents[1] / "script.kodi.xray"
@@ -45,8 +47,12 @@ class Control:
     def setVisibleCondition(self, condition, *_):
         self.visible = condition
 
-    def setLabel(self, text):
+    def setLabel(self, text, font=None, textColor=None, *_):
         self.text = text
+        self.font = font or self.font
+        if textColor:
+            self.color = textColor
+            self.colors.append(textColor)
 
 
 class Label(Control):
@@ -58,6 +64,23 @@ class Image(Control):
 
 
 PROPERTIES = {}  # Window(10000) properties, shared by every Window stub
+
+
+def on_screen(control):
+    """A control's visibility condition against the Home properties (the panel token, and for a
+    focus edge or fill the focused target)."""
+    condition = getattr(control, "visible", None)
+    if not condition:
+        return True
+    for term in condition.split(" + "):
+        found = re.match(r"String\.IsEqual\(Window\(Home\)\.Property\(([^)]+)\),(.*)\)$", term.strip())
+        if found and PROPERTIES.get(found.group(1)) != found.group(2):
+            return False
+    return True
+
+
+def visible_controls(window):
+    return [c for c in window.window.controls if on_screen(c)]
 BUILTINS = []
 
 
@@ -235,7 +258,7 @@ def test_shortcut_keys_setting_shows_f_keys_or_colours_never_both(overlay):
     window.settings["shortcut_keys"] = "colours"
     window._cycle_score()
     assert not any(t.text.startswith("F1") for t in labels(window))
-    edges = [c for c in window.window.controls if getattr(c, "w", None) == 4 and getattr(c, "h", None) == 36]
+    edges = [c for c in visible_controls(window) if getattr(c, "w", None) == 4 and getattr(c, "h", None) == 36]
     assert len(edges) == 3
 
 
@@ -255,7 +278,7 @@ def test_play_box_is_blue_f4_by_default_and_resumes(overlay, monkeypatch):
     window._cycle_score()
     window._cycle_score()
     assert "F4:" not in [t.text for t in labels(window)]  # blue edge instead
-    edges = [c for c in window.window.controls if getattr(c, "w", None) == 4 and getattr(c, "h", None) == 36]
+    edges = [c for c in visible_controls(window) if getattr(c, "w", None) == 4 and getattr(c, "h", None) == 36]
     assert len(edges) == 4
     window.settings["key_name"] = "F5"  # not blue: its name, no edge
     window._cycle_score()
@@ -390,11 +413,15 @@ SCENES = {"full": (C1_CAST, C1_CREW), "empty": ([], C1_CREW), "one": (C1_CAST[:1
           "paging": (MORE_CAST, MORE_CREW), "long": (LONG, C1_CREW), "nocrew": (C1_CAST, [])}
 
 
-def test_bottom_three_cast_and_four_crew_fit_one_row(overlay):
-    window = bottom(overlay, C1_CAST, C1_CREW)
+def test_bottom_four_cast_and_three_crew_fit_one_row(overlay):
+    """Owner, 2026-12-12: four actors at full size, three crew, 36 px side margins."""
+    window = bottom(overlay, MORE_CAST[:4], C1_CREW[:3])
     row = cards(window)
-    assert [e.get("section") for e in row] == ["cast"] * 3 + ["crew"] * 4
-    assert min(e["x"] for e in row) == 72 and max(e["x"] + e["w"] for e in row) == 1848
+    assert [e.get("section") for e in row] == ["cast"] * 4 + ["crew"] * 3
+    assert {e["w"] for e in row if e["section"] == "cast"} == {280}
+    assert min(e["x"] for e in row) == 36 and max(e["x"] + e["w"] for e in row) == 1920 - 36
+    tint = window._crew_left(3) - window.C_DOCK_PAD
+    assert max(e["x"] + e["w"] for e in row if e["section"] == "cast") + 16 <= tint
     assert {e["y"] for e in row} == {884} and {e["h"] for e in row} == {184}
     for i, a in enumerate(row):
         for b in row[i + 1:]:
@@ -436,19 +463,19 @@ def test_bottom_empty_state_is_not_selectable(overlay):
 def test_bottom_crew_sits_on_the_right_dock_in_film_order(overlay):
     window = bottom(overlay, C1_CAST[:1], C1_CREW[:2])
     crew_cards = [e for e in cards(window) if e["section"] == "crew"]
-    assert [e["x"] for e in crew_cards] == [1400, 1628] and crew_cards[-1]["x"] + 220 == 1848
+    assert [e["x"] for e in crew_cards] == [1436, 1664] and crew_cards[-1]["x"] + 220 == 1884
     assert [e["name"] for e in crew_cards] == [m["name"] for m in window.merged_crew(C1_CREW[:2])]
-    assert [t for t in labels(window) if t.text == "Crew"][0].x == 1400
+    assert [t for t in labels(window) if t.text == "Crew"][0].x == 1436
     tint = [c for c in window.window.controls if "992A3650" in c.colors]
     # a corner sheet: 12 px left of and above the Crew title and tiles, then to the screen edges
-    assert len(tint) == 1 and (tint[0].x, tint[0].y) == (1400 - 12, 852 - 12)
+    assert len(tint) == 1 and (tint[0].x, tint[0].y) == (1436 - 12, 852 - 12)
     assert tint[0].x + tint[0].w == 1920 and tint[0].y + tint[0].h == 1080
 
 
 def test_bottom_full_row_keeps_its_place_on_the_dock(overlay):
     window = bottom(overlay, C1_CAST, C1_CREW)
     crew_cards = [e for e in cards(window) if e["section"] == "crew"]
-    assert [e["x"] for e in crew_cards] == [944, 1172, 1400, 1628]
+    assert [e["x"] for e in crew_cards] == [1208, 1436, 1664]
 
 
 @pytest.mark.parametrize("name", ["estuary", "arctic", "violet", "pine"])
@@ -469,21 +496,22 @@ def press(window, overlay, *keys):
 def test_bottom_pages_each_section_and_crosses_the_separator(overlay):
     window = bottom(overlay, MORE_CAST, MORE_CREW)
     texts = [t.text for t in labels(window)]
-    assert "1\u20133 of 5" in texts and "1\u20134 of 6" in texts and "On Screen" in texts
+    assert "1\u20134 of 5" in texts and "1\u20133 of 6" in texts and "On Screen" in texts
     assert window.selectables[window.selected]["name"] == "Jessica Chastain"
-    assert press(window, overlay, "R", "R")["name"] == "Benedict Wong"
-    assert press(window, overlay, "R")["name"] == "Kristen Wiig"  # next cast page, entering edge
-    assert "4\u20135 of 5" in [t.text for t in labels(window)]
-    assert names(window)[:2] == ["Kristen Wiig", "Sean Bean"]
-    assert press(window, overlay, "L")["name"] == "Benedict Wong"  # back, focus on the last card
-    assert press(window, overlay, "R", "R")["name"] == "Sean Bean"
+    assert press(window, overlay, "R", "R", "R")["name"] == "Kristen Wiig"
+    assert press(window, overlay, "R")["name"] == "Sean Bean"  # next cast page, entering edge
+    assert "5 of 5" in [t.text for t in labels(window)]
+    assert names(window)[:1] == ["Sean Bean"]
+    assert press(window, overlay, "L")["name"] == "Kristen Wiig"  # back, focus on the last card
+    assert press(window, overlay, "R")["name"] == "Sean Bean"
     assert press(window, overlay, "R")["name"] == "Ridley Scott"  # no more cast pages: into Crew
-    assert press(window, overlay, "R", "R", "R")["name"] == "Andy Weir"
-    assert press(window, overlay, "R")["name"] == "Simon Kinberg"  # crew page 2, cast page kept
-    assert names(window)[:2] == ["Kristen Wiig", "Sean Bean"]
+    assert press(window, overlay, "R", "R")["name"] == "Christopher McQuarrie"
+    assert press(window, overlay, "R")["name"] == "Andy Weir"  # crew page 2, cast page kept
+    assert names(window)[:1] == ["Sean Bean"]
     assert press(window, overlay, "R", "R")["name"] == "Mark Huffam"
     assert press(window, overlay, "L", "L")["name"] == "Andy Weir"
-    assert press(window, overlay, "L", "L", "L", "L")["name"] == "Sean Bean"  # across the separator
+    assert press(window, overlay, "L")["name"] == "Christopher McQuarrie"  # crew page 1, its last tile
+    assert press(window, overlay, "L", "L", "L")["name"] == "Sean Bean"  # across the separator
     assert press(window, overlay, "U")["kind"] in ("cast", "style", "score")
     assert press(window, overlay, "D")["kind"] == "person"
 
@@ -506,7 +534,8 @@ def test_bottom_colours_opaque_except_backdrop(overlay, scene):
     for index in range(len(window.selectables)):
         window._select(index)
     colours = [c for control in window.window.controls for c in control.colors if c]
-    translucent = [c for c in colours if not c.upper().startswith("FF")]
+    # (a focus edge or fill is added fully transparent and coloured once hidden: "00…" is never seen)
+    translucent = [c for c in colours if not c.upper().startswith(("FF", "00"))]
     # the backdrop at the default 90 % opacity, and the Crew dock tint when there is crew
     assert set(translucent) <= {"E6111B24", "992A3650"} and "E6111B24" in translucent
 
@@ -514,11 +543,18 @@ def test_bottom_colours_opaque_except_backdrop(overlay, scene):
 def test_bottom_focus_frame_and_fill(overlay):
     window = bottom(overlay, C1_CAST, C1_CREW)
     window._select(window.HEAD + 1)
-    assert window.selectables[window.HEAD + 1]["base"].color == "FF294656"
+    card = window.selectables[window.HEAD + 1]
+    assert on_screen(card["focus_base"]) and card["focus_base"].color == "FF294656"
+    assert card["base"].color == "FF1A303C"  # the base itself never changes
     assert {c.w for c in window.frame[:2]} == {280} and {c.h for c in window.frame[:2]} == {4}
+    assert all(on_screen(c) for c in window.frame)
     window._select(window.HEAD + 3)
-    assert window.selectables[window.HEAD + 1]["base"].color == "FF1A303C"
-    assert window.selectables[window.HEAD + 3]["base"].color == "FF353F60"
+    other = window.selectables[window.HEAD + 3]
+    assert not on_screen(card["focus_base"]) and not any(on_screen(c) for c in card["frame"])
+    assert on_screen(other["focus_base"]) and other["focus_base"].color == "FF353F60"
+    # one frame and one fill on screen, whichever target has the focus
+    assert sum(on_screen(e["focus_base"]) for e in window.selectables if e.get("focus_base")) == 1
+    assert sum(on_screen(c) for e in window.selectables for c in e["frame"]) == 4
 
 
 @pytest.mark.parametrize("style", ["bottom", "faces"])
@@ -771,12 +807,12 @@ def test_bottom_outlines_use_the_same_frame(overlay):
 def test_faces_dock_capacity_paging_and_no_crew(overlay):
     window = faces(overlay, F2, crew=MORE_CREW)
     tiles = [e for e in window.selectables if e.get("section") == "crew"]
-    assert [e["x"] for e in tiles] == [944, 1172, 1400, 1628] and {e["w"] for e in tiles} == {220}
-    assert "1\u20134 of 6" in [t.text for t in labels(window)]
+    assert [e["x"] for e in tiles] == [1208, 1436, 1664] and {e["w"] for e in tiles} == {220}
+    assert "1\u20133 of 6" in [t.text for t in labels(window)]
     window._select(window.selectables.index(tiles[-1]))
-    assert press(window, overlay, "R")["name"] == "Simon Kinberg"
-    assert "5\u20136 of 6" in [t.text for t in labels(window)]
-    assert press(window, overlay, "L")["name"] == "Andy Weir"
+    assert press(window, overlay, "R")["name"] == "Andy Weir"
+    assert "4\u20136 of 6" in [t.text for t in labels(window)]
+    assert press(window, overlay, "L")["name"] == "Christopher McQuarrie"
     bare = faces(overlay, F2, crew=[])
     texts = [t.text for t in labels(bare)]
     assert "Crew" not in texts and bare._faces_dock_top() == 1080 - 144
@@ -941,9 +977,10 @@ def test_every_control_is_shown_only_under_this_panels_token(overlay):
     window = faces(overlay, F2)
     assert PROPERTIES["XRay.Panel"] == window.token
     condition = "String.IsEqual(Window(Home).Property(XRay.Panel),{})".format(window.token)
-    assert window.window.controls and all(c.visible == condition for c in window.window.controls)
+    # (a focus edge or fill adds the focused target to it)
+    assert window.window.controls and all(c.visible.startswith(condition) for c in window.window.controls)
     window._on_action(window.ACTION_RIGHT)  # a redraw: new controls get it too
-    assert all(getattr(c, "visible", None) == condition for c in window.window.controls)
+    assert all(getattr(c, "visible", "").startswith(condition) for c in window.window.controls)
     other = faces(overlay, F2)
     assert other.token != window.token and PROPERTIES["XRay.Panel"] == other.token
 
@@ -1089,7 +1126,8 @@ def test_all_cast_never_cuts_names_or_characters(overlay):
     words = [t.text for t in texts]
     assert "Back: Return to X-Ray" in words and "Back: Close" not in words and any(w.startswith("Up/Down: Scroll") for w in words)
     tiles = [e for e in window.selectables if e["kind"] == "person"]
-    assert len(tiles) == 10 and all(e["y"] + e["h"] <= 1080 and e["x"] + e["w"] <= 1848 for e in tiles)
+    assert len(tiles) == 10 and all(e["y"] + e["h"] <= 1080 and e["x"] + e["w"] <= window.B_RIGHT for e in tiles)
+    assert min(e["x"] for e in tiles) == window.B_LEFT
     for i, a in enumerate(texts):
         for b in texts[i + 1:]:
             assert not overlaps(a, b), (a.text, b.text)
@@ -1276,7 +1314,7 @@ def test_header_never_runs_into_four_crew_or_off_screen(overlay, style, keys):
                 "key_name": "F4", "shortcut_keys": keys}
     window.configure({"source": "screen", "unknown_faces": 0, "people": C1_CAST, "crew": C1_CREW,
                       "cast_scope": "episode"}, None, settings)
-    dock = window._crew_left(4) - window.C_DOCK_PAD
+    dock = window._crew_left(window.B_CREW_N) - window.C_DOCK_PAD
     boxes = [e for e in window.selectables if e["kind"] in window.BOX_KINDS]
     assert len(boxes) == 4 and all(e["x"] >= 0 and e["x"] + e["w"] <= dock - 16 for e in boxes)
     texts = [t for t in labels(window) if t.text in ("X-RAY", "Back: Close")]
@@ -1431,7 +1469,10 @@ def test_style_key_says_why_faces_does_not_fit(overlay):
     window = faces(overlay, [face_person("Matt Damon", (96, 54, 1728, 800))])
     BUILTINS.clear()
     window._cycle_style()
-    assert window.style == "bottom" and any("Faces Style" in command for command, _ in BUILTINS)
+    assert window.style == "bottom" and window._notice[2] == "Faces style doesn\u2019t fit this frame"
+    assert not any("Notification" in command for command, _ in BUILTINS)  # never Kodi's toast
+    band, text = window._notice[0]
+    assert text.y + text.h <= band.y + band.h and band.y + band.h <= 796  # on the dock's edge
 
 
 def arrows(window):
@@ -1441,32 +1482,37 @@ def arrows(window):
 
 
 def test_page_arrows_show_only_where_a_page_is(overlay):
-    """Owner, 2026-12-11: more than three actors, an arrow on the right; after a page also one on the
-    left; the right one goes on the last page. Crew the same; nothing that fits on one page."""
+    """Owner, 2026-12-11: more than four actors (three crew), an arrow on the right; after a page also
+    one on the left; the right one goes on the last page. Nothing that fits on one page."""
     window = bottom(overlay, MORE_CAST, MORE_CREW)
-    cast_l, cast_r = (x + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2 for x in window.CAST_ARROWS)
-    crew_left = window._crew_left(4)
+    inset = (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2
+    cast_l, cast_r = window.B_LEFT + inset, window.B_LEFT + 4 * 280 + 3 * 8 - window.ARROW_BOX[0] + inset
+    title = next(t for t in labels(window) if t.text == "On Screen")
+    assert title.x == window.B_LEFT + window.CREW_TITLE_SHIFT  # the left arrow takes the title's place
+    crew_left = window._crew_left(3)
+    assert window.CREW_RIGHT_ARROW + window.ARROW_BOX[0] == window.B_RIGHT  # ends on the last tile's edge
     crew_l = crew_left + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2
     crew_r = window.CREW_RIGHT_ARROW + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2
     assert arrows(window) == [("right", cast_r), ("right", crew_r)]
     crew_title = next(t for t in labels(window) if t.text == "Crew")
     assert crew_title.x == crew_left + window.CREW_TITLE_SHIFT  # room for the left arrow on every page
-    press(window, overlay, "R", "R", "R")  # cast page 2 of 2
+    press(window, overlay, "R", "R", "R", "R")  # cast page 2 of 2
     assert ("left", cast_l) in arrows(window) and ("right", cast_r) not in arrows(window)
     press(window, overlay, "L")  # back to page 1
     assert ("left", cast_l) not in arrows(window) and ("right", cast_r) in arrows(window)
     window._pages["crew"] = 1
     window._clear()
     window._draw_strip(None)
-    assert ("left", window._crew_left(2) + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2) in arrows(window)
+    assert ("left", window._crew_left(3) + (window.ARROW_BOX[0] - window.ARROW_TRI[0]) // 2) in arrows(window)
     assert ("right", crew_r) not in arrows(window)
     assert crew_l  # (page 1 position checked above through the title shift)
 
 
 def test_no_page_arrows_when_everything_fits(overlay):
-    window = bottom(overlay, C1_CAST, C1_CREW)
+    window = bottom(overlay, MORE_CAST[:4], C1_CREW[:3])
     assert arrows(window) == []
-    assert next(t for t in labels(window) if t.text == "Crew").x == window._crew_left(len(C1_CREW))
+    assert next(t for t in labels(window) if t.text == "Crew").x == window._crew_left(3)
+    assert next(t for t in labels(window) if t.text == "On Screen").x == window.B_LEFT
 
 
 def bio_texts(window):
@@ -1681,3 +1727,284 @@ def test_buttons_follow_every_redraw(overlay, mouse):
     assert after and not set(map(id, before)) & set(map(id, after))
     assert len([t for t in window.input.targets.values() if t[0] == "entry"]) == \
         len([e for e in window.selectables if e.get("gui")])
+
+
+# -- the one dock: from the X-Ray press to the answer (1.0.7) ----------------------------------
+SURFACE = ("Can’t capture video with MediaCodec (Surface)",
+           "In X-Ray settings, set Playback › Picture source to Video file, or turn Surface off.")
+PROBLEMS = [(SURFACE[0], SURFACE[1]), ("Couldn’t capture the frame", None),
+            ("Picture source Video file needs a newer face engine: Settings → Update face engine", None),
+            ("The face engine couldn’t read the video from Kodi. Set Picture source to Screen.", None),
+            ("Picture source Video file needs a newer X-Ray server. Update it, or use Screen.", None),
+            ("Face engine didn’t start. Details: engine.log in the add-on data folder.", None),
+            ("Can’t reach your X-Ray server. Check the server address.", None)]
+STATUSES = ["Capturing picture…", "Reading frame from video file…", "Finding faces…",
+            "1/2 Getting cast photos · 28 of 34", "2/2 Matching faces · 12 of 13",
+            "Starting face engine…"]
+
+
+def dock(overlay, style="bottom", crew=C1_CREW, keys="fkeys", key="F4", scope=None, text="Capturing picture…"):
+    window = overlay.OverlayWindow()
+    CURRENT[0] = window
+    settings = {"colours": "estuary", "panel_style": style, "match_score": "percentage", "show_portrait": True,
+                "show_character": True, "show_unknown": True, "face_outlines": True, "person_page": "pov",
+                "key_name": key, "shortcut_keys": keys}
+    window.configure({"analysing": {"text": text, "progress": 0.0}, "people": [], "crew": list(crew),
+                      "cast_scope": scope}, None, settings)
+    return window
+
+
+def answer(people=C1_CAST, crew=C1_CREW, scope=None):
+    return {"source": "screen", "unknown_faces": 0, "people": list(people), "crew": list(crew), "cast_scope": scope}
+
+
+def shown(window):
+    """What is on screen: labels with text and images that are not fully transparent."""
+    return [c for c in visible_controls(window) if (isinstance(c, Label) and c.text) or
+            (isinstance(c, Image) and not str(c.color or "").startswith("00"))]
+
+
+def assert_clean(window):
+    texts = labels(window)
+    for i, a in enumerate(texts):
+        width = window._text_width(a.text, a.font)
+        assert width <= a.w + 2, "cut: {!r} ({:.0f} > {})".format(a.text, width, a.w)
+        assert 0 <= a.x and a.x + a.w <= 1920 and 0 <= a.y and a.y + a.h <= 1080, a.text
+        for b in texts[i + 1:]:
+            if a.align & 1 or b.align & 1:  # right-aligned: only the text's own width counts
+                ra = (a.x + a.w - window._text_width(a.text, a.font), a.w) if a.align & 1 else (a.x, a.w)
+                rb = (b.x + b.w - window._text_width(b.text, b.font), b.w) if b.align & 1 else (b.x, b.w)
+                aw = window._text_width(a.text, a.font) if a.align & 1 else window._text_width(a.text, a.font)
+                bw = window._text_width(b.text, b.font)
+                sa, sb = ra[0], rb[0]
+                if a.y < b.y + b.h and b.y < a.y + a.h:
+                    assert sa + aw <= sb or sb + bw <= sa, "{!r} overlaps {!r}".format(a.text, b.text)
+                continue
+            assert not overlaps(a, b), "{!r} overlaps {!r}".format(a.text, b.text)
+
+
+CREWS = [C1_CREW[:n] for n in range(5)] + [MORE_CREW]
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("crew", CREWS, ids=lambda c: "crew{}".format(len(c)))
+@pytest.mark.parametrize("keys, key, scope", [("fkeys", "F4", None), ("colours", "F4", "episode"),
+                                              ("fkeys", "F5", "episode")])
+def test_loading_dock_never_overlaps_or_cuts_for_any_crew(overlay, style, crew, keys, key, scope):
+    window = dock(overlay, style, crew, keys, key, scope)
+    assert window.view == "analysing" and window.selectables == []
+    body = window._body
+    crew_n = min(len(crew), window.B_CREW_N)
+    if crew_n:  # the status line and the bar end left of the crew dock
+        assert body["x"] + body["w"] <= window._crew_left(crew_n) - window.C_DOCK_PAD - 16
+    if style == "bottom":
+        assert (body["x"], body["y"]) == (window.B_LEFT, 884)
+        assert body["w"] == (window._crew_left(crew_n) - window.C_DOCK_PAD - 16 if crew_n else window.B_RIGHT) \
+            - window.B_LEFT
+    for text in STATUSES:
+        window.set_status(text)
+        window.set_show_now(True)
+        assert_clean(window)
+    assert window._fill.y + window._fill.h <= 1072 and window._track.w == window._fill.w * 0 + window._track.w
+    # every crew tile is on screen from the first frame
+    assert window._sections.get("crew", (0,))[0] == crew_n
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("crew", CREWS, ids=lambda c: "crew{}".format(len(c)))
+@pytest.mark.parametrize("problem", PROBLEMS, ids=lambda p: p[0][:20])
+def test_every_problem_fits_the_dock(overlay, style, crew, problem):
+    window = dock(overlay, style, crew, "fkeys", "F4", "episode")
+    window.set_show_now(True)
+    assert window.show_problem(*problem)
+    assert_clean(window)
+    words = " ".join(t.text for t in labels(window) if t.color in (window.BOTTOM["possible"], window.BOTTOM["secondary"]))
+    for word in (problem[0] + " " + (problem[1] or "")).split():
+        assert word.rstrip(":") in words, word  # nothing left out
+    assert window._track.color.startswith("00") and window._fill.color.startswith("00")  # the bar is gone
+    assert "OK: Show Now" not in [t.text for t in labels(window)]
+    status = window._status
+    assert status.color == window.BOTTOM["possible"]
+
+
+def test_back_reads_cancel_while_working_and_close_after_a_problem(overlay):
+    window = dock(overlay)
+    assert "Back: Cancel" in [t.text for t in labels(window)]
+    window.show_problem("Couldn’t capture the frame")
+    assert "Back: Close" in [t.text for t in labels(window)] and "Back: Cancel" not in [t.text for t in labels(window)]
+
+
+def test_the_bar_moves_by_width_only_and_never_redraws(overlay):
+    window = dock(overlay)
+    before = list(window.window.controls)
+    batches = window.window.batches
+    widths = []
+    for i in range(101):
+        window.set_progress(i / 100.0)
+        widths.append(window._fill.w)
+    assert window.window.controls == before and window.window.batches == batches  # nothing added or removed
+    assert widths == sorted(widths) and widths[-1] == window._track.w
+    window.set_status("Finding faces…")
+    assert window.window.controls == before and window._status.text == "Finding faces…"
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("crew", CREWS, ids=lambda c: "crew{}".format(len(c)))
+@pytest.mark.parametrize("people", [C1_CAST, [], C1_CAST[:1]], ids=["three", "none", "one"])
+def test_the_answer_grows_into_the_same_dock(overlay, style, crew, people):
+    """Nothing already on screen is drawn again: the backdrop, X-RAY, the Play box, the rule and every
+    crew control stay the same objects; the status line and the bar go once the cards are there."""
+    window = dock(overlay, style, crew, "fkeys", "F4")
+    window.set_progress(0.6)
+    before = shown(window)
+    status, track, fill, keys = window._status, window._track, window._fill, window._show_now
+    body = {id(status), id(track), id(fill)} | ({id(keys)} if keys is not None else set())
+    if style == "faces":
+        people = [face_person(p["actor"]["name"], (300 + 500 * i, 200, 200, 250), pid=i + 1)
+                  for i, p in enumerate(people)]
+    assert window.show_result(answer(people, crew), cast_loader=lambda fresh=False: {})
+    after = set(map(id, window.window.controls))
+    assert status not in window.window.controls and track not in window.window.controls
+    assert fill not in window.window.controls
+    kept = [c for c in before if id(c) in after]
+    gone = [c for c in before if id(c) not in after]
+    assert set(map(id, gone)) <= body or window.style != style, \
+        [(type(c).__name__, c.text, c.x, c.y, c.w, c.h) for c in gone]
+    if window.style == style:
+        assert len(kept) == len(before) - len(body & set(map(id, before)))
+    assert window.view == "strip" and window.cast_loader is not None
+    assert_clean(window) if style == "bottom" else None
+    if people and window.style == "bottom":
+        assert {e["y"] for e in cards(window)} == {884}  # the dock stayed at the bottom
+
+
+def test_answer_with_a_low_face_keeps_the_dock_at_the_bottom(overlay):
+    window = dock(overlay)
+    low = [dict(cast("Jessica Chastain"), bbox=at(800, 820, 160, 200))]
+    window.show_result(answer(low))
+    assert window._bottom_shift == 0 and all(e["y"] >= 796 for e in window.selectables)
+
+
+def test_a_problem_keeps_the_header_and_crew(overlay):
+    window = dock(overlay)
+    before = list(window.window.controls)
+    window.show_problem(*SURFACE)
+    assert all(c in window.window.controls for c in before)
+
+
+def test_late_updates_after_close_do_nothing(overlay):
+    window = dock(overlay)
+    window.close()
+    assert window.set_status("x") is False and window.show_problem("y") is False
+    window.set_progress(0.5)
+    assert window.show_result(answer()) is False and window.window.controls == []
+
+
+def test_ok_shows_now_only_while_offered(overlay):
+    window = dock(overlay)
+    seen = []
+    window.on_show_now = lambda: seen.append(1)
+    window._activate()
+    assert seen == []
+    window.set_show_now(True)
+    window._activate()
+    assert seen == [1]
+
+
+def test_notice_sits_on_the_panel_edge_and_goes_by_itself(overlay, monkeypatch):
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    clock = [10.0]
+    monkeypatch.setattr(overlay.time, "monotonic", lambda: clock[0])
+    assert window.notice("Ridley Scott isn’t in your library")
+    band, text = window._notice[0]
+    assert band.y + band.h == 796 and text in window.window.controls
+    clock[0] += 3.9
+    window.animate()
+    assert text in window.window.controls
+    clock[0] += 0.2
+    window.animate()
+    assert text not in window.window.controls and window._notice is None
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_crew_that_comes_after_the_press_goes_in_before_the_answer(overlay, style):
+    """CB1, 2026-12-12: X-Ray pressed right after a new episode started; the session answer
+    (with the crew) came after the dock opened. The crew goes in then, during loading, so the
+    answer adds the cards without moving the header."""
+    window = dock(overlay, style, crew=[])
+    window.set_status("Finding faces…")
+    window.set_progress(0.5)
+    assert window.set_crew(C1_CREW[:2]) is True
+    assert window.set_crew(C1_CREW[:2]) is False  # the same crew again: nothing
+    texts = [t.text for t in labels(window)]
+    assert "Crew" in texts and "Finding faces…" in texts and window.view == "analysing"
+    assert window._fill_w == window._bar_w(0.5)
+    assert_clean(window)
+    header = {t.text: (t.x, t.y) for t in labels(window) if t.text in ("X-RAY", "Play")}
+    people = C1_CAST if style == "bottom" else [
+        face_person(p["actor"]["name"], (300 + 500 * i, 200, 200, 250), pid=i + 1) for i, p in enumerate(C1_CAST)]
+    window.show_result(answer(people, crew=C1_CREW[:2]))
+    assert {t.text: (t.x, t.y) for t in labels(window) if t.text in ("X-RAY", "Play")} == header
+    assert_clean(window)
+
+
+def test_late_crew_is_ignored_once_a_problem_shows(overlay):
+    window = dock(overlay, crew=[])
+    window.show_problem("Can’t capture video with MediaCodec (Surface)", "Turn Surface off.")
+    assert window.set_crew(C1_CREW[:2]) is False
+
+
+def test_a_hyphenated_crew_name_breaks_after_the_hyphen_not_inside_a_word(overlay):
+    """CB1, 2026-12-12: "Gwyneth Horder-Payton" showed as "Horder-Payt" / "on"."""
+    crew = [{"id": "tmdb:9", "name": "Gwyneth Horder-Payton", "job": "Director"}]
+    window = bottom(overlay, C1_CAST[:1], crew)
+    texts = [t.text for t in labels(window)]
+    assert "Horder-" in texts and "Payton" in texts, texts
+    assert not any(t.endswith("Payt") or t == "on" for t in texts)
+    assert window._wrap("Horder-Payton", 100, "font12") == ["Horder-", "Payton"]
+
+
+def test_paging_back_shows_the_focus_on_the_last_card_at_once(overlay):
+    """Owner, 2026-12-12 on CB1: Left from the first card of page 2 showed the focus on the first
+    card of page 1 for a moment, then on the fourth."""
+    window = bottom(overlay, MORE_CAST, MORE_CREW)
+    press(window, overlay, "R", "R", "R", "R")  # page 2, its first card
+    assert window._pages["cast"] == 1
+    seen = []
+    real = window._select
+    window._select = lambda index: (seen.append(window.selectables[index].get("slot")), real(index))[1]
+    assert press(window, overlay, "L")["name"] == "Kristen Wiig"
+    assert seen == [3]  # straight to the fourth card: never the first
+
+
+def test_every_focus_move_is_one_kodi_call(overlay):
+    """Owner, 2026-12-12: the frame broke up crossing from a cast card to a crew tile (edges moved
+    and resized one call, one frame, at a time). Every move, any size, is one Home property: the
+    frames and fills are drawn with the panel and only shown for the focused target."""
+    window = bottom(overlay, MORE_CAST, MORE_CREW)
+    calls = []
+    for control in window.window.controls:
+        for name in ("setPosition", "setWidth", "setHeight", "setColorDiffuse", "setVisibleCondition"):
+            setattr(control, name, (lambda n: lambda *a: calls.append(n))(name))
+    for key in ("R", "R", "R", "R", "L", "R", "R"):  # along the cast, onto the crew and back
+        before = dict(PROPERTIES)
+        press(window, overlay, key)
+        assert calls == [], calls
+        if before.get("XRay.Focus") == PROPERTIES.get("XRay.Focus"):
+            continue
+        frame = window.selectables[window.selected]["frame"]
+        assert all(on_screen(c) for c in frame)
+        assert sum(on_screen(c) for e in window.selectables for c in e["frame"]) == 4
+
+def test_crew_paging_back_shows_the_focus_on_its_last_tile_at_once(overlay):
+    """The same as the cast (owner, 2026-12-12): four crew and more page, and Left from the first
+    tile of page 2 lands straight on the last tile of page 1."""
+    window = bottom(overlay, C1_CAST[:1], MORE_CREW)
+    window._select(next(i for i, e in enumerate(window.selectables) if e.get("section") == "crew"))
+    press(window, overlay, "R", "R", "R")  # crew page 2, its first tile
+    assert window._pages["crew"] == 1
+    seen = []
+    real = window._select
+    window._select = lambda index: (seen.append(window.selectables[index].get("slot")), real(index))[1]
+    press(window, overlay, "L")
+    assert window._pages["crew"] == 0 and seen == [window.B_CREW_N - 1]

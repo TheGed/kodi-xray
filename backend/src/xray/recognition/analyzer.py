@@ -14,6 +14,7 @@ from xray.config import Settings
 from xray.db import Database
 from xray.media import FrameExtractor, SecurePathResolver
 from xray.metadata import MetadataProvider
+from xray import progress
 from xray.privacy import media_identity_key
 from xray.recognition.backend import FaceObservation, FaceRecognitionBackend, frame_from_upload, load_bgr
 from xray.recognition.matching import MatchResult, match_embedding
@@ -196,7 +197,9 @@ class SceneAnalyzer:
         cached = self.database.get_cached(media_id, bucket, self._cache_id) if not queued else None
         crew = self.crew_for(media_id, request.media)
         scope = self.database.cast_scope_by_id(media_id)
+        pid, kind = getattr(request, "progress_id", None), "file" if source == "file" else "screen"
         if cached:
+            progress.report(pid, kind, "done")
             cached["gallery_ready"], cached["gallery_queued"] = ready, 0
             cached["cast_scope"] = scope
             cached["cache_hit"] = True
@@ -206,15 +209,20 @@ class SceneAnalyzer:
             return cached
         if not self.recognizer.ready:
             raise RuntimeError("face recognition model is unavailable")
+        progress.report(pid, kind, "reading")
         frame = self._downscale(load_frame())
+        progress.report(pid, kind, "detecting")
         gallery = self.database.gallery_for_media(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
         rec = self.settings.recognition
         people = []
         unknown_boxes: list[dict[str, float]] = []
-        for face, view, image in self._frame_faces(frame):
+        faces = list(self._frame_faces(frame))
+        progress.report(pid, kind, "matching", 0, len(faces))
+        for index, (face, view, image) in enumerate(faces):
             vector = self.recognizer.embed(self.recognizer.align(image, face))
+            progress.report(pid, kind, "matching", index + 1, len(faces))
             match = match_embedding(vector, gallery, rec.match_threshold, rec.match_margin)
             weak = face.detector_confidence < rec.detector_threshold
             logger.info(
@@ -259,6 +267,7 @@ class SceneAnalyzer:
         response["crew"] = crew
         response["gallery_ready"], response["gallery_queued"] = ready, queued
         response["cast_scope"] = scope
+        progress.report(pid, kind, "done")
         return response
 
     def _possible(self, match: MatchResult) -> bool:

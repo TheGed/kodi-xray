@@ -362,6 +362,16 @@ def test_crew_lists_directors_first_and_maps_writer_jobs(tmp_path, monkeypatch):
     assert _calls == ["/movie/238/credits"]
 
 
+def test_crew_keeps_every_director_and_writer_for_the_pages(tmp_path, monkeypatch):
+    """Owner, 2026-12-12: the add-on pages the crew, so the engine no longer cuts it at eight."""
+    crew = [{"id": i, "name": "Writer {}".format(i), "job": "Writer"} for i in range(1, 12)]
+    crew.append({"id": 99, "name": "The Director", "job": "Director"})
+    provider, _calls = tmdb_provider(tmp_path, monkeypatch, {"/movie/7/credits": {"cast": [], "crew": crew}})
+    media = MediaPayload.model_validate({"media_type": "movie", "unique_ids": {"tmdb": "7"}})
+    found = provider.get_crew(media)
+    assert len(found) == 12 and found[0]["name"] == "The Director"
+
+
 def test_crew_falls_back_to_kodi_names_without_tmdb(tmp_path):
     from xray.metadata.providers import CompositeMetadataProvider
 
@@ -710,3 +720,22 @@ def test_person_info_endpoint_passes_id_name_and_exclude(client):
     assert http.get("/api/v1/people/tmdb:1/info").status_code == 401
     assert seen[0] == ("tmdb:5294", None, {"movie:286217", "tv:1"})
     assert seen[1] == (None, "Ridley Scott", set())
+
+
+def test_session_start_answers_crew_and_gallery_counts(client):
+    """engine-v15: the add-on shows the crew from the X-Ray press on, and asks how far the cast
+    photos are without analysing a frame."""
+    http, svc = client
+    svc.metadata.get_crew = lambda media: [{"id": "tmdb:1", "name": "Francis Ford Coppola", "job": "Director"}]
+    media = {"media_type": "movie", "unique_ids": {"tmdb": "238"},
+             "cast": [{"name": "Marlon Brando", "roles": ["Vito"]}]}
+    started = http.post("/api/v1/session/start", headers=AUTH, json={"client_id": "cb1", "media": media})
+    assert started.status_code == 202, started.text
+    body = started.json()
+    assert body["crew"] == [{"id": "tmdb:1", "name": "Francis Ford Coppola", "job": "Director", "image": None}]
+    assert "cast_scope" in body
+    gallery = http.get("/api/v1/media/{}/gallery".format(body["media_key"]), headers=AUTH)
+    assert gallery.status_code == 200, gallery.text
+    assert set(gallery.json()) == {"gallery_ready", "gallery_queued"}
+    assert http.get("/api/v1/media/{}/gallery".format("0" * 64), headers=AUTH).status_code == 404
+    assert http.get("/api/v1/media/{}/gallery".format(body["media_key"])).status_code == 401

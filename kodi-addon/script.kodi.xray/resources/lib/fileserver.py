@@ -16,12 +16,14 @@ import ipaddress
 import secrets
 import socket
 import threading
+import time
 import urllib.parse
 
 import xbmc
 import xbmcvfs
 
 CHUNK = 1 << 20
+IDLE_CLOSE = 60.0  # seconds: a kept handle is closed once the engine has not asked for this long
 SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # Tailscale and other VPNs
 
 
@@ -63,9 +65,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if share is None:
             self._fail(404)
             return
-        handle = xbmcvfs.File(share)
+        handle, size = owner.take_handle(share)
         try:
-            size = handle.size()
             if not size or size < 0:
                 self._fail(501)  # a stream with no size (Live TV): the engine can't seek in it
                 return
@@ -88,9 +89,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                handle = self._at(owner, share, handle, start)
                 self.send_response(206)
                 self.send_header("Content-Range", "bytes {}-{}/{}".format(start, end, size))
             else:
+                handle = self._at(owner, share, handle, 0)
                 self.send_response(200)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Type", "application/octet-stream")
@@ -99,8 +102,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             if not body:
                 return
             # The whole range asked for: FFmpeg stops reading (closes) once it has its frame.
-            if start:
-                handle.seek(start, 0)
             left = end - start + 1
             while left > 0 and owner.is_shared(share):
                 data = handle.readBytes(min(CHUNK, left))
@@ -111,7 +112,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (ConnectionError, OSError):
             pass  # the engine closed the connection: normal after a seek
         finally:
-            handle.close()
+            owner.give_back(share, handle)
+
+    @staticmethod
+    def _at(owner, share, handle, start):
+        """`handle` at byte `start`. Always seek: a kept handle is still where the last range
+        ended, 0 included (CB1, 2026-12-12). One that can't seek is swapped for a new one."""
+        try:
+            if handle.seek(start, 0) == start:
+                return handle
+        except Exception:
+            pass
+        _close(handle)
+        handle = xbmcvfs.File(share)
+        handle.seek(start, 0)
+        return handle
 
     def _fail(self, status):
         self.send_response(status)
@@ -133,6 +148,53 @@ class FileServer:
         self._bind = None
         self._path = None
         self._token = None
+        # One open handle (and the file's size) kept for the video being served: FFmpeg asks for
+        # several ranges per frame, and opening the file again for each one costs a round trip to
+        # the NAS every time (SMB/NFS). Never shared by two requests at once.
+        self._idle = None  # (path, handle, size, since)
+
+    def take_handle(self, path):
+        """An open handle on `path` and its size: the kept one when it is free, else a new one."""
+        with self._lock:
+            idle, self._idle = self._idle, None
+        if idle is not None:
+            if idle[0] == path and time.monotonic() - idle[3] < IDLE_CLOSE:
+                return idle[1], idle[2]
+            _close(idle[1])
+        handle = xbmcvfs.File(path)
+        try:
+            return handle, handle.size()
+        except Exception:
+            _close(handle)
+            raise
+
+    def give_back(self, path, handle):
+        """Keep the handle for the next range of the same video; anything else is closed."""
+        try:
+            size = handle.size()
+        except Exception:
+            size = None
+        keep = size is not None and size > 0 and self.is_shared(path)
+        with self._lock:
+            if keep and self._idle is None:
+                self._idle, handle = (path, handle, size, time.monotonic()), None
+        if handle is not None:
+            _close(handle)
+
+    def _drop_idle(self):
+        with self._lock:
+            idle, self._idle = self._idle, None
+        if idle is not None:
+            _close(idle[1])
+
+    def tidy(self):
+        """Close a kept handle nobody has used for a while (the service calls this now and then)."""
+        with self._lock:
+            idle = self._idle
+            if idle is None or time.monotonic() - idle[3] < IDLE_CLOSE:
+                return
+            self._idle = None
+        _close(idle[1])
 
     def running(self):
         return self._server is not None
@@ -158,6 +220,7 @@ class FileServer:
         with self._lock:
             server, self._server, self._bind = self._server, None, None
             self._path = self._token = None
+        self._drop_idle()
         if server is not None:
             try:
                 server.shutdown()
@@ -172,14 +235,19 @@ class FileServer:
         with self._lock:
             if self._server is None:
                 raise RuntimeError("the video file server is not running")
-            if path != self._path or self._token is None:
+            new = path != self._path or self._token is None
+            if new:
                 self._path, self._token = path, secrets.token_urlsafe(24)
-            return "/{}/video".format(self._token), self._server.server_address[1]
+            address = "/{}/video".format(self._token), self._server.server_address[1]
+        if new:
+            self._drop_idle()  # the old video's handle
+        return address
 
     def unshare(self):
         """Playback stopped: the address stops working."""
         with self._lock:
             self._path = self._token = None
+        self._drop_idle()
 
     def share_for(self, client, request_path):
         with self._lock:
@@ -193,6 +261,13 @@ class FileServer:
     def is_shared(self, path):
         with self._lock:
             return self._path == path and self._token is not None
+
+
+def _close(handle):
+    try:
+        handle.close()
+    except Exception:
+        pass
 
 
 def kodi_address(backend_url):

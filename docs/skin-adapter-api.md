@@ -1,5 +1,8 @@
 # Skin adapter API v1
 
+This page records the upstream skin adapter interface. For Cards and Faces
+in add-on 1.0.7, see the [current add-on guide](kodi-addon.md#using-the-panel).
+
 An adapter supplies:
 
 - `get_safe_regions(gui_width, gui_height)`;

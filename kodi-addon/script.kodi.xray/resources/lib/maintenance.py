@@ -104,6 +104,5 @@ def run(action):
         home.clearProperty(PROPERTY)
         perform(action)
     home.clearProperty(DONE)
-    xbmcgui.Dialog().notification("Kodi X-Ray", "{} ({})".format(DONE_TEXT[action], human(amount)),
-                                  xbmcgui.NOTIFICATION_INFO, 3000)
+    xbmc.log("Kodi X-Ray: {} ({})".format(DONE_TEXT[action], human(amount)), xbmc.LOGINFO)  # the page shows it
     return True

@@ -17,6 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 from xray import __version__
+from xray import progress as xray_progress_store
 from xray.api.schemas import (
     FrameXRayRequest,
     HealthResponse,
@@ -121,6 +122,8 @@ def _checks() -> dict[str, object]:
         "file_mode": bool(svc.settings.path_maps),
         "screen_mode": svc.settings.screen.enabled,
         "video_file": True,  # engine-v13: /api/v1/xray/video (Picture source: Video file)
+        "progress": True,  # engine-v15: /api/v1/xray/progress/{progress_id}
+        "gallery": True,  # engine-v15: /api/v1/media/{media_key}/gallery, crew in session/start
         "ffmpeg": Path(svc.settings.media.ffmpeg).is_file(),
         "ffprobe": Path(svc.settings.media.ffprobe).is_file(),
     }
@@ -168,7 +171,8 @@ def session_start(request: SessionStartRequest) -> dict:
         scope = getattr(svc.metadata, "cast_scope", None)
         if scope:
             svc.database.set_cast_scope(media_id, scope(request.media))
-        svc.database.set_media_crew(media_id, svc.metadata.get_crew(request.media))
+        crew = svc.metadata.get_crew(request.media)
+        svc.database.set_media_crew(media_id, crew)
         gallery_ready, gallery_queued = svc.database.gallery_counts(
             media_id, svc.recognizer.model_id, svc.recognizer.model_version
         )
@@ -177,6 +181,9 @@ def session_start(request: SessionStartRequest) -> dict:
             "media_key": media_key,
             "gallery_ready": gallery_ready,
             "gallery_queued": gallery_queued,
+            # engine-v15: the add-on shows the crew from the X-Ray press on, before any answer
+            "crew": crew,
+            "cast_scope": svc.database.cast_scope_by_id(media_id),
         }
     resolved = svc.resolver.resolve(request.media.file)
     probe = svc.extractor.probe(resolved.path)
@@ -198,6 +205,8 @@ def session_start(request: SessionStartRequest) -> dict:
         "media_key": media_key,
         "gallery_ready": gallery_ready,
         "gallery_queued": gallery_queued,
+        "crew": svc.analyzer.crew_for(media_id, request.media),
+        "cast_scope": svc.database.cast_scope_by_id(media_id),
     }
 
 
@@ -272,6 +281,15 @@ async def xray_video(request: VideoXRayRequest) -> dict:
     return result
 
 
+@app.get("/api/v1/xray/progress/{progress_id}", dependencies=[Depends(require_auth)])
+def xray_progress(progress_id: str) -> dict:
+    """engine-v15: the step an X-Ray request with this progress_id is at (xray.progress)."""
+    entry = xray_progress_store.get(progress_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="no such request")
+    return entry
+
+
 @app.get("/api/v1/people/{person_id:path}/portrait", dependencies=[Depends(require_auth)])
 def portrait(person_id: str):
     path = services().database.portrait(person_id)
@@ -289,6 +307,18 @@ def person_info(person_id: str, name: str | None = None, exclude: str | None = N
     if info is None:
         raise HTTPException(status_code=404, detail="person info unavailable")
     return info
+
+
+@app.get("/api/v1/media/{media_key}/gallery", dependencies=[Depends(require_auth)])
+def media_gallery(media_key: str) -> dict:
+    """engine-v15: how many of the title's cast have reference photos and how many photo jobs are
+    still queued, without analysing anything (the add-on's "Getting cast photos" step)."""
+    svc = services()
+    media_id = svc.database.media_id(media_key)
+    if media_id is None:
+        raise HTTPException(status_code=404, detail="unknown media")
+    ready, queued = svc.database.gallery_counts(media_id, svc.recognizer.model_id, svc.recognizer.model_version)
+    return {"gallery_ready": ready, "gallery_queued": queued}
 
 
 @app.get("/api/v1/media/{media_key}/cast", dependencies=[Depends(require_auth)])

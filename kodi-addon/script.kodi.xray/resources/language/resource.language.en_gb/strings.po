@@ -83,12 +83,12 @@ msgid "Choose what opens X-Ray while watching."
 msgstr "Choose what opens X-Ray while watching."
 
 msgctxt "#32052"
-msgid "Photo cache limit"
-msgstr "Photo cache limit"
+msgid "Maximum cached actor photos"
+msgstr "Maximum cached actor photos"
 
 msgctxt "#32053"
-msgid "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
-msgstr "Most actor photos kept on this device (about 15 KB each). Older ones are deleted."
+msgid "How many actor photos this device keeps (about 15 KB each). Older ones are deleted first."
+msgstr "How many actor photos this device keeps (about 15 KB each). Older ones are deleted first."
 
 msgctxt "#32060"
 msgid "Where faces are checked"
@@ -135,8 +135,8 @@ msgid "Installs the face engine (about 135 MB) or updates it when a newer one is
 msgstr "Installs the face engine (about 135 MB) or updates it when a newer one is published."
 
 msgctxt "#32071"
-msgid "When I select a person"
-msgstr "When I select a person"
+msgid "Person page"
+msgstr "Person page"
 
 msgctxt "#32072"
 msgid "Choose what OK opens (with X-Ray Info: its Open button and films). Auto opens the add-on the video came from."
@@ -267,12 +267,12 @@ msgid "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Sty
 msgstr "Where X-Ray cards appear. On the panel, Menu (C on a keyboard) or the Style button switches style."
 
 msgctxt "#32112"
-msgid "Match score"
-msgstr "Match score"
+msgid "Match score format"
+msgstr "Match score format"
 
 msgctxt "#32113"
-msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor)."
-msgstr "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor)."
+msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor). The Score button on the panel turns the score on or off."
+msgstr "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor). The Score button on the panel turns the score on or off."
 
 msgctxt "#32114"
 msgid "Percent"
@@ -303,8 +303,8 @@ msgid "Used by Auto for your own files and library (not add-on streams)."
 msgstr "Used by Auto for your own files and library (not add-on streams)."
 
 msgctxt "#32121"
-msgid "Panel style button"
-msgstr "Panel style button"
+msgid "Current panel style button"
+msgstr "Current panel style button"
 
 msgctxt "#32122"
 msgid "Changes the panel style while X-Ray is open. Menu (C) and the Style button on the panel always work too."
@@ -315,8 +315,8 @@ msgid "Choose panel style button"
 msgstr "Choose panel style button"
 
 msgctxt "#32124"
-msgid "Match score button"
-msgstr "Match score button"
+msgid "Current match score button"
+msgstr "Current match score button"
 
 msgctxt "#32125"
 msgid "Changes the match score while X-Ray is open. The Score button on the panel always works too."
@@ -366,14 +366,6 @@ msgctxt "#32136"
 msgid "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
 msgstr "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
 
-msgctxt "#32137"
-msgid "Progress messages"
-msgstr "Progress messages"
-
-msgctxt "#32138"
-msgid "Small notices such as “Analysing faces…” and “Getting cast photos…”. Warnings are always shown."
-msgstr "Small notices such as “Analysing faces…” and “Getting cast photos…”. Warnings are always shown."
-
 msgctxt "#32139"
 msgid "Clear saved data"
 msgstr "Clear saved data"
@@ -391,12 +383,12 @@ msgid "Delete the face engine from this device. Download it again to use X-Ray h
 msgstr "Delete the face engine from this device. Download it again to use X-Ray here."
 
 msgctxt "#32143"
-msgid "Shortcut keys"
-msgstr "Shortcut keys"
+msgid "Shortcut labels"
+msgstr "Shortcut labels"
 
 msgctxt "#32144"
-msgid "How the panel shows its shortcuts: F1, F2, F3 on a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
-msgstr "How the panel shows its shortcuts: F1, F2, F3 on a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
+msgid "Which shortcuts the panel shows: F1, F2, F3 for a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
+msgstr "Which shortcuts the panel shows: F1, F2, F3 for a keyboard, or the red, green and yellow buttons of a remote. Both work either way."
 
 msgctxt "#32145"
 msgid "F keys"
@@ -433,3 +425,39 @@ msgstr "Local videos only"
 msgctxt "#32153"
 msgid "Always"
 msgstr "Always"
+
+msgctxt "#32154"
+msgid "Picture"
+msgstr "Picture"
+
+msgctxt "#32155"
+msgid "Open X-Ray"
+msgstr "Open X-Ray"
+
+msgctxt "#32156"
+msgid "Panel buttons"
+msgstr "Panel buttons"
+
+msgctxt "#32157"
+msgid "When I select a person"
+msgstr "When I select a person"
+
+msgctxt "#32158"
+msgid "Appearance"
+msgstr "Appearance"
+
+msgctxt "#32159"
+msgid "Card details"
+msgstr "Card details"
+
+msgctxt "#32160"
+msgid "Recognition feedback"
+msgstr "Recognition feedback"
+
+msgctxt "#32161"
+msgid "Storage"
+msgstr "Storage"
+
+msgctxt "#32162"
+msgid "Troubleshooting"
+msgstr "Troubleshooting"

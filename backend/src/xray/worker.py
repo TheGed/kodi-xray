@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import signal
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from xray.config import load_settings
 from xray.db import Database
@@ -20,16 +21,25 @@ def run_loop(should_stop) -> None:
     recognizer = OpenCvSFaceBackend(settings)
     builder = GalleryBuilder(settings, database, recognizer, CompositeMetadataProvider(settings))
     next_maintenance = time.monotonic() + 300  # first pass 5 min after start
-    while not should_stop():
-        if builder.run_one():
-            continue
-        if time.monotonic() >= next_maintenance:
-            try:
-                logging.info("maintenance %s", builder.maintain())
-            except Exception:  # never let housekeeping stop the worker
-                logging.exception("maintenance failed")
-            next_maintenance = time.monotonic() + 86400
-        time.sleep(2)
+    with ThreadPoolExecutor(max_workers=builder.PEOPLE_AT_ONCE, thread_name_prefix="gallery") as pool:
+        running: set = set()
+        while not should_stop():
+            running = {future for future in running if not future.done()}
+            while len(running) < builder.PEOPLE_AT_ONCE:
+                job = builder.claim()
+                if not job:
+                    break
+                running.add(pool.submit(builder.process, job))
+            if running:
+                wait(running, timeout=1.0, return_when=FIRST_COMPLETED)
+                continue
+            if time.monotonic() >= next_maintenance:
+                try:
+                    logging.info("maintenance %s", builder.maintain())
+                except Exception:  # never let housekeeping stop the worker
+                    logging.exception("maintenance failed")
+                next_maintenance = time.monotonic() + 86400
+            time.sleep(1)  # nothing to fetch: look again in a second (a new title waits at most that)
 
 
 def main() -> None:

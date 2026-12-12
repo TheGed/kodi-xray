@@ -40,13 +40,23 @@ Run `xrayctl doctor`, then `xrayctl health`. Inspect services with
   frame without tone mapping, which is usable but may reduce recognition.
 - Kodi overlay disappears: an incompatible OSD is open, playback resumed, or a
   seek invalidated the result. This is deliberate stale-state protection.
-- Non-linear stretch shows a side panel: exact face anchoring is intentionally
-  disabled in that mode.
+- In the upstream rendering layout, non-linear stretch uses a side panel
+  because exact face anchoring is disabled in that mode.
+
+## Panel placement
+
+**Cards** and **Faces** open at the bottom. After you switch styles, the
+panel can move to the top when that covers fewer faces.
 
 ## Add-on messages
 
-These appear as notices in Kodi (*No one recognised* on the panel itself). The add-on's start page (open
-**Kodi X-Ray** from the add-on list) re-runs the checks and shows the next step.
+Problems after an X-Ray press appear in amber in the panel, with advice below
+when available. In 1.0.7 the panel closes after about four seconds, or ten for a
+longer message or one with advice. Press Back to close it sooner. Problems that
+occur while the panel is closed appear in a band above it on the next press.
+Examples include an unreachable server at playback start, a stopped engine, and
+“No face engine for this device.” The start page (open **Kodi X-Ray** from the
+add-on list) re-runs the checks and shows the next step.
 
 - **Can't reach your X-Ray server. Check the server address.** Nothing answered
   at *Settings → Setup → Server address*. Check the IP and port (e.g.
@@ -58,15 +68,15 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
 - **Enter your server's access token in Settings.** The token is empty: enter
   `XRAY_API_TOKEN` under *Settings → Setup → Server access token*.
 - **The X-Ray server took too long. Try a longer timeout.** Raise *Connection
-  timeout (seconds)* (an advanced setting under *Setup → Home server*). The
+  timeout (seconds)* (shown at Kodi's *Advanced* settings level, under *Setup → Recognition*). The
   first request for a new title is slower while the cast is fetched.
 - **The server can't read this picture source. Set Picture source to Screen.**
-  The server refused the request. Use *Settings → Advanced → Picture source →
+  The server refused the request. Use *Settings → Playback → Picture source →
   Screen*.
-- **Kodi can't capture video played with MediaCodec (Surface).** On Android, Kodi
+- **Can't capture video with MediaCodec (Surface).** On Android, Kodi
   plays video through *MediaCodec (Surface)* by default: the decoded picture goes
   straight to the display hardware, past Kodi's renderer, so Kodi has no frame to give
-  X-Ray. Set *Settings → Advanced → Picture source → Video file* (your own files,
+  X-Ray. Set *Settings → Playback → Picture source → Video file* (your own files,
   not add-on streams yet), or turn off *Kodi Settings → Player → Videos → Allow
   hardware acceleration - MediaCodec (Surface)* (shown at the Advanced settings
   level): smooth playback of 4K, HEVC and HDR
@@ -78,8 +88,11 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
   on the Kodi device can block that (on Windows, allow Kodi on private networks); so
   can a disc image (ISO) or a stream Kodi can't seek in. Use Screen for those.
   Add-on streams (POV, debrid links) are too slow this way for now: Screen works.
-- **Picture source Video file needs a newer X-Ray server / face engine.** Update the
-  server (or *Settings → Update face engine*), or use Screen.
+- **Picture source Video file needs a newer X-Ray server / face engine.** For
+  the local engine, use **Settings → Setup → Download or update face engine**.
+  On Docker, run `docker compose pull` and then `docker compose up -d`. On
+  Windows, open **Check for Kodi X-Ray Server Updates** from the Start menu.
+  You can also use Screen.
 - **No face engine for this device…** No engine build exists for this
   platform (builds exist for Linux and Windows on x86-64 and,
   experimental, Linux on 64-bit ARM; not for 32-bit ARM such as CoreELEC
@@ -99,9 +112,11 @@ These appear as notices in Kodi (*No one recognised* on the panel itself). The a
 - **Under 300 MB free: X-Ray is clearing its oldest saved photos to make room.** The
   device is nearly full. Everything X-Ray saves is a cache, so it keeps working: the
   oldest photos and analyses are deleted first and new ones are saved as usual.
-- **Check for Updates says it can't reach the update server.** The device can't
+- **Check for Updates and See Changelog says it can't reach the update server.** The device can't
   open `https://theged.github.io/kodi-xray/`. Check the internet connection; Kodi's
   own daily repository check will pick up the update later anyway.
-- **Getting cast photos (N)…** stays for a minute on a new title: the engine is
-  fetching photos of each actor. The panel opens by itself when they're ready, and
-  OK shows what's ready so far.
+- **1/2 Getting cast photos · N of M** can appear while the engine fetches cast
+  photos for a new title. Engine 15 fetches photos for up to four people at a
+  time. The same bar moves on to **2/2 Matching faces**. While the photos are
+  coming in, press **OK** when **Show Now** appears to see the result available
+  so far.
