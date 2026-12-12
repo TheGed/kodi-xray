@@ -211,3 +211,11 @@ def test_a_seek_that_lands_near_the_position_is_fine(monkeypatch):
 
     monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(True, 2_548_000.0))
     assert frame_from_url("http://127.0.0.1:1/token/video", 2550.0).shape == (24, 32, 3)
+
+
+def test_answers_saved_before_engine_18_are_never_served():
+    """The dock's crew photos were saved as faces by add-on 1.0.7 to 1.0.7.3 (CB1): engine 18
+    keys its saved answers anew, so every older one is a miss."""
+    from xray.recognition import analyzer
+
+    assert analyzer.ANALYZER_VERSION == "7"

@@ -23,7 +23,7 @@ logger = logging.getLogger("xray.analyzer")
 
 # Part of the analysis cache key: a paused frame is analysed again after an
 # engine update instead of returning a result made with the old rules.
-ANALYZER_VERSION = "6"
+ANALYZER_VERSION = "7"  # 7: answers saved before engine 18 may hold the dock's crew photos as faces
 
 
 class SceneAnalyzer:

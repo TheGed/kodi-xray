@@ -65,6 +65,46 @@ def perform(action):
     return left
 
 
+ANALYSES_DROPPED = ".analyses-dropped-1.0.7.4"
+
+
+def drop_saved_analyses_once():
+    """Once, after the update to 1.0.7.4: the engine's saved answers (not its cast photos or face
+    data) go. From 1.0.7 to 1.0.7.3 the Screen picture was taken with X-Ray's dock open, and on
+    LibreELEC the picture holds it: the dock's crew photos were saved as faces on screen (owner,
+    2026-12-13). Run before the engine starts. The number of answers deleted, or None when it
+    was done before or could not be done now (tried again at the next start)."""
+    base = _base()
+    mark = os.path.join(base, ANALYSES_DROPPED)
+    if os.path.exists(mark):
+        return None
+    database = os.path.join(base, "engine-data", "xray.db")
+    removed = 0
+    if os.path.isfile(database):
+        import sqlite3
+
+        try:
+            connection = sqlite3.connect(database, timeout=10)
+            try:
+                connection.execute("PRAGMA foreign_keys=ON")  # their detections go with them
+                removed = connection.execute("DELETE FROM analyses").rowcount
+                connection.commit()
+            finally:
+                connection.close()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                xbmc.log("Kodi X-Ray: saved answers not cleared yet: {}".format(exc), xbmc.LOGWARNING)
+                return None
+    try:
+        with open(mark, "w", encoding="utf-8") as handle:
+            handle.write("1.0.7.4")
+    except OSError:
+        return None
+    if removed:
+        xbmc.log("Kodi X-Ray: {} saved answers cleared once (1.0.7.4)".format(removed), xbmc.LOGINFO)
+    return removed
+
+
 def summary():
     """For the start page: "Face engine 280 MB · Saved data 4 MB · 11.9 GB free"."""
     text = "Face engine {} \u00b7 Saved data {}".format(human(size("remove_engine")), human(size("clear_data")))

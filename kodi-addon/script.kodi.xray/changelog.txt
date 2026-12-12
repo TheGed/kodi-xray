@@ -4,6 +4,19 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7.4, engine 18, Windows server 8
+
+- **No more "Possible" person who isn't there.** Since 1.0.7, with Picture source Screen, X-Ray's
+  panel opened before the picture was taken, and on LibreELEC the picture holds Kodi's own screen:
+  the director's or writer's photo in the panel was found as a face. It showed up as a Possible
+  cast member with no frame around anyone, always at the same place, and the Faces style said the
+  frame did not fit. The picture is now taken first and the panel opens right after (at once
+  when the video is already paused, about 0.2 seconds later when it was playing).
+- **Saved answers start fresh, once.** Answers saved from 1.0.7 to 1.0.7.3 can hold such a
+  photo. After this update the face engine on your device forgets its saved answers once (cast
+  photos and face data stay); engine 18, the Docker image and Windows server 8 do the same for a
+  server. The first X-Ray at a moment you looked at before takes a little longer once.
+
 ## Add-on 1.0.7.3, engine 17, Windows server 7
 
 A full code review of 1.0.7.2. Fixes, most of them in rare situations:

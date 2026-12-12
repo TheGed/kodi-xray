@@ -1940,3 +1940,37 @@ def test_a_failed_capture_still_says_so_in_the_dock(service, kodi, controller, p
     monkeypatch.setattr(controller, "android_surface_video", lambda: False)
     _press(service, kodi, controller, monkeypatch, capture=no_picture)
     assert panels[0].result["analysing"]["error"] == "Couldn\u2019t capture the frame"
+
+
+def test_saved_answers_are_cleared_once_after_the_update(kodi, monkeypatch, tmp_path):
+    """1.0.7.4: answers saved by 1.0.7 to 1.0.7.3 can hold the dock's crew photos as faces; they
+    go once (cast photos and face data stay), never again after."""
+    import sqlite3
+
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    (tmp_path / "engine-data").mkdir()
+    database = tmp_path / "engine-data" / "xray.db"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            "CREATE TABLE analyses (id INTEGER PRIMARY KEY, response_json TEXT);"
+            "CREATE TABLE detections (id INTEGER PRIMARY KEY,"
+            " analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE);"
+            "CREATE TABLE embeddings (id INTEGER PRIMARY KEY);"
+            "INSERT INTO analyses(id, response_json) VALUES (1, 'paul rudd'), (2, 'x');"
+            "INSERT INTO detections(analysis_id) VALUES (1), (2); INSERT INTO embeddings DEFAULT VALUES;")
+    assert maintenance.drop_saved_analyses_once() == 2
+    with sqlite3.connect(database) as connection:
+        assert [connection.execute("SELECT COUNT(*) FROM " + t).fetchone()[0]
+                for t in ("analyses", "detections", "embeddings")] == [0, 0, 1]
+        connection.execute("INSERT INTO analyses(id, response_json) VALUES (3, 'new and right')")
+    assert maintenance.drop_saved_analyses_once() is None  # once only
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0] == 1
+
+
+def test_no_engine_data_yet_is_marked_done(kodi, monkeypatch, tmp_path):
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    assert maintenance.drop_saved_analyses_once() == 0
+    assert maintenance.drop_saved_analyses_once() is None

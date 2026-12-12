@@ -1829,6 +1829,12 @@ def run_service():
     player = XRayPlayer(controller)
     HOME.setProperty("XRay.Service", "true")
     try:
+        from . import maintenance
+
+        maintenance.drop_saved_analyses_once()  # before the engine opens its database
+    except Exception as exc:
+        xbmc.log("Kodi X-Ray: saved answers not cleared: {!r}".format(exc), xbmc.LOGWARNING)
+    try:
         install_default_key(controller.addon)
         sync_key_name()
     except Exception as exc:  # never block the service on this
