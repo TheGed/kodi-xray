@@ -3,11 +3,13 @@
 ## Installing
 
 - **Could not connect to repository** (Kodi X-Ray Repository, right after
-  installing it from the zip): usually a one-off network hiccup. Wait a
-  minute, or restart Kodi, and open *Install from repository* again. If it
-  keeps failing, open `https://theged.github.io/kodi-xray/addons.xml.md5` in a
-  browser on the same network: if that doesn't load, something on the network
-  (DNS, an ad blocker, a VPN) blocks GitHub Pages.
+  installing it from the zip): restart Kodi and try again. Kodi remembers the
+  source's file list from when you browsed it, and until the repository site
+  listed its index files too (fixed on 2026-12-12) it refused them without
+  asking the server. If it keeps failing after a restart, open
+  `https://theged.github.io/kodi-xray/addons.xml.md5` in a browser on the
+  same network: if that doesn't load, something on the network (DNS, an ad
+  blocker, a VPN) blocks GitHub Pages.
 - **Windows: SmartScreen stops KodiXRayServerSetup.exe.** Choose **More info →
   Run anyway**; the program isn't code-signed.
 - **Windows server: Kodi can't reach it.** The PC must be awake and its network

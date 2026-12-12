@@ -44,7 +44,13 @@ def build(out: Path) -> None:
     addons_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<addons>\n' + "\n".join(entries) + "\n</addons>\n"
     (out / "addons.xml").write_text(addons_xml, encoding="utf-8")
     (out / "addons.xml.md5").write_text(hashlib.md5(addons_xml.encode("utf-8")).hexdigest(), encoding="utf-8")
-    links = "".join(f'<li><a href="{p.relative_to(out).as_posix()}">{p.name}</a></li>' for p in sorted(out.rglob("*.zip")))
+    # Kodi reads this page as the source's file list when someone browses it (Install from zip)
+    # and keeps that list in its directory cache; until Kodi restarts, CFile::Open refuses any
+    # file of the folder missing from it without asking the server. So the files the repository
+    # reads right after its install, addons.xml and addons.xml.md5, must be listed here too, or
+    # Kodi says "Could not connect to repository" (seen on Windows and Tizen, 2026-12-12).
+    files = [out / "addons.xml", out / "addons.xml.md5"] + sorted(out.rglob("*.zip"))
+    links = "".join(f'<li><a href="{p.relative_to(out).as_posix()}">{p.name}</a></li>' for p in files)
     (out / "index.html").write_text(
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Kodi X-Ray Repository</title></head><body>"
         "<h1>Kodi X-Ray Repository</h1><p>In Kodi: Settings &gt; File manager &gt; Add source, enter this URL, "
