@@ -58,15 +58,61 @@ def plain_biography(text):
     return re.sub(r"\s+([,.;])", r"\1", text)
 
 class PanelInput(xbmcgui.WindowDialog):
-    """Invisible dialog that only receives keys for the panel drawn on the
-    fullscreen video window (so coordinates stay in the skin's resolution)."""
+    """Invisible dialog that receives the keys for the panel drawn on the fullscreen
+    video window (so coordinates stay in the skin's resolution), and the mouse:
+    Kodi sends an add-on dialog mouse actions only while it has controls of its own, so a
+    transparent button lies over every card and button of the panel; the click itself is
+    read from the mouse action's position (onControl also fires for a keyboard OK while
+    the pointer rests on a button, so it can't tell the two apart)."""
 
-    def __init__(self, handler):
+    MOUSE_MOVE, MOUSE_LEFT_CLICK = 107, 100
+
+    def __init__(self, handler, clicker=None):
         super().__init__()
         self.handler = handler
+        self.clicker = clicker
+        self.buttons = []
+        self.targets = {}
 
     def onAction(self, action):
-        self.handler(action.getId(), action.getButtonCode())
+        action_id = action.getId()
+        if action_id in (self.MOUSE_MOVE, self.MOUSE_LEFT_CLICK) and self.clicker:
+            try:
+                x, y = float(action.getAmount1()), float(action.getAmount2())
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return
+            self.clicker(x, y, action_id == self.MOUSE_LEFT_CLICK)
+            return
+        self.handler(action_id, action.getButtonCode())
+
+    def onControl(self, control):
+        pass  # clicks come from onAction (see the class note)
+
+    def set_targets(self, targets, gui_width, gui_height, texture):
+        """targets: [((x, y, w, h) in the video window's coordinates, target)]. This dialog has
+        its own coordinate space (getWidth/getHeight), so the rectangles are scaled to it."""
+        try:
+            sx, sy = self.getWidth() / float(gui_width), self.getHeight() / float(gui_height)
+        except (AttributeError, RuntimeError, TypeError, ZeroDivisionError):
+            sx = sy = 1.0
+        buttons, chosen = [], []
+        if not hasattr(xbmcgui, "ControlButton"):
+            return
+        for (x, y, w, h), target in targets:
+            buttons.append(xbmcgui.ControlButton(int(round(x * sx)), int(round(y * sy)), max(1, int(round(w * sx))),
+                                                 max(1, int(round(h * sy))), "", focusTexture=texture,
+                                                 noFocusTexture=texture))
+            chosen.append(target)
+        old, self.buttons, self.targets = self.buttons, [], {}
+        try:
+            if old:
+                self.removeControls(old)
+            if buttons:
+                self.addControls(buttons)
+            self.buttons = buttons
+            self.targets = {button.getId(): target for button, target in zip(buttons, chosen)}
+        except (AttributeError, RuntimeError, TypeError):
+            pass  # no mouse targets this time: the keys still work
 
 
 class OverlayWindow:
@@ -77,6 +123,7 @@ class OverlayWindow:
         self.dynamic_controls = []
         self.closed = False
         self.selectables = []
+        self.click_extras = []  # mouse targets that are not focus targets (page arrows)
         self.selected = 0
         self.frame = []
         self.input = None
@@ -168,6 +215,7 @@ class OverlayWindow:
             # (owner, 2026-12-11: "the background goes and comes back").
             xbmc.sleep(self.STALE_HOLD_MS)
         self._remove(stale)
+        self._update_click_targets()
 
     STALE_HOLD_MS = 80  # about two frames at 25 fps
 
@@ -475,7 +523,8 @@ class OverlayWindow:
                        section=None, slot=None, item=None, base=True):
             base = block(x, y, w, h, fill or c["card"]) if base else None  # None: only the focus frame
             entry = {"kind": kind, "row": row, "col": col, "id": person_id, "fill": fill,
-                     "name": name, "base": base, "x": x, "y": y, "w": w, "h": h}
+                     "name": name, "base": base, "x": x, "y": y, "w": w, "h": h,
+                     "gui": (X(x), Y(y), X(w), H(h))}  # where a mouse click lands on it
             if item is not None:
                 entry["item"] = item
             if focus_fill:
@@ -516,6 +565,7 @@ class OverlayWindow:
             self._stale = stale
         self.dynamic_controls = []
         self.selectables = []
+        self.click_extras = []
         self.frame = []
         self._pending, self._pending_focus = [], None
 
@@ -788,7 +838,7 @@ class OverlayWindow:
         cast_end = self.B_LEFT + (slots * self.B_CAST_W + (slots - 1) * self.B_GAP if slots else full)
         self._section_title(label, self.B_LEFT, 852, 30, "On Screen", cast_page, cast_pages,
                             total=len(self._people), per=self.B_CAST_N)
-        self._page_arrows(X, Y, block, 852, cast_page, cast_pages, *self.CAST_ARROWS)
+        self._page_arrows(X, Y, block, 852, cast_page, cast_pages, *self.CAST_ARROWS, section="cast")
         if cast:
             for col, person in enumerate(cast):
                 x = self.B_LEFT + col * (self.B_CAST_W + self.B_GAP)
@@ -943,7 +993,7 @@ class OverlayWindow:
     CAST_ARROWS = (24, 888)           # cast row: left margin, and ending on the third card's edge
     CREW_RIGHT_ARROW, CREW_TITLE_SHIFT = 1864, 52  # crew: right margin; left arrow takes the title's place
 
-    def _page_arrows(self, X, Y, block, y, page, pages, left_x, right_x):
+    def _page_arrows(self, X, Y, block, y, page, pages, left_x, right_x, section=None):
         if pages <= 1 or self._recording is not None:
             return
         b = self.BOTTOM
@@ -953,6 +1003,9 @@ class OverlayWindow:
             if not shown:
                 continue
             block(x, y, bw, bh, b["card"])
+            if section:  # a mouse click turns the page; the keys go past the row end as before
+                self.click_extras.append(((X(x), Y(y), X(bw), Y(bh) - Y(0)),
+                                          ("page", section, -1 if name == "arrow-left" else 1)))
             source = os.path.join(os.path.dirname(self.white_texture), name + ".png")
             self._add(xbmcgui.ControlImage(X(x + (bw - tw) // 2), Y(y + (bh - th) // 2), X(tw), Y(th) - Y(0),
                                            source, colorDiffuse=b["primary"]))
@@ -1178,7 +1231,7 @@ class OverlayWindow:
         title_x = left + self.CREW_TITLE_SHIFT if pages > 1 else left  # same place on every page
         self._section_title(label, title_x, 852 + dy, 30, "Crew", page, pages,
                             total=len(self.merged_crew(self.result.get("crew"))), per=self.B_CREW_N)
-        self._page_arrows(X, Y, block, 852 + dy, page, pages, left, self.CREW_RIGHT_ARROW)
+        self._page_arrows(X, Y, block, 852 + dy, page, pages, left, self.CREW_RIGHT_ARROW, section="crew")
         for slot, member in enumerate(crew):
             x = left + slot * (self.C_W + self.B_GAP)
             selectable("person", row, first_col + slot, x, 884 + dy, self.C_W, self.C_H, member.get("id"),
@@ -1718,6 +1771,31 @@ class OverlayWindow:
                       "back": (self.view, self.selected, self.cast_page)}
         self._show_view("info", 0)
 
+    def snapshot(self):
+        """Where the panel is (view, focus, pages, the open person), to rebuild it later."""
+        return {"view": self.view, "selected": self.selected, "cast_page": self.cast_page,
+                "pages": dict(getattr(self, "_pages", None) or {}), "info": getattr(self, "_info", None),
+                "cast": self.cast, "cast_info": getattr(self, "cast_info", None),
+                "cast_list": getattr(self, "cast_list", "main")}
+
+    def restore(self, state):
+        """Back where snapshot() was taken, on a panel freshly drawn for the same result."""
+        if self.closed or not state:
+            return
+        self._pages = dict(state.get("pages") or {}) or getattr(self, "_pages", {})
+        self.cast, self.cast_info = state.get("cast"), state.get("cast_info")
+        self.cast_list = state.get("cast_list") or "main"
+        view = state.get("view")
+        if view == "info" and state.get("info"):
+            self._info = state["info"]
+            self._show_view("info", 0)
+        elif view == "cast" and self.cast is not None:
+            self._show_view("cast", state.get("selected", 0), state.get("cast_page", 0))
+        else:
+            self._clear()
+            self.view = "strip"
+            self._draw_strip(focus=state.get("selected", 0))
+
     def _close_info(self):
         view, selected, page = (getattr(self, "_info", None) or {}).get("back", ("strip", 0, 0))
         self._info = None
@@ -2154,8 +2232,9 @@ class OverlayWindow:
         self.on_select = on_select
         self.on_closed = on_closed
         self.cast_loader = cast_loader
-        self.input = PanelInput(self._on_action)
+        self.input = PanelInput(self._on_action, self._on_click)
         self.input.show()
+        self._update_click_targets()
         try:
             dialog_id = int(xbmcgui.getCurrentWindowDialogId())
             self.dialog_id = dialog_id if 13000 <= dialog_id < 13100 else None  # Python dialogs
@@ -2213,6 +2292,113 @@ class OverlayWindow:
         if xbmc.getCondVisibility("Player.Paused"):
             xbmc.Player().pause()
 
+    def _update_click_targets(self):
+        """Put the mouse targets of this draw on the key dialog."""
+        dialog = self.input
+        if dialog is None or self.closed or not hasattr(dialog, "set_targets"):
+            return
+        targets = [(entry["gui"], ("entry", index)) for index, entry in enumerate(self.selectables)
+                   if entry.get("gui")]
+        targets += list(getattr(self, "click_extras", None) or [])
+        width, height = getattr(self, "_size", (1920, 1080))
+        clear = os.path.join(os.path.dirname(self.white_texture), "clear.png")
+        dialog.set_targets(targets, width, height, clear)
+
+    def _target_at(self, x, y):
+        """The click target under a mouse position in screen pixels, or None."""
+        width, height = getattr(self, "_size", (1920, 1080))
+        try:
+            screen_w, screen_h = int(xbmcgui.getScreenWidth()), int(xbmcgui.getScreenHeight())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            screen_w, screen_h = width, height
+        gx = x * width / float(screen_w or width)
+        gy = y * height / float(screen_h or height)
+        targets = [(entry["gui"], ("entry", index)) for index, entry in enumerate(self.selectables)
+                   if entry.get("gui")]
+        targets += list(getattr(self, "click_extras", None) or [])
+        for (tx, ty, tw, th), target in reversed(targets):  # the last drawn lies on top
+            if tx <= gx < tx + tw and ty <= gy < ty + th:
+                return target
+        return None
+
+    def _on_click(self, x, y, clicked):
+        """The mouse moved (focus follows it) or clicked (focus, then what OK does)."""
+        if self.closed or _stopping():
+            return
+        target = self._target_at(x, y)
+        if clicked:
+            xbmc.log("Kodi X-Ray: mouse click at {:.0f},{:.0f} on {}".format(x, y, target), xbmc.LOGDEBUG)
+        if target is None:
+            return
+        if target[0] == "page":
+            if clicked:
+                self._turn_page(target[1], target[2])
+            return
+        index = target[1]
+        if not 0 <= index < len(self.selectables):
+            return
+        if index != self.selected:
+            self._select(index)
+        if clicked:
+            self._clicked_at = time.monotonic()
+            self._activate()
+
+    def _turn_page(self, section, direction):
+        """A page arrow clicked: that section's next or previous page, focus on its first card."""
+        shown, page, pages = self._sections.get(section, (0, 0, 1))
+        page += direction
+        if not 0 <= page < pages:
+            return
+        self._pages[section] = page
+        self._clear()
+        self._draw_strip(None)
+        index = next((i for i, e in enumerate(self.selectables)
+                      if e.get("section") == section and e.get("slot") == 0), None)
+        if index is not None:
+            self._select(index)
+
+    _clicked_at = -1e9
+    CLICK_DEDUPE_S = 0.5
+
+    def _activate(self):
+        """What OK does on the focused target."""
+        if self.view == "loading":
+            if getattr(self, "on_show_now", None):
+                self.on_show_now()
+            return
+        if not self.selectables:
+            return
+        entry = self.selectables[self.selected]
+        if entry["kind"] == "tab":
+            if entry["id"] != self.cast_list:
+                self._switch_cast(entry["id"])
+            return
+        if entry["kind"] == "cast":
+            self._open_cast()
+        elif entry["kind"] == "style":
+            self._cycle_style(focus=1)
+        elif entry["kind"] == "play":
+            self._resume()
+        elif entry["kind"] == "score":
+            self._cycle_score()
+        elif entry["kind"] == "bio":
+            self._scroll_bio(1)  # OK reads on, like Down
+        elif entry["kind"] == "open":
+            if self.on_select:
+                self.on_select(entry["id"], entry["name"])
+        elif entry["kind"] == "title":
+            if self.on_title:
+                title = entry["item"]
+                self.on_title(title.get("media_type"), title.get("tmdb_id"), title.get("title"),
+                              title.get("year"))
+        elif entry["kind"] == "person" and self.settings.get("info_first") and self.info_loader:
+            xbmc.log("Kodi X-Ray: OK on a person: X-Ray Info", xbmc.LOGINFO)
+            self._open_info(entry)
+        elif self.on_select:
+            xbmc.log("Kodi X-Ray: OK on a {}: person page (X-Ray Info first: {})".format(
+                entry["kind"], bool(self.settings.get("info_first"))), xbmc.LOGINFO)
+            self.on_select(entry["id"], entry["name"])
+
     def _on_action(self, action_id, button_code=0):
         if self.closed or _stopping():
             return
@@ -2236,42 +2422,9 @@ class OverlayWindow:
         elif action_id == self.ACTION_DOWN:
             self._move(0, 1)
         elif action_id == self.ACTION_SELECT:
-            if self.view == "loading":
-                if getattr(self, "on_show_now", None):
-                    self.on_show_now()
-                return
-            if not self.selectables:
-                return
-            entry = self.selectables[self.selected]
-            if entry["kind"] == "tab":
-                if entry["id"] != self.cast_list:
-                    self._switch_cast(entry["id"])
-                return
-            if entry["kind"] == "cast":
-                self._open_cast()
-            elif entry["kind"] == "style":
-                self._cycle_style(focus=1)
-            elif entry["kind"] == "play":
-                self._resume()
-            elif entry["kind"] == "score":
-                self._cycle_score()
-            elif entry["kind"] == "bio":
-                self._scroll_bio(1)  # OK reads on, like Down
-            elif entry["kind"] == "open":
-                if self.on_select:
-                    self.on_select(entry["id"], entry["name"])
-            elif entry["kind"] == "title":
-                if self.on_title:
-                    title = entry["item"]
-                    self.on_title(title.get("media_type"), title.get("tmdb_id"), title.get("title"),
-                                  title.get("year"))
-            elif entry["kind"] == "person" and self.settings.get("info_first") and self.info_loader:
-                xbmc.log("Kodi X-Ray: OK on a person: X-Ray Info", xbmc.LOGINFO)
-                self._open_info(entry)
-            elif self.on_select:
-                xbmc.log("Kodi X-Ray: OK on a {}: person page (X-Ray Info first: {})".format(
-                    entry["kind"], bool(self.settings.get("info_first"))), xbmc.LOGINFO)
-                self.on_select(entry["id"], entry["name"])
+            if time.monotonic() - self._clicked_at < self.CLICK_DEDUPE_S:
+                return  # Kodi's OK on the button under the mouse already did it (_on_click)
+            self._activate()
         elif action_id in self.ACTION_BACK:
             if self.view == "info":
                 self._close_info()

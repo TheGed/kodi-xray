@@ -1,0 +1,34 @@
+# Builds KodiXRayServerSetup.exe, the Windows server installer, around the Windows engine of
+# the newest engine-vN release (no engine build). Run it by pushing a tag such as server-v1.
+# This release is GitHub's "latest", so the docs link to
+# https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe
+name: Server setup
+on:
+  push:
+    tags: ["server-v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install innosetup --no-progress -y
+        shell: pwsh
+      - run: |
+          $version = "${{ github.ref_name }}" -replace "^server-v", ""
+          ./infra/engine/build-windows-setup.ps1 -Version $version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Kodi X-Ray Server for Windows ${{ github.ref_name }}
+          make_latest: true
+          body: |
+            **KodiXRayServerSetup.exe** runs the X-Ray face engine on a Windows 10/11 PC for the Kodi devices
+            on your home network (Android TV, Fire TV, Shield, Apple TV, other Kodi boxes).
+            See [Option C: Windows PC](https://github.com/TheGed/kodi-xray/blob/main/docs/install.md#option-c-windows-pc).
+          files: |
+            out/KodiXRayServerSetup.exe
+            out/KodiXRayServerSetup.exe.sha256

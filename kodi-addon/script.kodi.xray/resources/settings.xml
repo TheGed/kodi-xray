@@ -10,6 +10,27 @@
           <constraints><options><option label="32062">internal</option><option label="32063">external</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
+        <!-- The server settings sit in the same group as engine_mode: Kodi 22 does not show a
+             group that was empty when the dialog opened (seen on Windows, 2026-12-12). -->
+        <setting id="backend_url" type="string" label="32002" help="32003">
+          <level>0</level>
+          <default>http://127.0.0.1:8787</default>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
+          <control type="edit" format="string"><heading>32002</heading></control>
+        </setting>
+        <setting id="api_token" type="string" label="32004" help="32086">
+          <level>0</level>
+          <default/>
+          <constraints><allowempty>true</allowempty></constraints>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
+          <control type="edit" format="string"><heading>32004</heading><hidden>true</hidden></control>
+        </setting>
+        <setting id="timeout" type="integer" label="32005" help="32096">
+          <level>2</level>
+          <default>10</default>
+          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
+          <control type="edit" format="integer"><heading>32005</heading></control>
+        </setting>
         <setting id="tmdb_token" type="string" label="32066" help="32067">
           <level>0</level>
           <default/>
@@ -59,25 +80,6 @@
         </setting>
       </group>
       <group id="2" label="32093">
-        <setting id="backend_url" type="string" label="32002" help="32003">
-          <level>0</level>
-          <default>http://127.0.0.1:8787</default>
-          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
-          <control type="edit" format="string"><heading>32002</heading></control>
-        </setting>
-        <setting id="api_token" type="string" label="32004" help="32086">
-          <level>0</level>
-          <default/>
-          <constraints><allowempty>true</allowempty></constraints>
-          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
-          <control type="edit" format="string"><heading>32004</heading><hidden>true</hidden></control>
-        </setting>
-        <setting id="timeout" type="integer" label="32005" help="32096">
-          <level>2</level>
-          <default>10</default>
-          <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
-          <control type="edit" format="integer"><heading>32005</heading></control>
-        </setting>
         <setting id="style_migrated" type="boolean" label="32005"><level>4</level><default>false</default><control type="toggle"/></setting>
         <setting id="default_key_done" type="boolean" label="32005">
           <level>4</level>

@@ -544,25 +544,63 @@ class Controller:
         if age > 1800 or not xbmc.getCondVisibility("Player.HasVideo"):
             self.return_watch = None
             return
+        fullscreen = xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)")
+        if not fullscreen:
+            watch["left"] = True
+        elif watch.get("left"):
+            # Back on the video (Back from the page, however quick: the owner was back within a
+            # second, before the page was ever seen here): the panel as it was.
+            self.return_watch = None
+            self._reopen = watch.get("panel")
+            return
         if not watch["seen"] and age > 20:
             # The person page never opened (add-on error, nothing found): back to the video.
             self.return_watch = None
             if not xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
                 xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+            self._reopen = watch.get("panel")
             return
         in_page = (xbmc.getCondVisibility("Window.IsActive(videos)")
                    and xbmc.getInfoLabel("Container.FolderPath").startswith(watch["prefix"]))
         if in_page:
             watch["seen"] = True
         elif watch["seen"] and not xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
-            # Back from the person page: return to the paused video, not Kodi's Videos menu.
+            # Back from the person page: return to the paused video, not Kodi's Videos menu,
+            # and to the panel as it was (the owner, 2026-12-12: "our UI shouldn't go").
             self.return_watch = None
             xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+            self._reopen = watch.get("panel")
+
+    _reopen = None
+    REOPEN_WAIT = 10.0
+
+    def _reopen_tick(self):
+        """Show the panel again once the paused video is back on screen."""
+        pending = self._reopen
+        if not pending:
+            return
+        if self.overlay is not None or not xbmc.getCondVisibility("Player.HasVideo"):
+            self._reopen = None  # a new panel is up already, or the video has ended
+            return
+        if not xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
+            if time.monotonic() - pending["at"] > self.REOPEN_WAIT:
+                self._reopen = None
+            return
+        self._reopen = None
+        if not xbmc.getCondVisibility("Player.Paused"):
+            return  # playing on: the panel belonged to the paused frame
+        self._show(pending["result"])
+        if self.overlay is not None and hasattr(self.overlay, "restore"):
+            self.overlay.restore(pending["state"])
 
     def _open_videos(self, url, prefix):
+        panel = None
+        overlay, result = self.overlay, getattr(self, "_last_result", None)
+        if overlay is not None and result is not None and hasattr(overlay, "snapshot"):
+            panel = {"result": result, "state": overlay.snapshot(), "at": time.monotonic()}
         self.close_overlay()
         self._set_state("ready", active=False, count=0)
-        self.return_watch = {"prefix": prefix, "seen": False, "at": time.monotonic()}
+        self.return_watch = {"prefix": prefix, "seen": False, "at": time.monotonic(), "panel": panel}
         xbmc.executebuiltin('ActivateWindow(Videos,"{}",return)'.format(url))
 
     LOADING_EVERY, LOADING_GIVE_UP = 3.0, 120.0
@@ -570,6 +608,7 @@ class Controller:
     def tick(self):
         self._track_browsing()
         self._watch_return()
+        self._reopen_tick()
         self._loading_tick()
         if HOME.getProperty("XRay.RestartEngine") == "true":
             HOME.clearProperty("XRay.RestartEngine")
@@ -749,6 +788,7 @@ class Controller:
         if stopping():
             return True
         self._adapter = load_adapter()
+        self._close_osd()
         self.overlay = create_overlay({"loading": (ready, queued), "people": [], "crew": []},
                                       self._adapter, self.settings())
         self.overlay.show()
@@ -834,9 +874,7 @@ class Controller:
         self.close_overlay()
         # The seek bar/OSD would hide the panel at once; the capture is
         # video-only, so closing it does not change the frame.
-        for osd in ("videoosd", "seekbar"):
-            if xbmc.getCondVisibility("Window.IsActive({})".format(osd)):
-                xbmc.executebuiltin("Dialog.Close({},true)".format(osd))
+        self._close_osd()
         if not xbmc.getCondVisibility("Player.Paused"):
             self._suppress_pause = True
             xbmc.Player().pause()
@@ -1053,10 +1091,19 @@ class Controller:
                 continue
         prune_portraits(portrait_dir, cache_max)
 
+    @staticmethod
+    def _close_osd():
+        for osd in ("videoosd", "seekbar"):
+            if xbmc.getCondVisibility("Window.IsActive({})".format(osd)):
+                xbmc.executebuiltin("Dialog.Close({},true)".format(osd))
+
     def _show(self, result):
         self.close_overlay()
         if stopping():
             return  # never open a window while Kodi is stopping the service
+        # A mouse moved while the faces were checked opens Kodi's OSD over the video (the owner,
+        # 2026-12-12: no panel then): close it again before drawing.
+        self._close_osd()
         people = result.get("people", [])
         crew = result.get("crew", []) if self._bool_setting("show_crew", True) else []
         result["crew"] = crew
@@ -1073,6 +1120,7 @@ class Controller:
                               info_loader=self.load_person_info, on_title=self.open_title)
         self.last_people = people
         self.last_crew = crew
+        self._last_result = result  # to bring the panel back after a page in Kodi's library
         self._set_state("ready", active=True, count=len(people))
         HOME.setProperty("XRay.MediaKey", result.get("media_key", ""))
 

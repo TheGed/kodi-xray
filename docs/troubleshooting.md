@@ -1,6 +1,24 @@
 # Troubleshooting
 
-These first notes are for a server installed with the upstream scripts
+## Installing
+
+- **Could not connect to repository** (Kodi X-Ray Repository, right after
+  installing it from the zip): usually a one-off network hiccup. Wait a
+  minute, or restart Kodi, and open *Install from repository* again. If it
+  keeps failing, open `https://theged.github.io/kodi-xray/addons.xml.md5` in a
+  browser on the same network: if that doesn't load, something on the network
+  (DNS, an ad blocker, a VPN) blocks GitHub Pages.
+- **Windows: SmartScreen stops KodiXRayServerSetup.exe.** Choose **More info →
+  Run anyway**; the program isn't code-signed.
+- **Windows server: Kodi can't reach it.** The PC must be awake and its network
+  set to **Private** (Windows Settings → Network & internet). The installer
+  adds a firewall rule only for private networks. **Kodi X-Ray Server Address
+  and Token** (Start menu) says whether the server is running, and **Kodi X-Ray
+  Server Log** shows what it did.
+
+## Server installed with the upstream scripts
+
+These notes are for a server installed with the upstream scripts
 ([`deployment.md`](deployment.md)); messages in Kodi are under
 [*Add-on messages*](#add-on-messages).
 

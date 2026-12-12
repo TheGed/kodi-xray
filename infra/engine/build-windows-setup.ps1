@@ -1,0 +1,48 @@
+# Builds KodiXRayServerSetup.exe, the Windows server installer, around a built Windows
+# engine. Run from the repository root. With no -EngineDir it downloads the engine of the
+# newest engine-vN release (what the GitHub "Server setup" workflow does), so a new
+# installer never needs a new engine build.
+#
+#   ./infra/engine/build-windows-setup.ps1 -Version 2 [-EngineDir build-windows\dist\xray-engine]
+#
+# Output in .\out: KodiXRayServerSetup.exe (+ .sha256)
+param([Parameter(Mandatory = $true)][string]$Version, [string]$EngineDir = "")
+$ErrorActionPreference = "Stop"
+$root = (Get-Location).Path
+$out = Join-Path $root "out"
+New-Item -ItemType Directory -Force $out | Out-Null
+
+if (-not $EngineDir) {
+  $work = Join-Path $root "build-windows-setup"
+  Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $work | Out-Null
+  $tag = gh release list --repo TheGed/kodi-xray --limit 50 --json tagName --jq ".[].tagName" |
+    Where-Object { $_ -match "^engine-v(\d+)$" } | Sort-Object { [int]($_ -replace "engine-v", "") } | Select-Object -Last 1
+  if (-not $tag) { throw "no engine release found" }
+  Write-Host "Engine from $tag"
+  $asset = "xray-engine-windows-x86_64.tar.gz"
+  gh release download $tag --repo TheGed/kodi-xray --pattern "$asset*" --dir $work
+  if ($LASTEXITCODE) { throw "download failed" }
+  $want = (Get-Content "$work\$asset.sha256" -Raw).Split(" ")[0].Trim()
+  if ((Get-FileHash "$work\$asset" -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "checksum mismatch: $asset" }
+  tar -C $work -xzf "$work\$asset"
+  if ($LASTEXITCODE) { throw "tar failed" }
+  $EngineDir = Join-Path $work "xray-engine"
+}
+$EngineDir = (Resolve-Path $EngineDir).Path
+if (-not (Test-Path "$EngineDir\xray-engine.exe")) { throw "no xray-engine.exe in $EngineDir" }
+
+$iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+if (-not $iscc) {
+  $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
+
+& $iscc /Q "/DAppVersion=$Version" "/DEngineDir=$EngineDir" "/O$out" "$root\infra\engine\windows-server\setup.iss"
+if ($LASTEXITCODE) { throw "ISCC failed" }
+
+$file = Get-Item "$out\KodiXRayServerSetup.exe"
+$hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText("$($file.FullName).sha256", "$hash  $($file.Name)`n")
+$file | Select-Object Name, Length

@@ -152,16 +152,25 @@ first.
 Windows 10 or 11, 64-bit (x86-64). The PC has to be on, not asleep, when you
 press the X-Ray key.
 
-1. Download `kodi-xray-server-windows.zip` from the
-   [latest engine release](https://github.com/TheGed/kodi-xray/releases)
-   (an `engine-v…` release) and unzip it.
-2. Double-click **Install X-Ray Server** and answer **Yes** when Windows asks
-   for permission. If SmartScreen says it protected your PC, click
-   **More info → Run anyway**: the program isn't code-signed.
-3. Paste your TMDb key when asked.
+1. Download [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe).
+2. Run it and answer **Yes** when Windows asks for permission. If SmartScreen
+   says it protected your PC, click **More info → Run anyway**: the program
+   isn't code-signed.
+3. Paste your TMDb key when asked, then **Install**.
 
-The window then shows the **Server address** and the **Server access token**
+At the end it shows the **Server address** and the **Server access token**
 (also copied to the clipboard). Enter them in Kodi as below.
+
+In the Start menu (type *Kodi X-Ray*):
+
+- **Kodi X-Ray Server Address and Token**: what to enter in Kodi, and whether
+  the server is running;
+- **Stop Kodi X-Ray Server**: stops it until you start it again, also after a
+  restart;
+- **Start Kodi X-Ray Server**: starts it, and with Windows again;
+- **Kodi X-Ray Server Log**;
+- **Uninstall Kodi X-Ray Server**, also in Windows Settings → Apps. It asks
+  before deleting the saved data.
 
 What it sets up:
 
@@ -171,11 +180,10 @@ What it sets up:
   before anyone signs in and restarts it if it stops;
 - a firewall rule for that program only, port 8787, from your local network
   only. The network must be set to **Private** in Windows Settings; the
-  installer warns when it's Public.
+  address window warns when it's Public.
 
-Run **Install X-Ray Server** from a newer zip to update; it keeps the token, so
-Kodi needs no change. To remove it, run **Uninstall X-Ray Server** (in the zip
-or in the program folder); it asks before deleting the saved data.
+To update, run a newer setup over it: leave the TMDb key empty to keep it. The
+token stays the same, so Kodi needs no change.
 
 Kodi on the same Windows PC doesn't need this: it uses *On this device*.
 

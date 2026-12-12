@@ -1545,3 +1545,135 @@ def test_biography_drops_the_pronunciation_guide():
         "Sean Bean is an English actor."
     assert plain_biography("Linda Emond (born May 22, 1959) is\n an actress.") == \
         "Linda Emond (born May 22, 1959) is an actress."
+
+
+# -- mouse ------------------------------------------------------------------
+
+class Button(Control):
+    _next_id = [3000]
+
+    def __init__(self, x, y, w, h, label, focusTexture="", noFocusTexture=""):
+        super().__init__(x, y, w, h)
+        Button._next_id[0] += 1
+        self._id = Button._next_id[0]
+
+    def getId(self):
+        return self._id
+
+
+class MouseDialog:
+    """What a Kodi add-on dialog adds: 1280x720 coordinates of its own, and controls."""
+
+    def getWidth(self):
+        return 1280
+
+    def getHeight(self):
+        return 720
+
+    def addControls(self, controls):
+        self.buttons_on = getattr(self, "buttons_on", []) + list(controls)
+
+    def removeControls(self, controls):
+        self.buttons_on = [c for c in getattr(self, "buttons_on", []) if c not in controls]
+
+
+window_dialog_ready = True
+
+
+@pytest.fixture
+def mouse(overlay, monkeypatch):
+    xbmcgui = sys.modules["xbmcgui"]
+    xbmcgui.ControlButton = Button
+    for name in ("getWidth", "getHeight", "addControls", "removeControls"):
+        monkeypatch.setattr(overlay.PanelInput, name, getattr(MouseDialog, name), raising=False)
+    return window_dialog_ready
+
+
+class MouseAction:
+    def __init__(self, action_id, x, y):
+        self._id, self._x, self._y = action_id, x, y
+
+    def getId(self):
+        return self._id
+
+    def getButtonCode(self):
+        return 0
+
+    def getAmount1(self):
+        return self._x
+
+    def getAmount2(self):
+        return self._y
+
+
+def centre(entry):
+    x, y, w, h = entry["gui"]
+    return x + w / 2.0, y + h / 2.0  # the test screen is the panel's own 1920x1080
+
+
+def click_on(window, entry_index, action_id=100):
+    window.input.onAction(MouseAction(action_id, *centre(window.selectables[entry_index])))
+
+
+def test_every_target_has_a_mouse_button_in_the_dialogs_coordinates(overlay, mouse):
+    window = render(overlay, "bottom")
+    window.activate(None, None)
+    entries = [e for e in window.selectables if e.get("gui")]
+    assert entries and len(window.input.buttons_on) >= len(entries)
+    x, y, w, h = entries[0]["gui"]
+    first = window.input.buttons_on[0]
+    assert (first.x, first.y) == (round(x * 1280 / 1920), round(y * 720 / 1080))
+    assert (first.w, first.h) == (max(1, round(w * 1280 / 1920)), max(1, round(h * 720 / 1080)))
+
+
+def test_a_click_selects_and_activates_once(overlay, mouse):
+    window = render(overlay, "bottom")
+    chosen = []
+    window.activate(lambda pid, name: chosen.append(name), None)
+    window.settings["info_first"] = False
+    index = next(i for i, e in enumerate(window.selectables) if e["kind"] == "person")
+    click_on(window, index)
+    assert window.selected == index and len(chosen) == 1
+    window._on_action(window.ACTION_SELECT)  # an OK Kodi might add for the same click
+    assert len(chosen) == 1
+
+
+def test_hover_moves_the_focus_without_activating(overlay, mouse):
+    window = render(overlay, "bottom")
+    chosen = []
+    window.activate(lambda pid, name: chosen.append(name), None)
+    window.settings["info_first"] = False
+    index = [i for i, e in enumerate(window.selectables) if e["kind"] == "person"][-1]
+    click_on(window, index, action_id=107)
+    assert window.selected == index and chosen == []
+
+
+def test_a_click_beside_the_panel_does_nothing(overlay, mouse):
+    window = render(overlay, "bottom")
+    chosen = []
+    window.activate(lambda pid, name: chosen.append(name), None)
+    before = window.selected
+    window.input.onAction(MouseAction(100, 5, 5))
+    assert window.selected == before and chosen == []
+
+
+def test_keyboard_ok_still_works_with_mouse_targets(overlay, mouse):
+    window = render(overlay, "bottom")
+    chosen = []
+    window.activate(lambda pid, name: chosen.append(name), None)
+    window.settings["info_first"] = False
+    index = next(i for i, e in enumerate(window.selectables) if e["kind"] == "person")
+    window._select(index)
+    window._on_action(window.ACTION_SELECT)
+    assert len(chosen) == 1
+
+
+def test_buttons_follow_every_redraw(overlay, mouse):
+    window = render(overlay, "bottom")
+    window.activate(None, None)
+    before = list(window.input.buttons_on)
+    window._cycle_style()
+    after = window.input.buttons_on
+    assert after and not set(map(id, before)) & set(map(id, after))
+    assert len([t for t in window.input.targets.values() if t[0] == "entry"]) == \
+        len([e for e in window.selectables if e.get("gui")])

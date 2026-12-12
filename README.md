@@ -50,7 +50,7 @@ You need Kodi (tested on Kodi 22) and a free TMDb account.
 1. **Allow add-ons from outside Kodi's own list.** Open **Settings → System → Add-ons** and turn on **Unknown sources**. Choose **Yes** at the warning.
 2. **Add the X-Ray source.** Go to **Settings → File manager → Add source**. Select `<None>`, enter `https://theged.github.io/kodi-xray/` and choose **OK**. Name it `kodi-xray` and choose **OK**.
 3. **Install the repository.** Go to **Settings → Add-ons → Install from zip file → kodi-xray → repository.kodi-xray.zip**. Wait for *Add-on installed*. Kodi now updates X-Ray like any other add-on.
-4. **Install Kodi X-Ray.** In the same menu, choose **Install from repository → Kodi X-Ray Repository → Program add-ons → Kodi X-Ray → Install**.
+4. **Install Kodi X-Ray.** In the same menu, choose **Install from repository → Kodi X-Ray Repository → Program add-ons → Kodi X-Ray → Install**. If Kodi says *Could not connect to repository*, wait a minute or restart Kodi and try again.
 5. **Get a free TMDb key.** Create an account at [themoviedb.org](https://www.themoviedb.org/signup), open [Settings → API](https://www.themoviedb.org/settings/api) and request a key (choose **Developer**). Copy either the **API Read Access Token** or the shorter **API Key**.
 6. **Finish setup.** Open **Add-ons → Program add-ons → Kodi X-Ray** and choose **Finish Setup**. Paste your TMDb key and let X-Ray download the face engine (about 135 MB, checked before use). On a device without a ready-made engine, choose **Settings → Setup → On my home network** and enter your server instead. The start page says **Ready** when you're done.
 7. **Try it.** Play a film or episode and press **F4** or the **blue** button.
@@ -77,7 +77,7 @@ The first time you use X-Ray on a title, it fetches the cast and a few photos of
 
 For Android, Apple TV or several Kodi devices, run one engine on a machine that's on when you watch:
 
-- **A Windows PC:** download `kodi-xray-server-windows.zip` from the [latest engine release](https://github.com/TheGed/kodi-xray/releases), unzip it and double-click **Install X-Ray Server**. It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi. Tested with LibreELEC 13 as the client.
+- **A Windows PC:** run [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe). It asks for your TMDb key, starts with Windows and shows the address and token to enter in Kodi; Start and Stop are in the Start menu. Tested with LibreELEC 13 as the client.
 - **Docker** on a NAS, mini PC or Proxmox VM: the image `ghcr.io/theged/kodi-xray` is rebuilt for every engine release, so Watchtower, Komodo or Portainer can keep it current.
 
 See [`docs/install.md`](docs/install.md) for every option.

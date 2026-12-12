@@ -949,3 +949,78 @@ def test_storage_counts_linked_engine_libraries_once(kodi, monkeypatch, tmp_path
     (libs / "lib.so").write_bytes(b"x" * 4096)
     os.symlink("lib.so", str(libs / "lib.so.1"))
     assert maintenance.size("remove_engine") == 4096
+
+
+# -- the panel comes back after a person page in Kodi's library (owner, 2026-12-12) --------
+
+def test_panel_returns_as_it_was_after_the_library_page(service, kodi, monkeypatch):
+    c = service
+    xbmc = sys.modules["xbmc"]
+    snapshot = {"view": "info", "selected": 2}
+    restored, shown = [], []
+
+    class Panel:
+        def __init__(self):
+            self.closed = False
+
+        def snapshot(self):
+            return snapshot
+
+        def restore(self, state):
+            restored.append(state)
+
+        def close(self):
+            self.closed = True
+
+    def show(result):
+        shown.append(result)
+        c.overlay = Panel()
+
+    c.overlay, c._last_result = Panel(), {"media_key": "movie:1", "people": []}
+    monkeypatch.setattr(c, "_show", show)
+    c._open_videos("videodb://movies/titles/", "videodb://")
+    assert c.overlay is None
+
+    kodi.true |= {"Player.HasVideo", "Window.IsActive(videos)"}
+    monkeypatch.setattr(xbmc, "getInfoLabel", lambda label: "videodb://movies/titles/" if label == "Container.FolderPath" else "")
+    c._watch_return()
+    c._reopen_tick()
+    assert c.return_watch["seen"] and not shown
+
+    kodi.true.discard("Window.IsActive(videos)")  # Back from the library
+    c._watch_return()
+    c._reopen_tick()
+    assert not shown  # the video window isn't up yet
+    kodi.true.add("Window.IsActive(fullscreenvideo)")
+    c._watch_return()
+    c._reopen_tick()
+    assert shown == [{"media_key": "movie:1", "people": []}] and restored == [snapshot]
+    c._watch_return()
+    c._reopen_tick()
+    assert len(shown) == 1
+
+
+def test_no_panel_comes_back_once_the_video_plays_on(service, kodi, monkeypatch):
+    c = service
+    shown = []
+    c._reopen = {"result": {"people": []}, "state": {}, "at": 0}
+    monkeypatch.setattr(c, "_show", shown.append)
+    kodi.true |= {"Player.HasVideo", "Window.IsActive(fullscreenvideo)"}
+    kodi.true.discard("Player.Paused")
+    c._reopen_tick()
+    assert not shown and c._reopen is None
+
+
+def test_panel_returns_after_a_quick_back_from_the_library(service, kodi, monkeypatch):
+    c = service
+    shown = []
+    c.overlay = type("P", (), {"snapshot": lambda self: {"view": "strip"}, "close": lambda self: None})()
+    c._last_result = {"people": []}
+    monkeypatch.setattr(c, "_show", lambda result: shown.append(result))
+    c._open_videos("videodb://movies/titles/", "videodb://")
+    kodi.true.add("Player.HasVideo")
+    c._watch_return()  # the Videos window is up (fullscreen video isn't)
+    kodi.true.add("Window.IsActive(fullscreenvideo)")  # Back within a second
+    c._watch_return()
+    c._reopen_tick()
+    assert shown == [{"people": []}]

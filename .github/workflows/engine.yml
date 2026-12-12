@@ -1,5 +1,6 @@
 # Builds the Internal engine and attaches it to a GitHub release.
-# Run it by pushing a tag such as engine-v1.
+# Run it by pushing a tag such as engine-v1. Not GitHub's "latest" release: that is the
+# Windows server setup (server.yml), which the docs link to.
 name: Engine
 on:
   push:
@@ -15,6 +16,7 @@ jobs:
       - run: cd out && sha256sum xray-engine-linux-x86_64.tar.gz > xray-engine-linux-x86_64.tar.gz.sha256
       - uses: softprops/action-gh-release@v2
         with:
+          make_latest: false
           files: |
             out/xray-engine-linux-x86_64.tar.gz
             out/xray-engine-linux-x86_64.tar.gz.sha256
@@ -29,8 +31,7 @@ jobs:
         shell: pwsh
       - uses: softprops/action-gh-release@v2
         with:
+          make_latest: false
           files: |
             out/xray-engine-windows-x86_64.tar.gz
             out/xray-engine-windows-x86_64.tar.gz.sha256
-            out/kodi-xray-server-windows.zip
-            out/kodi-xray-server-windows.zip.sha256
