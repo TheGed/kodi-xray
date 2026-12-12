@@ -332,13 +332,13 @@ def test_face_cards_never_cover_a_face(overlay):
                         and card["y"] < fy + fh and fy < card["y"] + card["h"])
 
 
-def test_close_up_falls_back_to_bottom(overlay):
+def test_close_up_keeps_faces_with_the_card_in_the_dock(overlay):
     window = overlay.OverlayWindow()
     settings = {"colours": "arctic", "panel_style": "faces", "match_score": "percentage", "show_portrait": True, "show_character": True,
                 "show_unknown": False, "face_outlines": True, "person_page": "pov", "key_name": "F5"}
     close_up = dict(RESULT, people=[dict(RESULT["people"][0], bbox={"x": 0.05, "y": 0.05, "w": 0.9, "h": 0.8})])
     window.configure(close_up, None, settings)
-    assert window.style == "bottom"
+    assert window.style == "faces" and window._face_cards[0][2] == "dock"
 
 
 @pytest.mark.parametrize("stored", ["faces", "compact", "nonsense"])
@@ -677,7 +677,7 @@ def test_faces_cards_clear_every_face_card_and_the_dock(overlay, people):
     boxes = [tuple(window._units(window._face_rect(p))) for p in people] + unknown
     rects = [(e["x"], e["y"], e["w"], e["h"]) for e in cards]
     for i, card in enumerate(rects):
-        assert 48 <= card[0] and card[0] + card[2] <= 1872 and 48 <= card[1]
+        assert 36 <= card[0] and card[0] + card[2] <= 1884 and 36 <= card[1]
         assert card[1] + card[3] <= window._faces_dock_top()
         assert 202 <= card[2] <= 420 and card[3] >= 138  # wider than 282 only when the text needs it
         own = next(j for j, p in enumerate(people) if p["actor"]["name"] == cards[i]["name"])
@@ -718,10 +718,10 @@ def test_faces_layout_once_and_order_independent(overlay, monkeypatch):
     assert window.style == "faces" and len(calls) == 2  # the score line changes the card size
 
 
-@pytest.mark.parametrize("case", ["six", "none", "no-room", "no-bbox"])
+@pytest.mark.parametrize("case", ["nine", "none", "no-bbox"])
 def test_faces_falls_back_to_bottom(overlay, case):
-    six = [face_person("P{}".format(i), (60 + 300 * i, 300, 120, 150), pid=10 + i) for i in range(6)]
-    people = {"six": six,
+    nine = [face_person("P{}".format(i), (60 + 200 * i, 300, 120, 150), pid=10 + i) for i in range(9)]
+    people = {"nine": nine,
               "none": [],
               "no-room": [face_person("Matt Damon", (96, 54, 1728, 800))],
               "no-bbox": [dict(F2[0], bbox=None)]}[case]
@@ -765,18 +765,22 @@ def test_faces_frame_is_m2_in_the_match_colour(overlay):
     assert max(dark) < min(i for i, c in enumerate(parts) if c.color != "FF111B24")  # colour on top
 
 
-def test_faces_card_is_attached_flush_to_the_frame(overlay):
+def test_faces_card_sits_16_px_off_the_frame(overlay):
+    """Owner, 2026-12-13: the focus frame was cut on the side where the card met the face box."""
     for people in (F2, THREE, MARTIAN):
         window = faces(overlay, people)
         for person, face, side, card, layout in window._face_cards:
             fx, fy, fw, fh = window._frame_box(face)
             x, y, w, h = card
-            if side in ("left", "right"):
-                assert (x == fx + fw) if side == "right" else (x + w == fx)
+            if side == "line":  # a free place: at least the gap away
+                assert not hit(card, (fx - 15, fy - 15, fw + 30, fh + 30))
+            elif side in ("left", "right"):
+                assert (x == fx + fw + 16) if side == "right" else (x + w + 16 == fx)
                 assert fy + 7 <= y + h / 2.0 <= fy + fh - 7
             else:
-                assert (y == fy + fh) if side == "below" else (y + h == fy)
+                assert (y == fy + fh + 16) if side == "below" else (y + h + 16 == fy)
                 assert fx + 7 <= x + w / 2.0 <= fx + fw - 7
+            assert card in window._face_lines  # every card has its line
     window = faces(overlay, MARTIAN[:1])
     (_, face, side, card, _), = window._face_cards
     fx, fy, fw, fh = window._frame_box(face)
@@ -1089,13 +1093,11 @@ def test_faces_dock_crew_portraits_keep_full_size_with_two_line_names(overlay):
     assert all((portrait_of(window, e).w, portrait_of(window, e).h) == (80, 120) for e in tops)
 
 
-def test_focused_face_card_has_one_outline_where_it_meets_the_frame(overlay):
+def test_focused_face_card_has_a_whole_focus_frame(overlay):
     window = faces(overlay, MARTIAN[:1])
     entry = window.selectables[window.selected]
-    assert entry.get("attach") == "right"
-    top, bottom_, left, right = window.frame
-    assert left.color == "FF294656" and left.x == entry["x"]  # the edge on the frame: card fill
-    assert {top.color, bottom_.color, right.color} == {"FF8AD6DA"}
+    assert entry.get("attach") is None
+    assert {c.color for c in window.frame} == {"FF8AD6DA"}  # four edges, none left open
     window._move(0, 1)  # to the dock: every edge in the focus colour again
     assert {c.color for c in window.frame} == {"FF8AD6DA"}
 
@@ -1466,7 +1468,8 @@ def test_people_are_listed_left_to_right_as_on_screen(overlay):
 
 
 def test_style_key_says_why_faces_does_not_fit(overlay):
-    window = faces(overlay, [face_person("Matt Damon", (96, 54, 1728, 800))])
+    window = faces(overlay, [face_person("P{}".format(i), (60 + 200 * i, 300, 120, 150), pid=10 + i)
+                             for i in range(9)])  # more than eight: Faces can't take them
     BUILTINS.clear()
     window._cycle_style()
     assert window.style == "bottom" and window._notice[2] == "Faces style doesn\u2019t fit this frame"
@@ -2061,3 +2064,64 @@ def test_a_focused_crew_tile_keeps_its_photo_and_name_above_the_fill(overlay, st
             (entry["name"], [(type(c).__name__, getattr(c, "text", "")) for c in inside if order[id(c)] < order[id(fill)]])
         checked += 1
     assert checked == len(window.merged_crew(crew)[:window.B_CREW_N]) or style == "faces"
+
+
+# A group shot in two rows, shoulder to shoulder: no card fits beside most faces.
+PACKED = [face_person("P{}".format(i), (520 + 180 * (i // 2) + (90 if i % 2 else 0), 230 + (250 if i % 2 else 0),
+                                        150, 190), pid=40 + i) for i in range(8)]
+
+
+# Eight in two rows with a little air between them (a cast photo, a meeting table).
+CROWD = [face_person("C{}".format(i), (300 + 160 * i, 200 + (300 if i % 2 else 0), 120, 150), pid=60 + i)
+         for i in range(8)]
+
+
+@pytest.mark.parametrize("people", [PACKED[:3], PACKED[:5], PACKED[:6], PACKED, CROWD],
+                         ids=["three", "five", "six", "eight-tight", "eight"])
+def test_faces_style_never_gives_up_on_a_packed_group(overlay, people):
+    """Owner, 2026-12-13: Faces never gives up. A card with no room beside its face goes to free
+    space, unchanged, joined to its face by a line; nothing covers a face, card or line."""
+    window = faces(overlay, people)
+    assert window.style == "faces" and len(window._face_cards) == len(people)
+    lines = window._face_lines
+    cards_ = [c[3] for c in window._face_cards]
+    guards = [(x - 12, y - 12, w + 24, h + 24) for x, y, w, h in window._all_faces()]
+    for person, face, side, card, layout in window._face_cards:
+        assert layout == window._face_layout(person)  # the same card as beside a face
+        assert not any(window._hit(card, g) for g in guards)
+        assert not any(window._hit(card, c) for c in cards_ if c != card)
+        if side == "line":
+            rects = window._line_rects(lines[card])
+            assert not any(window._hit(r, c) for r in rects for c in cards_ if c != card)
+            own = (face[0] - 12, face[1] - 12, face[2] + 24, face[3] + 24)
+            for r in rects:  # through no other face, not even a straight line
+                assert not any(window._hit(r, g) for g in guards if g != own)
+    for person, face, side, card, layout in window._face_cards:
+        assert card in lines  # every card is joined to its face, beside it or not
+        frames = [window._frame_box(f) for _, f, _, _, _ in window._face_cards]
+        mine = window._frame_box(face)
+        own = window._card_distance(card, mine)
+        assert all(own + 12 <= window._card_distance(card, f) for f in frames if f != mine)
+    drawn = [c for c in window.window.controls if isinstance(c, Image) and c.color == "FF8AD6DA"
+             and min(c.w, c.h) == 2]
+    assert len(drawn) >= len(people)
+
+
+
+@pytest.mark.parametrize("up", [False, True])
+def test_a_face_filling_the_picture_puts_its_card_in_the_dock(overlay, up):
+    """Owner, 2026-12-13: the last resort. The same card at the left end of the dock, joined to
+    the face's frame by a line; X-RAY and the buttons move right of it, clear of the crew."""
+    damon = [face_person("Matt Damon", (96, 54 if not up else 260, 1728, 800 if not up else 800))]
+    window = faces(overlay, damon)
+    assert window.style == "faces"
+    (person, face, side, card, layout), = window._face_cards
+    assert side == "dock" and layout == window._face_layout(person)
+    top, end = window._panel_span()
+    assert top <= card[1] and card[1] + card[3] <= end and card[0] == 36
+    assert card in window._face_lines
+    xray = next(c for c in window.window.controls if isinstance(c, Label) and c.text == "X-RAY")
+    assert xray.x >= card[0] + card[2] + 24
+    crew = [e for e in window.selectables if e.get("section") == "crew"]
+    buttons = [e for e in window.selectables if e["kind"] not in ("person",) and e.get("section") != "crew"]
+    assert crew and all(b["x"] + b["w"] <= min(c["x"] for c in crew) for b in buttons)

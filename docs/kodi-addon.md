@@ -127,6 +127,10 @@ timeout*, *Custom engine file* and *Local engine port*.
 - *Panel style*: **Cards** or **Faces**. The panel opens at the bottom. The answer moves it to the
   top when the bottom would hide a quarter or more of a face and the top covers fewer faces;
   after F2 either style takes whichever place covers fewer faces.
+  **Faces** takes up to eight people. Each card stands near its own face, never beside someone
+  else's, joined to it by a thin line that crosses no face, card or other line; when a face fills
+  the picture, its card goes to the left end of the panel, still joined by its line. With more
+  than eight people the panel uses **Cards**.
 - *Panel opacity*: 50–100%, default 90%.
 - *Colours*: **Estuary**, **Violet Dusk**, **Pine Shadow** or **Oxblood**.
 

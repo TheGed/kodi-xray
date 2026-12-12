@@ -1730,8 +1730,10 @@ class OverlayWindow:
     # -- faces style: design F2 "Arctic Slate / Split dock" -----------------
     F_CARD_W, F_CARD_MAX, F_CARD_H, F_WIDEN = 202, 282, 138, 16  # compact; the 84x126 photo is the anchor
     F_PAD, F_MARGIN = 12, 36           # around faces; screen margin (the panel's B_LEFT)
-    F_SLIDES = (0, -24, 24, -48, 48, -72, 72, -96, 96, -120, 120)
-    F_MAX_CARDS = 5                    # owner, 2026-12-11: 4 people must get Faces too
+    F_MAX_CARDS = 8                    # owner, 2026-12-13: Faces never gives up on a crowd
+    F_CARD_GAP = 16                    # card off the frame: the focus frame is whole on four sides
+    F_LINE_T, F_LINE_EDGE = 2, 1       # a card away from its face: a line in the frame's colours
+    F_LINE_CLEAR = 8                   # a line's distance from other frames and cards
     F_DOCK_H, F_DOCK_H_NO_CREW = 240, 144  # with crew: 12 px above the Crew title as below the tiles
 
     def _faces_dock_top(self):
@@ -1793,19 +1795,303 @@ class OverlayWindow:
         bottom = self._faces_band()
         ids = [str(p.get("actor", {}).get("id") or p.get("actor", {}).get("name") or "") for p in people]
         sorted_faces = sorted(range(len(people)), key=lambda i: (faces[i][0], faces[i][1], ids[i]))
-        for order in itertools.permutations(sorted_faces):
-            spots, taken = {}, []
-            for i in order:
-                others = guards[:i] + guards[i + 1:]  # _all_faces() lists the people first, in order
-                spot = self._card_spot(faces[i], layouts[i][:2], others, taken, bottom)
-                if spot is None:
-                    break
-                spots[i] = spot
-                taken.append(spot[1])
-            else:
-                placed = [(people[i], faces[i]) + spots[i] + (layouts[i],) for i in sorted_faces]
+        frames = [self._frame_box(f) for f in faces]
+        sizes = [l[:2] for l in layouts]
+        dock = self._faces_band()
+        # The 16 px off the dock first, then up to the dock itself.
+        bands = [dock, (dock[0] - 16 if getattr(self, "_faces_top", False) else dock[0],
+                        dock[1] if getattr(self, "_faces_top", False) else dock[1] + 16)]
+        self._face_lines, self._dock_cards_end = {}, 0
+        for band in bands:
+            found = self._search_cards(sorted_faces, faces, frames, sizes, guards, band)
+            if found:
+                self._face_lines = {card: path for _, (side, card, path, _) in found.items()}
+                placed = [(people[i], faces[i], found[i][0], found[i][1], layouts[i]) for i in sorted_faces]
                 return sorted(placed, key=lambda p: (p[3][0] + p[3][2] / 2.0, p[3][1]))
+        found = self._dock_cards(sorted_faces, frames, sizes)
+        if found:
+            self._face_lines = {card: path for card, path in found.values()}
+            return [(people[i], faces[i], "dock", found[i][0], layouts[i]) for i in sorted_faces]
         return None
+
+    F_DOCK_CARDS, F_DOCK_CARDS_W = 2, 700
+
+    def _dock_cards(self, order, frames, sizes):
+        """The last resort (owner, 2026-12-13): no room on the picture, as when one face fills it.
+        The same cards stand at the left end of the dock, X-RAY and the buttons move right, and a
+        line still joins each card to its face's frame. None when they don't fit there either."""
+        if len(order) > self.F_DOCK_CARDS or sum(sizes[i][0] for i in order) + 8 * (len(order) - 1) > self.F_DOCK_CARDS_W:
+            return None
+        up = getattr(self, "_faces_top", False)
+        crew = self.merged_crew(self.result.get("crew"))
+        top, end = (0, self.T_FACES_H if crew else self.T_FACES_H_NO_CREW) if up else (self._faces_dock_top(), 1080)
+        x, found, taken = self.F_MARGIN, {}, []
+        m = self.F_LINE_CLEAR
+        for i in order:  # left to right, as the faces are
+            cw, ch = sizes[i]
+            if ch > end - top - 16:
+                return None
+            card = (x, top + (end - top - ch) // 2, cw, ch)
+            fx, fy, fw, fh = frames[i]
+            edge = min(fy + fh, top) if not up else max(fy, end)
+            port_y = card[1] if not up else card[1] + ch
+            inset = 2 * self.FRAME_T
+            if fx + inset <= x + cw // 2 <= fx + fw - inset:
+                path = [(x + cw // 2, port_y), (x + cw // 2, edge)]
+            else:  # out of the card's side, then up (or down) into the frame
+                ex = int(min(max(fx + inset, x + cw + 24), fx + fw - inset))
+                py = card[1] + ch // 2
+                path = [(x + cw, py), (ex, py), (ex, edge)]
+            rects = self._line_rects(path)
+            foreign = [self._grow(f, m) for j, f in enumerate(frames) if j != i]
+            if any(self._hit(r, f) for r in rects for f in foreign + taken):
+                return None
+            found[i] = (card, path)
+            taken += [self._grow(card, m)] + [self._grow(r, m) for r in rects]
+            x += cw + 8
+        self._dock_cards_end = x - 8 + 24  # X-RAY and the buttons start 24 px after the cards
+        return found
+
+    # -- card placement (owner and Sol, 2026-12-13) ------------------------------------------------
+    # Every card is joined to its face by a line, a short one across the gap when it sits beside it.
+    # A card never reads as someone else's: its own frame is clearly the nearest. Lines run only
+    # horizontally and vertically and keep 8 px off every other frame, card and line.
+    F_OWN_MARGIN, F_NEAR_EDGE = 12, 32
+    F_GRID, F_GRID_MAX, F_KEEP = 24, 384, 8
+    F_BEND, F_SHIFT_COST, F_ORDER_COST, F_SIDE_COST = 48, 0.25, 64, 8
+    F_BUDGET, F_CHECKS, F_HARD_LIMIT = 0.06, 2048, 0.5
+
+    @staticmethod
+    def _point_rect(px, py, r):
+        dx = max(r[0] - px, 0, px - (r[0] + r[2]))
+        dy = max(r[1] - py, 0, py - (r[1] + r[3]))
+        return (dx * dx + dy * dy) ** 0.5
+
+    def _card_distance(self, card, frame):
+        """Nearest of the card's four edge middles to the frame (a wide card's corner may reach
+        toward a neighbour without making it look like theirs)."""
+        x, y, w, h = card
+        return min(self._point_rect(px, py, frame) for px, py in
+                   ((x + w / 2.0, y), (x + w / 2.0, y + h), (x, y + h / 2.0), (x + w, y + h / 2.0)))
+
+    def _owned(self, card, i, frames):
+        """True when nobody would read the card as another face's."""
+        own = self._card_distance(card, frames[i])
+        x, y, w, h = card
+        for j, f in enumerate(frames):
+            if j == i:
+                continue
+            if own + self.F_OWN_MARGIN > self._card_distance(card, f):
+                return False
+            fx, fy, fw, fh = f
+            near = self.F_NEAR_EDGE
+            # A foreign frame close across one edge, facing that edge's middle half.
+            if fx < x + w * 0.75 and fx + fw > x + w * 0.25 and (0 <= fy - (y + h) <= near or 0 <= y - (fy + fh) <= near):
+                return False
+            if fy < y + h * 0.75 and fy + fh > y + h * 0.25 and (0 <= fx - (x + w) <= near or 0 <= x - (fx + fw) <= near):
+                return False
+        return True
+
+    def _routes(self, frame, card):
+        """Candidate lines from the card to the frame: straight, one bend, two bends."""
+        fx, fy, fw, fh = frame
+        x, y, w, h = card
+        inset = 2 * self.FRAME_T
+        routes = []
+        # Straight across a shared span.
+        lo, hi = max(y, fy + inset), min(y + h, fy + fh - inset)
+        if hi - lo >= 8:
+            m = int((lo + hi) // 2)
+            if x >= fx + fw:
+                routes.append([(x, m), (fx + fw, m)])
+            elif x + w <= fx:
+                routes.append([(x + w, m), (fx, m)])
+        lo, hi = max(x, fx + inset), min(x + w, fx + fw - inset)
+        if hi - lo >= 8:
+            m = int((lo + hi) // 2)
+            if y >= fy + fh:
+                routes.append([(m, y), (m, fy + fh)])
+            elif y + h <= fy:
+                routes.append([(m, y + h), (m, fy)])
+        if routes:
+            return routes
+        ports = (0.25, 0.5, 0.75)
+        # One bend: out of the card's side across to above/below the frame, then into it.
+        if y + h <= fy or y >= fy + fh:
+            ey = fy if y + h <= fy else fy + fh
+            for t in ports:
+                py = int(y + h * t)
+                ex = int(min(max(fx + inset, fx + fw * t), fx + fw - inset))
+                if x >= fx + fw or x + w <= fx:
+                    sx = x if x >= fx + fw else x + w
+                    routes.append([(sx, py), (ex, py), (ex, ey)])
+            for t in ports:  # two bends through the halfway channel
+                px = int(x + w * t)
+                ex = int(min(max(fx + inset, fx + fw * t), fx + fw - inset))
+                sy = y + h if y + h <= fy else y
+                mid = (sy + ey) // 2
+                routes.append([(px, sy), (px, mid), (ex, mid), (ex, ey)])
+        if x + w <= fx or x >= fx + fw:
+            ex = fx if x + w <= fx else fx + fw
+            for t in ports:
+                px = int(x + w * t)
+                ey = int(min(max(fy + inset, fy + fh * t), fy + fh - inset))
+                if y >= fy + fh or y + h <= fy:
+                    sy = y if y >= fy + fh else y + h
+                    routes.append([(px, sy), (px, ey), (ex, ey)])
+            for t in ports:
+                py = int(y + h * t)
+                ey = int(min(max(fy + inset, fy + fh * t), fy + fh - inset))
+                sx = x + w if x + w <= fx else x
+                mid = (sx + ex) // 2
+                routes.append([(sx, py), (mid, py), (mid, ey), (ex, ey)])
+        return routes
+
+    def _route_cost(self, path):
+        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(path, path[1:]))
+        return length + self.F_BEND * (len(path) - 2)
+
+    def _card_options(self, i, frames, size, guards, band):
+        """[(score, side, card, path, rects)]: places for face i, best first, at most F_KEEP a kind."""
+        frame = frames[i]
+        fx, fy, fw, fh = frame
+        cw, ch = size
+        m, g = self.F_LINE_CLEAR, self.F_CARD_GAP
+        foreign = [self._grow(r, m) for j, r in enumerate(frames) if j != i] + \
+                  [self._grow(r, m) for r in guards[len(frames):]]  # unknown faces too
+        blocked = [r for j, r in enumerate(guards) if j != i]
+        own = self._grow(frame, g - 1)
+
+        def ok_card(card):
+            x, y, w, h = card
+            if x < self.F_MARGIN or y < band[0] or x + w > 1920 - self.F_MARGIN or y + h > band[1]:
+                return False
+            return not self._hit(card, own) and not any(self._hit(card, r) for r in blocked) \
+                and self._owned(card, i, frames)
+
+        def option(side, card, extra):
+            best = None
+            for path in self._routes(frame, card):
+                rects = self._line_rects(path)
+                if any(self._hit(r, f) for r in rects for f in foreign):
+                    continue
+                if any(r[1] < band[0] or r[1] + r[3] > band[1] + 16 for r in rects):
+                    continue
+                cost = self._route_cost(path)
+                if best is None or cost < best[0]:
+                    best = (cost, path, rects)
+            if best is None:
+                return None
+            return (best[0] + extra, side, card, best[1], best[2])
+
+        options = []
+        for rank, side in enumerate(("right", "left", "below", "above")):
+            kept = 0
+            span = (fh if side in ("left", "right") else fw) // 2
+            for d in range(0, span + 1, 16):
+                for s in ((d, -d) if d else (0,)):
+                    if side in ("left", "right"):
+                        x = fx + fw + g if side == "right" else fx - cw - g
+                        y = fy + fh / 2.0 - ch / 2.0 + s
+                    else:
+                        x = fx + fw / 2.0 - cw / 2.0 + s
+                        y = fy + fh + g if side == "below" else fy - ch - g
+                    card = (int(round(x)), int(round(y)), cw, ch)
+                    if kept < self.F_KEEP and ok_card(card):
+                        # Right first, as always; a slide costs a little, so centred wins a tie.
+                        o = option(side, card, self.F_SIDE_COST * rank + self.F_SHIFT_COST * abs(s))
+                        if o:
+                            options.append(o)
+                            kept += 1
+        if len(options) >= 4:
+            options.sort(key=lambda o: (o[0], o[2][1], o[2][0]))
+            return options  # room beside the face: free places only when it is short of them
+        cx, cy = fx + fw / 2.0, fy + fh / 2.0
+        grid = []
+        for y in range(int(band[0]), int(band[1]) - ch + 1, self.F_GRID):
+            for x in range(self.F_MARGIN, 1920 - self.F_MARGIN - cw + 1, self.F_GRID):
+                grid.append(((x + cw / 2.0 - cx) ** 2 + (y + ch / 2.0 - cy) ** 2, x, y))
+        grid.sort()
+        kept = 0
+        for _, x, y in grid[:self.F_GRID_MAX]:
+            if kept >= self.F_KEEP:
+                break
+            card = (x, y, cw, ch)
+            if ok_card(card):
+                o = option("line", card, self.F_SIDE_COST * 4 +
+                           self.F_SHIFT_COST * abs(x + cw / 2.0 - (fx + fw / 2.0)))
+                if o:
+                    options.append(o)
+                    kept += 1
+        options.sort(key=lambda o: (o[0], o[2][1], o[2][0]))
+        return options
+
+    def _search_cards(self, order, faces, frames, sizes, guards, band):
+        """{face: (side, card, path, rects)} with the lowest cost found within the budget, or None.
+        Backtracking, the face with the fewest places first; a card or line never comes within 8 px
+        of another card or line."""
+        options = {i: self._card_options(i, frames, sizes[i], guards, band) for i in order}
+        if not all(options.values()):
+            return None
+        began = time.monotonic()
+        m = self.F_LINE_CLEAR
+        rank = {i: k for k, i in enumerate(order)}
+        best = [None, float("inf")]
+        checks = [0]
+
+        def clash(a, b):
+            (_, _, ca, _, ra), (_, _, cb, _, rb) = a, b
+            ga = [self._grow(ca, m)] + [self._grow(r, m) for r in ra]
+            return any(self._hit(p, q) for p in ga for q in [cb] + rb)
+
+        def inversions(i, o, placed):
+            cost = 0
+            for j, p in placed.items():
+                if abs(faces[i][1] - faces[j][1]) < 64 and p[1] == o[1]:
+                    if (rank[i] - rank[j]) * (o[2][0] - p[2][0]) < 0:
+                        cost += self.F_ORDER_COST
+            return cost
+
+        def search(domains, placed, cost):
+            checks[0] += 1
+            spent = time.monotonic() - began
+            # The budget ends the search for a better layout, never the search for a first one
+            # (CB1 runs Python about three times slower than a PC), up to a hard limit.
+            if cost >= best[1] or spent > self.F_HARD_LIMIT or \
+                    best[0] is not None and (checks[0] > self.F_CHECKS or spent > self.F_BUDGET):
+                return
+            if not domains:
+                best[0], best[1] = dict(placed), cost
+                return
+            i = min(domains, key=lambda k: (len(domains[k]), rank[k]))
+            rest = {k: v for k, v in domains.items() if k != i}
+            for o in domains[i]:
+                narrowed = {k: [p for p in v if not clash(o, p)] for k, v in rest.items()}
+                if not all(narrowed.values()):
+                    continue
+                placed[i] = o
+                search(narrowed, placed, cost + o[0] + inversions(i, o, placed))
+                del placed[i]
+
+        search(options, {}, 0.0)
+        if best[0] is None:
+            return None
+        return {i: (o[1], o[2], o[3], o[4]) for i, o in best[0].items()}
+
+    def _line_rects(self, path):
+        """The rectangles of an elbow line through `path` (points), F_LINE_T + 2 rails wide."""
+        t = self.F_LINE_T + 2 * self.F_LINE_EDGE
+        rects = []
+        for (x0, y0), (x1, y1) in zip(path, path[1:]):
+            if y0 == y1:
+                rects.append((min(x0, x1) - t // 2, y0 - t // 2, abs(x1 - x0) + t, t))
+            else:
+                rects.append((x0 - t // 2, min(y0, y1) - t // 2, t, abs(y1 - y0) + t))
+        return rects
+
+    @staticmethod
+    def _grow(r, m):
+        return (r[0] - m, r[1] - m, r[2] + 2 * m, r[3] + 2 * m)
 
     @staticmethod
     def _hit(a, b):
@@ -1827,35 +2113,6 @@ class OverlayWindow:
             crew = self.merged_crew(self.result.get("crew"))
             return (self.T_FACES_H if crew else self.T_FACES_H_NO_CREW) + 16, 1080 - self.F_MARGIN
         return self.F_MARGIN, self._faces_dock_top() - 16
-
-    def _card_spot(self, face, size, others, cards, band):
-        """The card meets the frame flush, like a label: right, left, below, above. Centred on that
-        side first, then slid in 24 px steps while its middle stays on the frame side."""
-        fx, fy, fw, fh = self._frame_box(face)
-        cw, ch = size
-        t = self.FRAME_T
-        for side in ("right", "left", "below", "above"):
-            if side in ("left", "right"):
-                span = (fh - 2 * t) // 2
-            else:
-                span = (fw - 2 * t) // 2
-            for d in self.F_SLIDES:
-                if abs(d) > span:
-                    continue
-                if side in ("left", "right"):
-                    x = fx + fw if side == "right" else fx - cw
-                    y = fy + fh / 2.0 - ch / 2.0 + d
-                else:
-                    x = fx + fw / 2.0 - cw / 2.0 + d
-                    y = fy + fh if side == "below" else fy - ch
-                card = (int(round(x)), int(round(y)), cw, ch)
-                if card[0] < self.F_MARGIN or card[1] < band[0] or card[0] + cw > 1920 - self.F_MARGIN \
-                        or card[1] + ch > band[1]:
-                    continue
-                if any(self._hit(card, r) for r in others + cards):
-                    continue
-                return side, card
-        return None
 
     def _frame_rects(self, face):
         """(dark rects, colour rects) of the M2 frame: a 7 px ring 4 px off the face, its middle
@@ -1909,6 +2166,26 @@ class OverlayWindow:
                 for piece in self._clip(r, band):
                     block(*piece, color=colour)
 
+    def _draw_lines(self, block, placed):
+        """A card away from its face: an elbow line in the face frame's own colours (dark rails,
+        the colour on top), so every scene keeps one look (owner, 2026-12-13)."""
+        lines = getattr(self, "_face_lines", None) or {}
+        dark = self.BOTTOM["dark"]
+        drawn = []
+        for person, face, side, card, layout in placed:
+            path = lines.get(card)
+            if not path:
+                continue
+            colour = self.MARK["possible" if person.get("accepted") is False else "accepted"]
+            drawn.append((self._line_rects(path), path, colour))
+        for rects, _, _ in drawn:
+            for r in rects:
+                block(*r, color=dark)
+        e = self.F_LINE_EDGE
+        for rects, _, colour in drawn:
+            for x, y, w, h in rects:
+                block(x + e, y + e, w - 2 * e, h - 2 * e, color=colour)
+
     def _draw_faces(self, focus):
         """Cards beside their faces, never on one; buttons, hints and crew in a dock below."""
         b = self.BOTTOM
@@ -1933,14 +2210,15 @@ class OverlayWindow:
         back_w = self._pairs_width([back]) + 24
         self._tight_boxes = 0
         buttons_w = self._buttons_width()
-        room = right - 2 * self.F_MARGIN  # a margin to the screen edge and to the dock
+        start = getattr(self, "_dock_cards_end", 0) if not self._prelim else 0  # cards in the dock
+        room = right - start - 2 * self.F_MARGIN  # a margin to the screen edge and to the dock
         stacked = False
         if 116 + back_w + buttons_w > room:  # squeeze 1: Back: Close joins the hint line below
             pairs, back_w = [back] + pairs, 0
             if 116 + buttons_w > room:  # squeeze 2: the buttons get a row of their own
                 stacked, group = True, 52 + 52 + 36
         width = max(116 + back_w, buttons_w) if stacked else 116 + back_w + buttons_w
-        left, y0 = right // 2 - width // 2, area + (end - area - group) // 2  # centred top to bottom
+        left, y0 = start + (right - start) // 2 - width // 2, area + (end - area - group) // 2  # centred
         label(left, y0, 108, 36, "X-RAY", "font30_title", b["primary"], 0 if stacked else self.CENTER, exact=True)
         if back_w:
             self._key_hints(label, block, [back], left + 116, y0)
@@ -1964,9 +2242,9 @@ class OverlayWindow:
                 self._crew_dock(X, Y, label, block, selectable, crew, page, pages, 1, self.HEAD)
         if self._prelim:
             return
+        self._draw_lines(block, placed)
         for col, (person, face, side, card, layout) in enumerate(placed):
             self._face_card(X, Y, label, block, selectable, col, card, person, layout)
-            self.selectables[-1]["attach"] = side
         if focus is None:
             focus = self.HEAD + len(crew) if placed else 0
         finish(focus)
