@@ -75,3 +75,38 @@ def test_panel_keymap_only_while_the_panel_is_open(keymap):
     assert not os.path.exists(keymap.panel_keymap_path())
     keymap.set_panel_keys(False)  # nothing left: no reload
     assert calls == ["Action(reloadkeymaps)"] * 2
+
+
+def test_upgrade_keeps_f4_and_every_other_mapping(keymap):
+    """1.0.6 rewrote F4 + remote blue as blue alone: F4 must stay (and come back)."""
+    keymap.xbmc.executebuiltin = lambda *_: None
+    keymap.write_keymap("keyboard", "<f4>", "</f4>", also=[("remote", "<blue>", "</blue>")])
+    path = keymap.keymap_path()
+    # as written before 1.0.6: F4 and the remote's blue only
+    old = ("<keymap>\n  <global>\n    <keyboard>\n      <f4>" + keymap.ACTION + "</f4>\n    </keyboard>\n"
+           "    <remote>\n      <blue>" + keymap.ACTION + "</blue>\n    </remote>\n  </global>\n</keymap>\n")
+    open(path, "w", encoding="utf-8").write(old)
+    keymap.add_android_colour()
+    text = open(path, encoding="utf-8").read()
+    assert "<f4>" + keymap.ACTION in text and "<keyboard>\n      <blue>" + keymap.ACTION in text
+    assert "<remote>\n      <blue>" + keymap.ACTION in text
+
+
+def test_keymap_broken_by_1_0_6_gets_f4_back(keymap):
+    keymap.xbmc.executebuiltin = lambda *_: None
+    broken = ("<keymap>\n  <global>\n    <remote>\n      <blue>" + keymap.ACTION + "</blue>\n    </remote>\n"
+              "    <keyboard>\n      <blue>" + keymap.ACTION + "</blue>\n    </keyboard>\n  </global>\n</keymap>\n")
+    open(keymap.keymap_path(), "w", encoding="utf-8").write(broken)
+    keymap.add_android_colour()
+    text = open(keymap.keymap_path(), encoding="utf-8").read()
+    assert "<f4>" + keymap.ACTION in text and text.count(keymap.ACTION) == 3
+    assert keymap.current_key() == "F4"
+
+
+def test_chosen_key_is_never_touched(keymap):
+    calls = []
+    keymap.xbmc.executebuiltin = calls.append
+    keymap.write_keymap("keyboard", "<f7>", "</f7>")
+    calls.clear()
+    keymap.add_android_colour()
+    assert calls == [] and "<f7>" in open(keymap.keymap_path(), encoding="utf-8").read()

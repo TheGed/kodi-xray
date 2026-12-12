@@ -240,21 +240,38 @@ def current_key():
     return key_name(int(match.group(1)))[1] or "Key {}".format(match.group(1))
 
 
-def add_android_colour():
-    """Keymaps written before 1.0.6 map a remote colour button for remote input only, which
-    Kodi on Android never sends: add the keyboard twin (issue: Sony remote, 2026-12-12)."""
+def read_mappings(text):
+    """[(section, open_tag, close_tag)] of every X-Ray mapping in a keymap written by X-Ray."""
     import re
 
+    found = re.findall(r"<(keyboard|remote)>\s*(<([a-z0-9]+)(?: [^>]*)?>)" + re.escape(ACTION) + r"(</\3>)", text)
+    return [(section, open_tag, close_tag) for section, open_tag, _tag, close_tag in found]
+
+
+def add_android_colour():
+    """Keymaps written before 1.0.6 map a remote colour button for remote input only, which
+    Kodi on Android never sends: add the keyboard twin (Sony remote, 2026-12-12). Every other
+    mapping is kept. 1.0.6 itself rewrote the file with the colour button alone and so dropped
+    F4, X-Ray's default key on a keyboard: a keymap with nothing but one colour button gets F4
+    back (1.0.7)."""
     try:
         with open(keymap_path(), encoding="utf-8") as handle:
             text = handle.read()
     except OSError:
         return
-    match = re.search(r"<remote>\s*<(red|green|yellow|blue)>" + re.escape(ACTION), text)
-    if not match or re.search(r"<keyboard>\s*<{}>".format(match.group(1)), text):
+    mappings = read_mappings(text)
+    if not mappings:
         return
-    tag = match.group(1)
-    write_keymap("remote", "<{}>".format(tag), "</{}>".format(tag))
+    colours = {open_tag.strip("<>") for section, open_tag, _c in mappings if section == "remote"
+               and open_tag.strip("<>") in COLOURS}
+    wanted = _with_android_colours(mappings)
+    tags = {open_tag.strip("<>") for _s, open_tag, _c in wanted}
+    if len(colours) == 1 and tags == colours:
+        wanted.insert(0, ("keyboard", "<f4>", "</f4>"))
+    if wanted == mappings:
+        return
+    first, rest = wanted[0], wanted[1:]
+    write_keymap(first[0], first[1], first[2], also=rest)
 
 
 # While the panel is open its colour buttons are X-Ray's (red All Cast, green Style, yellow Score,
