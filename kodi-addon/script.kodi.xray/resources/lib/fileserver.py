@@ -41,6 +41,9 @@ def home_address(client):
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "KodiXRay"
+    # A caller that stops sending or reading never holds a thread and a file handle for long
+    # (review #12): every read and write of the connection gives up after this many seconds.
+    timeout = 30
 
     def log_message(self, *_args):
         pass  # the address holds the token: never in Kodi's log
@@ -109,10 +112,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     break
                 self.wfile.write(data)
                 left -= len(data)
+        except _SeekFailed:
+            handle = None  # closed: never served from another offset under a 206 (review #11)
+            self._fail(500)
         except (ConnectionError, OSError):
             pass  # the engine closed the connection: normal after a seek
         finally:
-            owner.give_back(share, handle)
+            if handle is not None:
+                owner.give_back(share, handle)
 
     @staticmethod
     def _at(owner, share, handle, start):
@@ -125,8 +132,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             pass
         _close(handle)
         handle = xbmcvfs.File(share)
-        handle.seek(start, 0)
-        return handle
+        try:
+            if handle.seek(start, 0) == start:
+                return handle
+        except Exception:
+            pass
+        _close(handle)
+        raise _SeekFailed(start)
 
     def _fail(self, status):
         self.send_response(status)
@@ -134,9 +146,43 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
 
+class _SeekFailed(Exception):
+    """Neither the kept handle nor a new one reached the byte asked for (both are closed)."""
+
+
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+    MAX_CONNECTIONS = 8  # FFmpeg uses one or two at a time; more are refused (review #12)
+
+    def server_activate(self):
+        super().server_activate()
+        self._slots = threading.BoundedSemaphore(self.MAX_CONNECTIONS)
+        self._open = set()
+        self._open_lock = threading.Lock()
+
+    def verify_request(self, request, client_address):
+        return self._slots.acquire(blocking=False)
+
+    def process_request_thread(self, request, client_address):
+        with self._open_lock:
+            self._open.add(request)
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._open_lock:
+                self._open.discard(request)
+            self._slots.release()
+
+    def close_connections(self):
+        """Stopping: the connections still open end now, not at their timeout."""
+        with self._open_lock:
+            open_now = list(self._open)
+        for request in open_now:
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 class FileServer:
@@ -224,6 +270,7 @@ class FileServer:
         if server is not None:
             try:
                 server.shutdown()
+                server.close_connections()
                 server.server_close()
             except Exception:
                 pass

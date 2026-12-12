@@ -148,3 +148,66 @@ def test_video_endpoint(client, served):
     assert http_client.post("/api/v1/xray/video", json=body).status_code == 401
     health = http_client.get("/api/v1/health").json()
     assert health["checks"]["video_file"] is True
+
+
+def test_switching_the_picture_source_reads_the_frame_again(tmp_path, served):
+    """Review #10: a screen capture and a file decode at the same moment shared one cache entry:
+    Video file (chosen to correct a poor capture) got the capture's faces, labelled "file"."""
+    import base64
+
+    from test_screen import frame_request, png
+
+    url, seen = served
+    _settings, database, analyzer = build(tmp_path)
+    media_id, _ = analyzer.register_screen_media(request(url).media)
+    seed_actor(database, media_id)
+    screen = frame_request()
+    screen.playback.position = 2.0
+    analyzer.analyze_frame(screen, base64.b64decode(screen.image) if screen.image else png())
+    reads = seen["requests"]
+    from_file = analyzer.analyze_video(request(url))
+    assert from_file["cache_hit"] is False and seen["requests"] > reads
+    assert from_file["frame"] == {"width": 320, "height": 240}
+    hdr = request(url)
+    hdr.color = "hdr"  # another colour handling is another picture
+    assert analyzer.analyze_video(hdr)["cache_hit"] is False
+    assert analyzer.analyze_video(request(url))["cache_hit"] is True
+
+
+class Capture:
+    """cv2.VideoCapture whose seek did not happen: it reads on from the start."""
+    def __init__(self, set_ok, pos_ms):
+        self.set_ok, self.pos_ms = set_ok, pos_ms
+
+    def isOpened(self):
+        return True
+
+    def set(self, *_):
+        return self.set_ok
+
+    def read(self):
+        return True, np.zeros((24, 32, 3), np.uint8)
+
+    def get(self, _prop):
+        return self.pos_ms
+
+    def release(self):
+        pass
+
+
+@pytest.mark.parametrize("set_ok,pos_ms", [(False, 2_550_000.0), (True, 40.0)])
+def test_a_failed_seek_is_a_read_error_not_the_wrong_frame(monkeypatch, set_ok, pos_ms):
+    """Review #11: VideoCapture.set's answer was ignored; a source that can't seek gave the
+    film's first frame for 42:30, and that was analysed and cached as 42:30."""
+    import cv2
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(set_ok, pos_ms))
+    with pytest.raises(VideoReadError):
+        frame_from_url("http://127.0.0.1:1/token/video", 2550.0)
+
+
+def test_a_seek_that_lands_near_the_position_is_fine(monkeypatch):
+    import cv2
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(True, 2_548_000.0))
+    assert frame_from_url("http://127.0.0.1:1/token/video", 2550.0).shape == (24, 32, 3)

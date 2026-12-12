@@ -303,3 +303,55 @@ def test_a_kept_handle_that_cannot_seek_is_replaced(files):
     server._idle[1].seek = lambda *_: -1
     status, _headers, body = get(port, address, {"Range": "bytes=0-9"})
     assert status == 206 and list(body) == list(range(10)) and len(VfsFile.opened) == 2
+
+
+def test_a_range_is_never_served_from_the_wrong_offset(files, monkeypatch):
+    """Review #11: the replacement handle's seek failed too, and the range was sent from byte 0
+    under a 206 for the asked range. Now the request fails and the new handle is closed."""
+    _module, server, video = files
+    VfsFile.opened.clear()
+    closed = []
+    server.start("127.0.0.1")
+    address, port = server.share(str(video))
+    assert get(port, address, {"Range": "bytes=500-509"})[0] == 206
+    for _ in range(100):
+        if server._idle is not None:
+            break
+        time.sleep(0.01)
+    monkeypatch.setattr(VfsFile, "seek", lambda self, *_: -1)
+    real_close = VfsFile.close
+    monkeypatch.setattr(VfsFile, "close", lambda self: (closed.append(self), real_close(self)))
+    status, _headers, body = get(port, address, {"Range": "bytes=1000-1009"})
+    assert status == 500 and body == b""
+    assert len(VfsFile.opened) == 2 and len(closed) == 2  # the kept handle and its replacement
+
+
+def test_a_caller_that_sends_nothing_is_dropped(files, monkeypatch):
+    """Review #12: no deadline: a connection that never sent its request held a thread forever."""
+    import socket
+
+    module, server, video = files
+    monkeypatch.setattr(module._Handler, "timeout", 0.5, raising=False)
+    server.start("127.0.0.1")
+    _address, port = server.share(str(video))
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as silent:
+        started = time.monotonic()
+        assert silent.recv(10) == b""  # closed by the server
+        assert time.monotonic() - started < 4
+
+
+def test_connections_past_the_limit_are_refused(files, monkeypatch):
+    import socket
+
+    module, server, video = files
+    monkeypatch.setattr(module._Server, "MAX_CONNECTIONS", 2, raising=False)
+    server.start("127.0.0.1")
+    address, port = server.share(str(video))
+    held = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(2)]
+    time.sleep(0.3)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as third:
+        assert third.recv(10) == b""  # refused: closed at once
+    for sock in held:
+        sock.close()
+    time.sleep(0.3)
+    assert get(port, address, {"Range": "bytes=0-9"})[0] == 206  # slots come back

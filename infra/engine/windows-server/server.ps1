@@ -131,13 +131,47 @@ function Show-Info {
   Write-Host ""
 }
 
+function Test-WriteGrant($path) {
+  # An account other than Windows itself and the administrators that may change, delete or
+  # re-permission $path: its name, else $null. The SYSTEM task works in this folder, so an owner
+  # check alone is not enough (review #3: a protected folder that still let Users modify passed).
+  $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-3-0",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") + $script:admins  # + TrustedInstaller
+  # Write/append data, extended attributes, attributes, delete child, delete, change permissions,
+  # take ownership, generic write and generic all.
+  $writes = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000
+  foreach ($rule in (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -ne "Allow") { continue }
+    if ($rule.IdentityReference.Value -in $trusted) { continue }
+    if ([int64]$rule.FileSystemRights -band $writes) { return $rule.IdentityReference.Value }
+  }
+  return $null
+}
+
 function Test-Untrusted($path) {
-  # A link (it could lead anywhere) or something a standard user made: the reason, else $null.
+  # A link (it could lead anywhere), something a standard user made, or something a standard
+  # user may change: the reason, else $null.
   if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
     return "$path is a link"
   }
   if (-not (Test-TrustedOwner $path)) { return "$path was made by another user account" }
+  $who = Test-WriteGrant $path
+  if ($who) { return "$path can be changed by another account ($who)" }
   return $null
+}
+
+function Set-DataAcl($folder) {
+  # The whole list of permissions, written every time (review #3): SYSTEM and administrators
+  # full control, users read; nothing inherited from ProgramData and no other entry kept.
+  # Windows passes the inheritable entries on to what is inside.
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($grant in @(@("S-1-5-18", "FullControl"), @("S-1-5-32-544", "FullControl"), @("S-1-5-32-545", "ReadAndExecute"))) {
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      [Security.Principal.SecurityIdentifier]$grant[0], $grant[1], "ContainerInherit,ObjectInherit", "None", "Allow")))
+  }
+  # Only the permission list is written (Set-Acl would also try the audit list: a privilege error).
+  (Get-Item -LiteralPath $folder -Force).SetAccessControl($acl)
 }
 
 function Find-Untrusted($folder) {
@@ -163,15 +197,14 @@ function Initialize-Data {
   } else {
     New-Item -ItemType Directory $data | Out-Null
   }
-  if (-not (Get-Acl -LiteralPath $data).AreAccessRulesProtected) {
-    # The folder only, never /T: Windows passes the new permissions on to what is inside.
-    icacls $data /setowner "*S-1-5-32-544" /Q | Out-Null
-    if ($LASTEXITCODE) { throw "Could not set the owner of $data." }
-    icacls $data /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
-    if ($LASTEXITCODE) { throw "Could not set the permissions of $data." }
-  }
-  # Checked once nobody else can add anything.
-  $why = Find-Untrusted $data
+  # Every time, not only on the first setup: a folder whose inheritance was turned off can still
+  # carry an entry that lets users change it (review #3). The folder only, never /T.
+  icacls $data /setowner "*S-1-5-32-544" /Q | Out-Null
+  if ($LASTEXITCODE) { throw "Could not set the owner of $data." }
+  try { Set-DataAcl $data } catch { throw "Could not set the permissions of $data." }
+  # Checked once nobody else can add anything: the folder too, and every entry inside.
+  $why = Test-Untrusted $data
+  if (-not $why) { $why = Find-Untrusted $data }
   if ($why) { throw "$why. Delete it and run Setup again." }
 }
 
@@ -203,12 +236,17 @@ function Install-Server {
   if (-not $tmdb) { $tmdb = $saved["XRAY_TMDB_TOKEN"] }
   if (-not $tmdb) { throw "No TMDb key." }
   # Only Windows itself (SYSTEM) and administrators can read the keys: a new, empty file gets
-  # those permissions before the keys go in.
-  Remove-Item -LiteralPath $envFile -Force -ErrorAction SilentlyContinue
-  New-Item -ItemType File $envFile | Out-Null
-  icacls $envFile /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null
-  if ($LASTEXITCODE) { throw "Could not protect $envFile." }
-  Set-Content -LiteralPath $envFile -Value "XRAY_API_TOKEN=$token`r`nXRAY_TMDB_TOKEN=$tmdb" -NoNewline -Encoding ascii
+  # those permissions before the keys go in. Written beside the old file and checked, then put in
+  # its place: a full disk or a failure halfway never loses the keys that work (review #18).
+  $content = "XRAY_API_TOKEN=$token`r`nXRAY_TMDB_TOKEN=$tmdb"
+  $next = "$envFile.new"
+  Remove-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType File $next | Out-Null
+  icacls $next /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null
+  if ($LASTEXITCODE) { Remove-Item -LiteralPath $next -Force; throw "Could not protect $envFile." }
+  Set-Content -LiteralPath $next -Value $content -NoNewline -Encoding ascii
+  if ([IO.File]::ReadAllText($next) -ne $content) { Remove-Item -LiteralPath $next -Force; throw "Could not write $envFile." }
+  Move-Item -LiteralPath $next -Destination $envFile -Force
 
   # Firewall: only this program, only from your home network.
   Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule

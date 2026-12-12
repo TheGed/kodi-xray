@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from xray import imageurls
 from xray.api.schemas import CastMember, MediaPayload
 from xray.config import Settings
 from xray.logsafe import redact
@@ -178,16 +179,14 @@ class KodiMetadataProvider(MetadataProvider):
             external_id=external_id,
             name=member.name,
             roles=list(dict.fromkeys(member.roles)),
-            image_urls=[KodiMetadataProvider._unwrap_image(url) for url in member.image_urls if url],
+            # Only public HTTPS photos: a thumbnail with a NAS password or a signed link is never
+            # stored nor shown (review #5).
+            image_urls=[imageurls.unwrap(url) for url in member.image_urls if url and imageurls.shareable(url)],
         )
 
     @staticmethod
     def _unwrap_image(value: str) -> str:
-        if value.startswith("image://"):
-            value = unquote(value[8:])
-            if value.endswith("/"):
-                value = value[:-1]
-        return value
+        return imageurls.unwrap(value)
 
 
 class TmdbMetadataProvider(MetadataProvider):

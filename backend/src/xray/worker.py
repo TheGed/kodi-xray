@@ -18,6 +18,9 @@ def run_loop(should_stop) -> None:
     settings = load_settings()
     database = Database(settings.database.path, settings.cache.max_bytes)
     database.initialize()
+    recovered = database.recover_gallery_jobs()  # what a stopped worker was fetching (review #6)
+    if recovered:
+        logging.info("gallery jobs taken back from a stopped worker: %s", recovered)
     recognizer = OpenCvSFaceBackend(settings)
     builder = GalleryBuilder(settings, database, recognizer, CompositeMetadataProvider(settings))
     next_maintenance = time.monotonic() + 300  # first pass 5 min after start

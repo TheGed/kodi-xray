@@ -159,7 +159,10 @@ class Controller:
         # engine 15 it started with said "no cache setting", and engine 16 was never asked).
         key = (mode, self.addon.getSetting("backend_url") if mode != "internal" else "", wanted,
                getattr(self, "engine_restarted_at", None) if mode == "internal" else None)
-        if key == state["done"] or time.monotonic() < state["next"]:
+        # A backoff belongs to the engine that answered (review #14): a 404 from engine 15 must
+        # not hold back the engine 16 that replaced it, nor another server.
+        engine = (key[0], key[1], key[3])
+        if key == state["done"] or (state.get("next_for") == engine and time.monotonic() < state["next"]):
             return
         engine_mb = max(self.MIN_CACHE_MB, wanted - (self.photo_cache_bytes() >> 20)) \
             if mode == "internal" else wanted
@@ -183,10 +186,11 @@ class Controller:
                     state["old"], state["next"] = True, time.monotonic() + 3600
                 else:
                     state["next"] = time.monotonic() + 15  # not up yet: again soon
+                state["next_for"] = engine
                 return
             except Exception as exc:
                 xbmc.log("Kodi X-Ray: cache limit not set: {!r}".format(exc), xbmc.LOGDEBUG)
-                state["next"] = time.monotonic() + 15
+                state["next"], state["next_for"] = time.monotonic() + 15, engine
                 return
             limit = int((answer or {}).get("limit_mb") or engine_mb)
             shown = limit + (self.photo_cache_bytes() >> 20) if mode == "internal" else limit
@@ -431,6 +435,10 @@ class Controller:
     def resume(self):
         self.generation += 1
         self.due_at = None
+        # The paused frame (10 MB of base64 for 1080p) is never asked again once playback goes on
+        # (its generation is over): only the title stays, for person pages (review #22).
+        if isinstance(self.last_payload, dict) and "image" in self.last_payload:
+            self.last_payload = {key: value for key, value in self.last_payload.items() if key != "image"}
         self.close_overlay()
         self._set_state("idle", active=False, count=0)
 
@@ -816,14 +824,22 @@ class Controller:
         now = time.monotonic()
         state = self.__dict__.setdefault("_engine_update", {"next": now + self.ENGINE_CHECK_FIRST,
                                                              "thread": None, "ready": None})
-        playing = active_video_player_id() is not None
-        if state["ready"] and not playing and self.overlay is None:
+        # The flag is set and cleared here, on the service's thread (review #9): the download
+        # thread may still be in a network read when the service stops and lets go of HOME.
+        if state.get("flagged") and not (state["thread"] is not None and state["thread"].is_alive()):
+            state["flagged"] = False
+            if state.get("result") != "busy":  # busy: Settings' download owns the flag (review #8)
+                HOME.clearProperty("XRay.Downloading")
+        # Kodi is asked what plays only when there is something to decide (review #23): never on
+        # each of the ten idle ticks a second.
+        if state["ready"] and self.overlay is None and active_video_player_id() is None:
             tag, state["ready"] = state["ready"], None
             HOME.setProperty("XRay.RestartEngine", "true")
             xbmc.log("Kodi X-Ray: face engine updated ({}): restarting it".format(tag), xbmc.LOGINFO)
         if now < state["next"] or (state["thread"] is not None and state["thread"].is_alive()):
             return
         state["next"] = now + self.ENGINE_CHECK_EVERY
+        playing = self.overlay is None and active_video_player_id() is not None
         if (playing or self.overlay is not None or not self._bool_setting("auto_update_engine", True)
                 or self.engine_mode() != "internal" or not installed_version()
                 or HOME.getProperty("XRay.Downloading")):
@@ -833,18 +849,20 @@ class Controller:
 
         def work():
             monitor = MONITOR
-            HOME.setProperty("XRay.Downloading", "true")
             try:
                 result, message = download_engine(lambda _percent: monitor.abortRequested())
             except Exception as exc:
                 result, message = "error", repr(exc)
-            finally:
-                HOME.clearProperty("XRay.Downloading")
+            state["result"] = result
+            self.workers.discard(threading.current_thread())
             xbmc.log("Kodi X-Ray: automatic engine update: {} ({})".format(result, message), xbmc.LOGINFO)
             if result == "installed":
                 state["ready"] = installed_version() or "new build"
 
+        HOME.setProperty("XRay.Downloading", "true")
+        state["flagged"], state["result"] = True, None
         state["thread"] = threading.Thread(target=work, name="xray-engine-update", daemon=True)
+        self.workers.add(state["thread"])  # stopping waits for it within its budget (STOP ends the download)
         state["thread"].start()
 
     def _maintenance(self, action):
@@ -860,13 +878,19 @@ class Controller:
             ENGINE.stop(wait=2)
         except Exception:
             pass
-        maintenance.perform(action)
+        try:
+            left = maintenance.perform(action)
+        except Exception as exc:  # the menu must hear an answer, never a silent success
+            left = [repr(exc)]
         self.__dict__.pop("_cast_cache", None)
         self.engine_signature = None
-        xbmc.log("Kodi X-Ray: maintenance {} done".format(action), xbmc.LOGINFO)
+        if left:
+            xbmc.log("Kodi X-Ray: maintenance {} left {}".format(action, left), xbmc.LOGWARNING)
+        else:
+            xbmc.log("Kodi X-Ray: maintenance {} done".format(action), xbmc.LOGINFO)
         if action == "clear_data" and self.engine_mode() == "internal":
             self.start_engine(force=True, quiet=True)
-        HOME.setProperty("XRay.MaintenanceDone", action)
+        HOME.setProperty(maintenance.DONE, action + (maintenance.FAILED if left else ""))
 
     # -- the dock from the X-Ray press until the answer (owner, 2026-12-12) ---------------------
     # One panel: it opens the moment X-Ray is pressed (the crew from the session start already
@@ -1718,6 +1742,7 @@ def install_engine(force=False):
     """Install or update the engine with a progress dialog. Returns an error text or None."""
     # Set before the dialog exists: the start page waits for it before it shows its list again
     # (owner, 2026-12-12: from Settings opened on the start page, the list came back over this).
+    already = HOME.getProperty("XRay.Downloading") == "true"
     HOME.setProperty("XRay.Downloading", "true")
     dialog = xbmcgui.DialogProgress()
     dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
@@ -1728,13 +1753,15 @@ def install_engine(force=False):
         dialog.update(percent, "Downloading the face engine\u2026")
         return dialog.iscanceled() or monitor.abortRequested()
 
+    state = "error"
     try:
         state, message = download_engine(progress, force=force)
         if state in ("installed", "current") and not monitor.abortRequested():
             dialog.update(100, message)  # which build, from which: read for a moment, no OK to press
             monitor.waitForAbort(INSTALLED_SHOWN)
     finally:
-        HOME.clearProperty("XRay.Downloading")
+        if not (state == "busy" and already):
+            HOME.clearProperty("XRay.Downloading")  # never the other install's (review #8)
         dialog.close()
     if state == "installed":
         HOME.setProperty("XRay.RestartEngine", "true")  # picked up by the service
@@ -1869,6 +1896,8 @@ def _shutdown(controller):
             pass
         try:
             HOME.clearProperty("XRay.Service")
+            if controller.__dict__.get("_engine_update", {}).get("flagged"):
+                HOME.clearProperty("XRay.Downloading")  # an update cut short: not shown as running
             HOME.setProperty("XRay.Active", "false")
             HOME.setProperty("XRay.Count", "0")
         except BaseException:

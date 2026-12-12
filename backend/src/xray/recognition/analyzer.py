@@ -47,6 +47,11 @@ class SceneAnalyzer:
     def _cache_id(self) -> str:
         return "{}@{}".format(self.recognizer.model_id, ANALYZER_VERSION)
 
+    def _picture_cache_id(self, source: str, color: str) -> str:
+        """A screen capture, a render capture and a file decode are different pictures of one
+        moment, and so is each colour handling (review #10): each has its own cache entry."""
+        return "{}/{}/{}/{}".format(self._cache_id, self.recognizer.model_version, source, color)
+
     def analyze(self, request: XRayRequest) -> dict[str, Any]:
         started = time.monotonic()
         resolved = self.resolver.resolve(request.media.file)
@@ -194,7 +199,8 @@ class SceneAnalyzer:
         ready, queued = self.database.gallery_counts(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
-        cached = self.database.get_cached(media_id, bucket, self._cache_id) if not queued else None
+        cache_id = self._picture_cache_id(source, getattr(request, "color", "sdr"))
+        cached = self.database.get_cached(media_id, bucket, cache_id) if not queued else None
         crew = self.crew_for(media_id, request.media)
         scope = self.database.cast_scope_by_id(media_id)
         pid, kind = getattr(request, "progress_id", None), "file" if source == "file" else "screen"
@@ -261,7 +267,7 @@ class SceneAnalyzer:
         unknown = len(unknown_boxes)
         response = self._store_response(
             request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
-            store=not queued,
+            store=not queued, cache_id=cache_id,
         )
         response["source"] = source
         response["crew"] = crew
@@ -392,6 +398,7 @@ class SceneAnalyzer:
         started: float,
         unknown_boxes: list[dict[str, float]] | None = None,
         store: bool = True,
+        cache_id: str | None = None,
     ) -> dict[str, Any]:
         latency = round((time.monotonic() - started) * 1000, 2)
         response = {
@@ -409,7 +416,7 @@ class SceneAnalyzer:
                 media_id,
                 request.playback.position,
                 bucket,
-                self._cache_id,
+                cache_id or self._cache_id,
                 response,
                 latency,
             )

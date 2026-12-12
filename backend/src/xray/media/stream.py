@@ -46,6 +46,9 @@ def check_video_url(url: str) -> str:
     return url
 
 
+SEEK_SLACK_SEC = 30.0  # a frame read this far before the position asked for is the wrong frame
+
+
 def frame_from_url(url: str, position: float) -> np.ndarray:
     """One BGR frame at `position` seconds (OpenCV's own FFmpeg: no separate ffmpeg needed)."""
     import cv2
@@ -55,11 +58,16 @@ def frame_from_url(url: str, position: float) -> np.ndarray:
     try:
         if not capture.isOpened():
             raise VideoReadError("the video could not be opened from Kodi")
-        if position > 0:
-            capture.set(cv2.CAP_PROP_POS_MSEC, position * 1000.0)
+        if position > 0 and not capture.set(cv2.CAP_PROP_POS_MSEC, position * 1000.0):
+            raise VideoReadError("the video could not be wound to this position")
         ok, frame = capture.read()
         if not ok or frame is None or frame.size == 0:
             raise VideoReadError("no picture could be read at this position")
+        # A seek that silently failed reads on from where the stream was (the film's start):
+        # never analysed, nor cached, as this moment (review #11). Keyframes and timestamps are
+        # never this far apart.
+        if position >= SEEK_SLACK_SEC and capture.get(cv2.CAP_PROP_POS_MSEC) < (position - SEEK_SLACK_SEC) * 1000.0:
+            raise VideoReadError("the video could not be wound to this position")
         return frame
     finally:
         capture.release()

@@ -519,9 +519,55 @@ def latest_release(asset):
     return best[1] if best else None
 
 
+INSTALL_LOCK_STALE = 3600  # seconds without a downloaded chunk: the install that held it is gone
+
+
+def _take_install_lock(target):
+    """The lock file's path, or None while another install runs. A file, not a threading lock:
+    Settings' download runs as a script of its own (another interpreter) next to the service's
+    automatic update (review #8)."""
+    path = os.path.join(target, ".install.lock")
+    for _ in range(2):
+        try:
+            handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(path) < INSTALL_LOCK_STALE:
+                    return None
+                os.unlink(path)  # left by an install that stopped (Kodi was killed)
+            except OSError:
+                return None
+            continue
+        except OSError:
+            return None
+        os.write(handle, str(os.getpid()).encode("ascii"))
+        os.close(handle)
+        return path
+    return None
+
+
 def download_engine(progress=None, force=False):
     """Install or update the engine. Returns (state, message): state is "installed", "current",
-    "cancelled" (the user cancelled or Kodi is stopping: show nothing) or "error".
+    "cancelled" (the user cancelled or Kodi is stopping: show nothing), "busy" (another install
+    is running: it owns the staging folders, nothing was touched) or "error"."""
+    if not engine_asset():
+        return _download_engine(progress, force, None)
+    target = engine_dir()
+    os.makedirs(target, exist_ok=True)
+    lock = _take_install_lock(target)
+    if lock is None:
+        return "busy", "The face engine is already being downloaded."
+    try:
+        return _download_engine(progress, force, lock)
+    finally:
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
+
+
+def _download_engine(progress, force, lock):
+    """Install or update the engine (download_engine, holding the install lock).
 
     The new build is unpacked next to the old one and swapped in at the end,
     so there is never a moment without an engine (the old one keeps running
@@ -566,6 +612,11 @@ def download_engine(progress=None, force=False):
                         break
                     tmp.write(chunk)
                     digest.update(chunk)
+                    if lock:
+                        try:
+                            os.utime(lock)  # alive: never taken for a stale lock
+                        except OSError:
+                            pass
                     done += len(chunk)
                     # Asked on every chunk, also when the size is unknown (no Content-Length).
                     if progress and progress(done * 100 // total if total else 0):

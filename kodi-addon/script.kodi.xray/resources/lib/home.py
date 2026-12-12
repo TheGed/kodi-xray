@@ -38,12 +38,18 @@ HELP = (
 )
 
 
-def _healthy(url):
+def _health(url):
+    """None when nothing answers; else whether it can recognise faces. /health answers "ok" even
+    without its face models (review #21): its model and database checks decide."""
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/api/v1/health", timeout=2) as response:
-            return bool(json.loads(response.read().decode("utf-8")).get("status"))
+            answer = json.loads(response.read().decode("utf-8"))
     except Exception:
-        return False
+        return None
+    if not answer.get("status"):
+        return None
+    checks = answer.get("checks") or {}
+    return (checks.get("model") or {}).get("ready") is not False and checks.get("db") is not False
 
 
 def _token_rejected(url, token):
@@ -79,14 +85,20 @@ def check(addon):
         if not os.path.isfile(path):
             return ("engine", "Download the face engine (about 135 MB).") if engine_asset() else (
                 "server", "No engine for this device yet: use an X-Ray server.")
-        if _healthy("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789)):
+        health = _health("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789))
+        if health:
             return None, "Ready \u00b7 Faces checked on this device."
+        if health is False:
+            return "engine", "The face engine is incomplete: download it again."
         return "starting", "Starting the face engine\u2026"
     url = (addon.getSetting("backend_url") or "").strip()
     if not url:
         return "server", "Enter your server address."
-    if not _healthy(url):
+    health = _health(url)
+    if health is None:
         return "server", "Can\u2019t reach your X-Ray server. Check the server address."
+    if health is False:
+        return "server", "Your X-Ray server can\u2019t recognise faces yet: its face models are missing."
     token = addon.getSetting("api_token")
     if not token or token == "__not_configured__":
         return "server", "Enter your server\u2019s access token in Settings."
@@ -103,7 +115,9 @@ def ask_key(addon):
     )
     value = xbmcgui.Dialog().input("TMDb API key or token", option=xbmcgui.ALPHANUM_HIDE_INPUT).strip()
     if value:
-        addon.setSetting("tmdb_token", value)  # the service restarts the engine with it
+        # A fresh Addon: the page's was read before its menu and these dialogs, and Kodi writes an
+        # Addon's whole copy of the settings back (review #13).
+        xbmcaddon.Addon().setSetting("tmdb_token", value)  # the service restarts the engine with it
     return bool(value)
 
 
@@ -115,7 +129,8 @@ def finish_setup(addon, step):
                                   nolabel="Later", yeslabel="Download"):
             from .controller import install_engine
 
-            install_engine()  # the service restarts the engine afterwards
+            # An installed engine that answers without its models is downloaded again, not "up to date".
+            install_engine(force=os.path.isfile(default_engine_path()))  # the service restarts it afterwards
     elif step == "server":
         addon.openSettings()
     elif step == "starting":

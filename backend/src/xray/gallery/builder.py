@@ -222,29 +222,62 @@ class GalleryBuilder:
         with self._downloads:  # over all people fetched at once
             return self._download(url)
 
-    def _download(self, url: str) -> np.ndarray:
-        import cv2
+    MAX_BYTES = 10 * 1024 * 1024
+    MAX_REDIRECTS = 5
+    KEPT_SIDE = 1600  # a decoded photo is kept at most this large (faces are found at 960)
 
+    def _checked(self, url: str) -> str:
+        """`url` when it is public HTTPS with no user; raises otherwise. Checked before every
+        connection, each redirect too (review #4)."""
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise RuntimeError("reference image URL must be public HTTPS")
         self._reject_private_host(parsed.hostname)
-        with httpx.Client(timeout=8, follow_redirects=True) as client:
-            response = client.get(url, headers={"User-Agent": "Kodi-XRay/0.1"})
-            response.raise_for_status()
-            final_url = response.url
-            if final_url.scheme != "https" or not final_url.host:
-                raise RuntimeError("reference image redirect must remain on public HTTPS")
-            self._reject_private_host(final_url.host)
-            if len(response.content) > 10 * 1024 * 1024:
-                raise RuntimeError("reference image exceeds 10 MiB")
-            content_type = response.headers.get("content-type", "")
-            if not content_type.startswith("image/"):
-                raise RuntimeError("reference URL did not return an image")
+        return url
+
+    def _fetch(self, url: str) -> bytes:
+        """The body. Redirects are followed by hand, each one checked before it is requested;
+        the body is read in pieces and given up past MAX_BYTES (review #7)."""
+        with httpx.Client(timeout=8, follow_redirects=False) as client:
+            for _hop in range(self.MAX_REDIRECTS + 1):
+                self._checked(url)
+                with client.stream("GET", url, headers={"User-Agent": "Kodi-XRay/0.1"}) as response:
+                    if response.is_redirect:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise RuntimeError("reference image redirect has no location")
+                        url = str(response.url.join(location))
+                        continue
+                    response.raise_for_status()
+                    if not response.headers.get("content-type", "").startswith("image/"):
+                        raise RuntimeError("reference URL did not return an image")
+                    declared = response.headers.get("content-length", "")
+                    if declared.isdigit() and int(declared) > self.MAX_BYTES:
+                        raise RuntimeError("reference image exceeds 10 MiB")
+                    body = bytearray()
+                    for chunk in response.iter_bytes():
+                        body.extend(chunk)
+                        if len(body) > self.MAX_BYTES:
+                            raise RuntimeError("reference image exceeds 10 MiB")
+                    return bytes(body)
+        raise RuntimeError("reference image redirected too many times")
+
+    def _download(self, url: str) -> np.ndarray:
+        import cv2
+
+        content = self._fetch(url)
         with self._cpu:  # decoding is face work too: one image at a time
-            image = cv2.imdecode(np.frombuffer(response.content, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if image is None:
-            raise RuntimeError("reference image could not be decoded")
+            image = cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_COLOR)
+            del content
+            if image is None:
+                raise RuntimeError("reference image could not be decoded")
+            # Up to 20 photos wait for the face work at once: each is kept small, not at the
+            # 4000 x 3000 it may arrive in (review #7).
+            height, width = image.shape[:2]
+            if max(height, width) > self.KEPT_SIDE:
+                scale = self.KEPT_SIDE / max(height, width)
+                image = cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))),
+                                   interpolation=cv2.INTER_AREA)
         return image
 
     @staticmethod

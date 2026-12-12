@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,10 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
         self._detector = None
         self._recognizer = None
         self._load_error: str | None = None
+        # One recognizer serves every request (FastAPI's thread pool) and the bundled gallery:
+        # OpenCV's detector keeps its input size between setInputSize and detect, and neither
+        # native model is safe for concurrent calls (review #2). One lock for both.
+        self._lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -84,8 +89,9 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
         if not self.ready:
             raise RuntimeError(self._load_error or "recognition model unavailable")
         height, width = image.shape[:2]
-        self._detector.setInputSize((width, height))
-        _, matrix = self._detector.detect(image)
+        with self._lock:
+            self._detector.setInputSize((width, height))
+            _, matrix = self._detector.detect(image)
         if matrix is None:
             return []
         floor = self.settings.recognition.detector_threshold if min_confidence is None else min_confidence
@@ -108,12 +114,15 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
     def align(self, image: np.ndarray, face: FaceObservation) -> np.ndarray:
         if not self.ready:
             raise RuntimeError("recognition model unavailable")
-        return self._recognizer.alignCrop(image, face.raw)
+        with self._lock:
+            return self._recognizer.alignCrop(image, face.raw)
 
     def embed(self, aligned_face: np.ndarray) -> np.ndarray:
         if not self.ready:
             raise RuntimeError("recognition model unavailable")
-        vector = np.asarray(self._recognizer.feature(aligned_face), dtype=np.float32).reshape(-1)
+        with self._lock:
+            feature = self._recognizer.feature(aligned_face)
+        vector = np.asarray(feature, dtype=np.float32).reshape(-1)
         norm = float(np.linalg.norm(vector))
         if norm <= 1e-12:
             raise RuntimeError("recognizer produced a zero embedding")

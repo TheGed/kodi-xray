@@ -157,13 +157,16 @@ def panel_key_reset_choice(which):
 def assign_panel_key(which):
     import xbmcaddon
 
-    addon = xbmcaddon.Addon("script.kodi.xray")
+    def fresh():  # made right before writing: an older Addon writes its stale copy back (review #13)
+        return xbmcaddon.Addon("script.kodi.xray")
+
     what = PANEL_KEYS[which][0]
     index = xbmcgui.Dialog().select("Choose {} button".format(what),
                                     ["Press a key now\u2026", panel_key_reset_choice(which)])
     if index < 0:
         return
     if index == 1:
+        addon = fresh()
         addon.setSetting(which + "_button", "")
         addon.setSetting(which + "_button_name", panel_key_label(which))
         return
@@ -175,6 +178,7 @@ def assign_panel_key(which):
         xbmcgui.Dialog().ok("Kodi X-Ray", problem)
         return
     name = key_name(code)[1] or "Button {}".format(code)
+    addon = fresh()
     addon.setSetting(which + "_button", str(code))
     addon.setSetting(which + "_button_name", panel_key_label(which, name))
     xbmc.log("Kodi X-Ray: {} key: {}".format(what, name), xbmc.LOGINFO)  # the setting shows the new key

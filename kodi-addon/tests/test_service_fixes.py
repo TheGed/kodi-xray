@@ -862,7 +862,7 @@ def test_service_stops_the_engine_then_deletes_and_answers(service, controller, 
     order = []
     monkeypatch.setattr(controller.ENGINE, "stop", lambda wait=0.5: order.append("stop"), raising=False)
     real = maintenance.perform
-    monkeypatch.setattr(maintenance, "perform", lambda action: (order.append(action), real(action)))
+    monkeypatch.setattr(maintenance, "perform", lambda action: (order.append(action), real(action))[1])
     service._cast_cache = {"k": {}}
     controller.HOME.setProperty("XRay.Maintenance", "clear_data")
     service.tick()
@@ -873,6 +873,80 @@ def test_service_stops_the_engine_then_deletes_and_answers(service, controller, 
     controller.HOME.setProperty("XRay.Maintenance", "remove_engine")
     service.tick()
     assert not (tmp_path / "engine").exists()
+
+
+def _menu(kodi, monkeypatch, tmp_path, service_running, answer=None, abort_after=None):
+    """maintenance.run with one shared home window; the "service" answers through `answer`."""
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    engine = importlib.import_module("resources.lib.engine")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    (tmp_path / "engine-data").mkdir()
+    (tmp_path / "engine-data" / "xray.db").write_bytes(b"x" * 2048)
+    home = sys.modules["xbmcgui"].Window()
+    monkeypatch.setattr(sys.modules["xbmcgui"], "Window", lambda *_: home)
+    if service_running:
+        home.setProperty("XRay.Service", "true")
+    sys.modules["xbmcgui"].Dialog.yesno = lambda *_a: True
+    waits = []
+
+    class Monitor:
+        def waitForAbort(self, _seconds):
+            waits.append(_seconds)
+            if answer is not None and len(waits) == 3:
+                home.clearProperty(maintenance.PROPERTY)  # taken
+                home.setProperty(maintenance.DONE, answer)
+            return abort_after is not None and len(waits) >= abort_after
+
+        def abortRequested(self):
+            return abort_after is not None and len(waits) >= abort_after
+
+    monkeypatch.setattr(engine, "MONITOR", Monitor())
+    killed = []
+    monkeypatch.setattr(engine, "kill_stale_engines", lambda *a: killed.append(a))
+    return maintenance, home, killed
+
+
+def test_a_busy_service_keeps_the_deletion_and_the_menu_never_deletes_a_live_database(
+        kodi, monkeypatch, tmp_path):
+    """Review #1: after 15 s without an answer the menu deleted the files itself, while the
+    service still ran the engine on that database."""
+    maintenance, home, killed = _menu(kodi, monkeypatch, tmp_path, service_running=True)
+    assert maintenance.run("clear_data") is False
+    assert (tmp_path / "engine-data" / "xray.db").exists() and not killed
+    assert home.getProperty(maintenance.PROPERTY) == ""  # withdrawn: it never runs later by surprise
+    assert kodi.oks and "nothing was deleted" in kodi.oks[-1]
+
+
+def test_kodi_stopping_during_the_wait_is_not_reported_as_done(kodi, monkeypatch, tmp_path):
+    maintenance, _home, _killed = _menu(kodi, monkeypatch, tmp_path, service_running=True, abort_after=2)
+    assert maintenance.run("clear_data") is False
+    assert (tmp_path / "engine-data" / "xray.db").exists() and not kodi.oks
+
+
+def test_the_menu_hears_whether_the_service_deleted_everything(kodi, monkeypatch, tmp_path):
+    maintenance, _home, _ = _menu(kodi, monkeypatch, tmp_path, service_running=True, answer="clear_data:failed")
+    assert maintenance.run("clear_data") is False and "in use" in kodi.oks[-1]
+    kodi.oks.clear()
+    import shutil
+    shutil.rmtree(tmp_path / "engine-data")
+    maintenance, _home, _ = _menu(kodi, monkeypatch, tmp_path, service_running=True, answer="clear_data")
+    assert maintenance.run("clear_data") is True and not kodi.oks
+
+
+def test_without_a_service_the_menu_ends_a_stale_engine_then_deletes(kodi, monkeypatch, tmp_path):
+    maintenance, _home, killed = _menu(kodi, monkeypatch, tmp_path, service_running=False)
+    assert maintenance.run("clear_data") is True
+    assert killed and not (tmp_path / "engine-data").exists()
+
+
+def test_the_service_answers_failed_when_files_stay(service, controller, kodi, monkeypatch, tmp_path):
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
+    monkeypatch.setattr(maintenance.shutil, "rmtree", lambda *_a, **_k: None)  # a file in use (Windows)
+    (tmp_path / "engine-data").mkdir()
+    controller.HOME.setProperty("XRay.Maintenance", "clear_data")
+    service.tick()
+    assert controller.HOME.getProperty("XRay.MaintenanceDone") == "clear_data:failed"
 
 
 # -- automatic engine update -------------------------------------------------------
@@ -1636,3 +1710,192 @@ def test_a_server_limit_above_the_slider_is_brought_down_to_200(service, kodi, c
     _sync(service)
     assert calls == [("GET", "/api/v1/cache", None), ("PUT", "/api/v1/cache", {"limit_mb": 200})]
     assert kodi.settings["cache_server_mb"] == "200"
+
+
+def test_a_404_from_the_old_engine_does_not_hold_back_the_new_one(service, kodi, controller, monkeypatch):
+    """Review #14: engine 15 answered 404 (an hour's backoff); engine 16 replaced it at once and
+    must be asked now, not in an hour. The backoff belongs to the engine that answered."""
+    kodi.settings.update({"engine_mode": "internal", "cache_device_mb": "100"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    old = _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
+    _sync(service)
+    service._cache_sync_tick()
+    assert len(old) == 1  # the old engine is left alone
+    new = _cache_api(monkeypatch, controller, {"limit_mb": 0, "used_mb": 8, "free_mb": 9000, "max_mb": 9000})
+    service.engine_restarted_at = 456.0  # engine 16 started
+    _sync(service)
+    assert new == [("PUT", "/api/v1/cache", {"limit_mb": 90})]
+
+
+def test_a_404_from_one_server_does_not_hold_back_another(service, kodi, controller, monkeypatch):
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://old:8787", "cache_server_mb": "100"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "external")
+    _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
+    _sync(service)
+    new = _cache_api(monkeypatch, controller, {"limit_mb": 100, "used_mb": 8, "free_mb": 9000, "max_mb": 9000})
+    kodi.settings["backend_url"] = "http://new:8787"
+    _sync(service)
+    assert new == [("GET", "/api/v1/cache", None)]
+
+
+# -- review #13: no write through an Addon read before a dialog ------------------------------
+
+def _snapshot_addons(kodi, monkeypatch):
+    """Kodi's Addon(): a copy of the settings when it was made; setSetting writes that whole copy."""
+    class Addon:
+        def __init__(self, *_):
+            self.copy = dict(kodi.settings)
+
+        def getSetting(self, name):
+            return self.copy.get(name, "")
+
+        def setSetting(self, name, value):
+            self.copy[name] = value
+            kodi.settings.clear()
+            kodi.settings.update(self.copy)
+
+        def getAddonInfo(self, _):
+            return ""
+
+    monkeypatch.setattr(sys.modules["xbmcaddon"], "Addon", Addon)
+    return Addon
+
+
+def test_saving_the_tmdb_key_keeps_what_the_service_wrote_meanwhile(kodi, monkeypatch):
+    Addon = _snapshot_addons(kodi, monkeypatch)
+    home = importlib.import_module("resources.lib.home")
+    kodi.settings["cache_device_mb"] = "150"
+    page = Addon()  # the start page's, made before its menu
+
+    def typed(*_a, **_k):
+        kodi.settings["cache_device_mb"] = "115"  # the service clamped it while the dialog was up
+        return "my-key"
+
+    monkeypatch.setattr(home.xbmcgui, "ALPHANUM_HIDE_INPUT", 1, raising=False)
+    monkeypatch.setattr(home.xbmcgui.Dialog, "input", typed, raising=False)
+    assert home.ask_key(page) is True
+    assert kodi.settings["tmdb_token"] == "my-key" and kodi.settings["cache_device_mb"] == "115"
+
+
+def test_assigning_a_panel_key_keeps_what_the_service_wrote_meanwhile(kodi, monkeypatch):
+    _snapshot_addons(kodi, monkeypatch)
+    keymap = importlib.import_module("resources.lib.keymap")
+    kodi.settings["cache_device_mb"] = "150"
+
+    def select(*_a, **_k):
+        kodi.settings["cache_device_mb"] = "115"
+        return 1  # "No key"
+
+    monkeypatch.setattr(keymap.xbmcgui.Dialog, "select", select, raising=False)
+    keymap.assign_panel_key("score")
+    assert kodi.settings["cache_device_mb"] == "115" and kodi.settings["score_button"] == ""
+
+
+def test_idle_ticks_do_not_ask_kodi_what_plays(service, controller, monkeypatch):
+    """Review #23: Player.GetActivePlayers ran on every tick (ten a second) for a daily check."""
+    asked = []
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: asked.append(1))
+    for _ in range(50):
+        service._engine_update_tick()
+    assert asked == []
+
+
+# -- review #8: one engine install at a time ------------------------------------------------
+
+def test_a_second_install_never_touches_the_first_ones_staging(download, monkeypatch, tmp_path):
+    """Settings' download (a script of its own) and the automatic update shared .staging/.old:
+    the second wiped the first one's files. Now the second answers busy and touches nothing."""
+    engine = download["engine"]
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    staging = tmp_path / "engine" / ".staging"
+    staging.mkdir()
+    (staging / "half-unpacked").write_text("the first install's")
+    (tmp_path / "engine" / ".install.lock").write_text("1234")  # the first install holds it
+    assert engine.download_engine(force=True)[0] == "busy"
+    assert (staging / "half-unpacked").exists()
+    assert (tmp_path / "engine" / "xray-engine" / "xray-engine").read_text() == "old"
+    (tmp_path / "engine" / ".install.lock").unlink()
+    import shutil
+    shutil.rmtree(staging)
+    assert engine.download_engine(force=True)[0] == "installed"
+    assert not (tmp_path / "engine" / ".install.lock").exists()  # given back
+
+
+def test_a_lock_left_by_a_killed_kodi_does_not_block_for_ever(download, monkeypatch, tmp_path):
+    engine = download["engine"]
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    lock = tmp_path / "engine" / ".install.lock"
+    lock.write_text("1234")
+    old = time.time() - engine.INSTALL_LOCK_STALE - 5
+    os.utime(lock, (old, old))
+    assert engine.download_engine(force=True)[0] == "installed"
+
+
+def test_the_busy_install_leaves_the_running_ones_downloading_flag(dialogs, controller, monkeypatch):
+    controller.HOME.setProperty("XRay.Downloading", "true")  # the automatic update runs
+    monkeypatch.setattr(controller, "download_engine", lambda *_a, **_k: ("busy", "already"))
+    controller.install_engine()
+    assert controller.HOME.getProperty("XRay.Downloading") == "true"
+
+
+def test_the_update_thread_never_writes_kodi_properties(service, controller, kodi, monkeypatch):
+    """Review #9: the download thread cleared XRay.Downloading itself, also after the service had
+    stopped and let go of HOME. The service's own thread sets and clears it."""
+    import threading
+
+    clock = [1000.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    monkeypatch.setattr(controller, "installed_version", lambda: "engine-v8")
+    monkeypatch.setattr(controller, "download_engine", lambda *_a, **_k: ("current", "up to date"))
+    writers = []
+    real_set, real_clear = controller.HOME.setProperty, controller.HOME.clearProperty
+    monkeypatch.setattr(controller.HOME, "setProperty", lambda name, value: (
+        writers.append((name, threading.current_thread().name)), real_set(name, value)))
+    monkeypatch.setattr(controller.HOME, "clearProperty", lambda name: (
+        writers.append((name, threading.current_thread().name)), real_clear(name)))
+    service._engine_update_tick()  # the service starts: the first check is 2 minutes later
+    clock[0] += 121
+    service._engine_update_tick()
+    update = service.__dict__["_engine_update"]["thread"]
+    update.join(2)
+    assert update not in service.workers
+    service._engine_update_tick()
+    main = threading.current_thread().name
+    assert [w for w in writers if w[0] == "XRay.Downloading"] == [("XRay.Downloading", main)] * 2
+    assert controller.HOME.getProperty("XRay.Downloading") == ""
+
+
+@pytest.mark.parametrize("answer, step", [
+    ({"status": "ok", "checks": {"db": True, "model": {"ready": True}}}, None),
+    ({"status": "ok", "checks": {"db": True, "model": {"ready": False, "error": "model files are missing"}}}, "server"),
+    ({"status": "ok", "checks": {"db": False, "model": {"ready": True}}}, "server"),
+])
+def test_the_start_page_says_ready_only_when_faces_can_be_recognised(kodi, monkeypatch, answer, step):
+    """Review #21: /health says "ok" without its face models; the page said Ready."""
+    home = importlib.import_module("resources.lib.home")
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: Response(json.dumps(answer).encode()))
+    monkeypatch.setattr(home, "_token_rejected", lambda *_a: False)
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "t"})
+    monkeypatch.setattr(sys.modules["xbmcgui"].Window, "getProperty", lambda self, _n: "", raising=False)
+    found, text = home.check(sys.modules["xbmcaddon"].Addon())
+    assert found == step, text
+
+
+def test_the_paused_frame_is_let_go_when_playback_goes_on(service):
+    """Review #22: the last screenshot stayed in memory after resume and stop."""
+    service.last_payload = {"media": {"unique_ids": {"tmdb": "1"}}, "image": "x" * 1000}
+    service.resume()
+    assert service.last_payload == {"media": {"unique_ids": {"tmdb": "1"}}}
+    assert service._current_titles() == ["movie:1"]
+    service.last_payload = {"media": {}, "image": "x"}
+    service.stop()
+    assert "image" not in service.last_payload

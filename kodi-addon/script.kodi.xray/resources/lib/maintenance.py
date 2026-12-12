@@ -55,9 +55,14 @@ def human(count):
 
 
 def perform(action):
-    """Delete the files (called by the service once the engine has stopped)."""
+    """Delete the files (called by the service once the engine has stopped). Returns the
+    folders that are still there (a file in use on Windows): empty when all went."""
+    left = []
     for root in paths(action):
         shutil.rmtree(root, ignore_errors=True)
+        if os.path.exists(root):
+            left.append(root)
+    return left
 
 
 def summary():
@@ -80,8 +85,43 @@ QUESTIONS = {
 DONE_TEXT = {"clear_data": "Saved data cleared", "remove_engine": "Face engine removed"}
 
 
+FAILED = ":failed"  # the service's answer when files stayed (DONE is the action, or action + this)
+SERVICE = "XRay.Service"  # set while the add-on's service runs
+TAKE_WAIT, DONE_WAIT = 15, 120  # seconds for the service to take the request, and to finish it
+
+
+def _wait(home, action, monitor):
+    """True: done. False: the service tried and files stayed. None: not confirmed (Kodi is
+    stopping, or the service never answered). Deleting is the service's job while it runs:
+    it owns the engine, and the engine's database is open (review #1)."""
+    for step in range(int(DONE_WAIT / 0.2)):
+        answer = home.getProperty(DONE)
+        if answer == action:
+            return True
+        if answer == action + FAILED:
+            return False
+        if monitor.waitForAbort(0.2):
+            return None
+        if home.getProperty(PROPERTY) != action or step < int(TAKE_WAIT / 0.2):
+            continue  # taken (deleting now), or the service gets a moment to see the request
+        if home.getProperty(SERVICE) == "true":
+            continue  # running but busy: it takes the request when its tick comes
+        # No service (add-on disabled?): nothing owns the engine. End any engine still running on
+        # this data, then delete here.
+        home.clearProperty(PROPERTY)
+        from .engine import Engine, kill_stale_engines
+        try:
+            kill_stale_engines(Engine._pid_path(), Engine._data_dir())
+        except Exception as exc:
+            xbmc.log("Kodi X-Ray: stale engine not ended: {!r}".format(exc), xbmc.LOGWARNING)
+        return not perform(action)
+    if home.getProperty(PROPERTY) == action:
+        home.clearProperty(PROPERTY)  # never taken: withdrawn, so it does not run later by surprise
+    return None
+
+
 def run(action):
-    """Ask, let the service do it, say so. True when done."""
+    """Ask, let the service do it, say how it went. True when done."""
     if action not in ACTIONS:
         return False
     amount = size(action)
@@ -96,13 +136,16 @@ def run(action):
     home.setProperty(PROPERTY, action)
     from .engine import MONITOR as monitor
 
-    for _ in range(75):  # the service answers within a tick; 15 s if it is busy
-        if home.getProperty(DONE) == action or monitor.waitForAbort(0.2):
-            break
-    else:
-        # No service answered (add-on just disabled?): nothing runs the engine, delete here.
-        home.clearProperty(PROPERTY)
-        perform(action)
+    outcome = _wait(home, action, monitor)
     home.clearProperty(DONE)
-    xbmc.log("Kodi X-Ray: {} ({})".format(DONE_TEXT[action], human(amount)), xbmc.LOGINFO)  # the page shows it
-    return True
+    if outcome:
+        xbmc.log("Kodi X-Ray: {} ({})".format(DONE_TEXT[action], human(amount)), xbmc.LOGINFO)  # the page shows it
+        return True
+    if outcome is False:
+        xbmc.log("Kodi X-Ray: {} failed: files in use".format(action), xbmc.LOGWARNING)
+        xbmcgui.Dialog().ok("Kodi X-Ray", "Some files could not be deleted because they are in use. "
+                                          "Restart Kodi and try again.")
+    elif not monitor.abortRequested():
+        xbmc.log("Kodi X-Ray: {} not confirmed by the service".format(action), xbmc.LOGWARNING)
+        xbmcgui.Dialog().ok("Kodi X-Ray", "X-Ray did not answer, so nothing was deleted. Try again in a minute.")
+    return False

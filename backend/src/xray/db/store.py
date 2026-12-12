@@ -12,6 +12,8 @@ from typing import Any, Iterator
 
 import numpy as np
 
+from xray import imageurls
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media (
@@ -289,6 +291,9 @@ class Database:
     def initialize(self) -> None:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            # The API and the worker start together on one database: the check and the change are
+            # made under one write lock, so the second never adds the column again (review #17).
+            connection.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in connection.execute("PRAGMA table_info(roles)")}
             if "series" not in columns:
                 # 1 = credited elsewhere in the series, not in this episode: recognised, not listed.
@@ -296,6 +301,19 @@ class Database:
             connection.execute(
                 "INSERT OR IGNORE INTO person_aliases(external_id,person_id) SELECT external_id,id FROM people"
             )
+            self._drop_unshareable_urls(connection)
+
+    @staticmethod
+    def _drop_unshareable_urls(connection: sqlite3.Connection) -> None:
+        """Photo addresses kept before 1.0.7.3 that carry a password or a signed query (Kodi's own
+        thumbnails, review #5) are taken out."""
+        rows = connection.execute(
+            "SELECT id,urls_json FROM gallery_jobs").fetchall()
+        for row in rows:
+            urls = json.loads(row["urls_json"] or "[]")
+            kept = [url for url in urls if imageurls.shareable(url)]
+            if kept != urls:
+                connection.execute("UPDATE gallery_jobs SET urls_json=? WHERE id=?", (json.dumps(kept), row["id"]))
 
     def health(self) -> bool:
         try:
@@ -380,21 +398,23 @@ class Database:
             )]
 
     def set_roles(self, media_id: int, person_id: int, roles: list[str], series: bool = False) -> None:
+        # A credited actor with no character name still belongs to the title: an empty role keeps
+        # them in matching and in All Cast (review #16). Lists leave the empty name out.
+        roles = [role.strip() for role in roles if role.strip()] or [""]
         with self.connect() as connection:
             changed = False
             for role in roles:
-                if role.strip():
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO roles(media_id,person_id,role,series) VALUES(?,?,?,?)",
+                    (media_id, person_id, role.strip(), 1 if series else 0),
+                )
+                changed = changed or cursor.rowcount > 0
+                if not series:  # credited in this episode after all
                     cursor = connection.execute(
-                        "INSERT OR IGNORE INTO roles(media_id,person_id,role,series) VALUES(?,?,?,?)",
-                        (media_id, person_id, role.strip(), 1 if series else 0),
+                        "UPDATE roles SET series=0 WHERE media_id=? AND person_id=? AND role=? AND series=1",
+                        (media_id, person_id, role.strip()),
                     )
                     changed = changed or cursor.rowcount > 0
-                    if not series:  # credited in this episode after all
-                        cursor = connection.execute(
-                            "UPDATE roles SET series=0 WHERE media_id=? AND person_id=? AND role=? AND series=1",
-                            (media_id, person_id, role.strip()),
-                        )
-                        changed = changed or cursor.rowcount > 0
             if changed:
                 connection.execute("DELETE FROM analyses WHERE media_id=?", (media_id,))
 
@@ -418,19 +438,39 @@ class Database:
                 (media_id, person_id, json.dumps(urls), now, now),
             )
 
+    # A job is tried at most ATTEMPTS times. A claimed ("running") job whose worker died is claimed
+    # again once its lease is over, and a worker starting up takes back what its predecessor held
+    # (review #6). Counts shown to Kodi use the same rules as the claim: an exhausted job, or one
+    # nobody can finish, is never "still fetching".
+    LEASE = 1800.0  # seconds; a try is at most 4 (the SQL below)
+    CLAIMABLE = ("(g.attempts < 4 AND (g.state IN ('queued','retry')"
+                 " OR (g.state='running' AND g.updated_at < :stale)))")
+    PENDING = ("((g.state='queued' AND g.attempts < 4)"
+               " OR (g.state='running' AND (g.updated_at >= :stale OR g.attempts < 4)))")
+
+    def recover_gallery_jobs(self) -> int:
+        """At worker start: jobs left running by a worker that stopped go back to the queue, the
+        interrupted try not counted. One worker per database (the engine's thread, the container's
+        worker), so whatever is running now has no owner."""
+        with self.connect() as connection:
+            return connection.execute(
+                "UPDATE gallery_jobs SET state='queued',attempts=MAX(0,attempts-1) WHERE state='running'"
+            ).rowcount
+
     def claim_gallery_job(self) -> sqlite3.Row | None:
         with self.connect() as connection:
             # The title opened last comes first (the one on screen), its own cast before the rest
             # of a series' cast, then the order they were queued. Plain arrival order made a new
             # episode wait behind the previous episode's whole-series photos.
             row = connection.execute(
-                """SELECT g.* FROM gallery_jobs g JOIN media m ON m.id=g.media_id
-                   WHERE g.state IN ('queued','retry') AND g.attempts < 4
+                f"""SELECT g.* FROM gallery_jobs g JOIN media m ON m.id=g.media_id
+                   WHERE {self.CLAIMABLE}
                    ORDER BY m.updated_at DESC,
                             CASE WHEN EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
                                               AND r.person_id=g.person_id AND r.series=0) THEN 0 ELSE 1 END,
                             g.created_at, g.id
-                   LIMIT 1"""
+                   LIMIT 1""",
+                {"stale": time.time() - self.LEASE},
             ).fetchone()
             if row:
                 connection.execute(
@@ -532,7 +572,7 @@ class Database:
                 "external_id": row["external_id"],
                 "name": row["name"],
                 "portrait_path": row["portrait_path"],
-                "roles": (row["roles"] or "").split(",") if row["roles"] else [],
+                "roles": [role for role in (row["roles"] or "").split(",") if role],
                 "series": bool(row["series"]),
                 "vector": np.frombuffer(row["vector"], dtype=np.float32, count=row["dimension"]).copy(),
             }
@@ -612,13 +652,15 @@ class Database:
             if media is None:
                 return None
             rows = connection.execute(
-                """SELECT p.external_id,p.name,p.portrait_path,GROUP_CONCAT(DISTINCT r.role) roles,
+                f"""SELECT p.external_id,p.name,p.portrait_path,GROUP_CONCAT(DISTINCT r.role) roles,
                           MIN(r.id) billing,MIN(r.series) series,g.urls_json,g.state,
-                          EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=p.id) embedded
+                          EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=p.id) embedded,
+                          COALESCE({self.PENDING} OR (g.state='retry' AND g.attempts < 4), 0) busy
                    FROM roles r JOIN people p ON p.id=r.person_id
                    LEFT JOIN gallery_jobs g ON g.person_id=p.id AND g.media_id=r.media_id
-                   WHERE r.media_id=? AND (? OR r.series=0) GROUP BY p.id ORDER BY MIN(r.series),billing""",
-                (media[0], 1 if series else 0),
+                   WHERE r.media_id=:media AND (:series OR r.series=0) GROUP BY p.id
+                   ORDER BY MIN(r.series),billing""",
+                {"media": media[0], "series": 1 if series else 0, "stale": time.time() - self.LEASE},
             ).fetchall()
         cast = []
         for row in rows:
@@ -629,7 +671,7 @@ class Database:
                      "portrait": bool(row["portrait_path"]), "image": image}
             if series:
                 entry["in_episode"] = not row["series"]
-                entry["ready"] = bool(row["embedded"]) or row["state"] not in ("queued", "running", "retry")
+                entry["ready"] = bool(row["embedded"]) or not row["busy"]  # exhausted: not waited for
             cast.append(entry)
         if series and media[1]:  # the show's order: most episodes first; others after, in billing
             rank = {external_id: index for index, external_id in enumerate(json.loads(media[1]))}
@@ -710,11 +752,12 @@ class Database:
             ).fetchone()[0]
             # Photos of this title's own cast; the rest of a series is fetched behind them.
             queued = connection.execute(
-                """SELECT COUNT(*) FROM gallery_jobs g WHERE g.media_id=? AND g.state IN ('queued','running')
+                f"""SELECT COUNT(*) FROM gallery_jobs g WHERE g.media_id=:media AND {self.PENDING}
                      AND NOT (EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
                                       AND r.person_id=g.person_id AND r.series=1)
                               AND NOT EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
-                                              AND r.person_id=g.person_id AND r.series=0))""", (media_id,)
+                                              AND r.person_id=g.person_id AND r.series=0))""",
+                {"media": media_id, "stale": time.time() - self.LEASE},
             ).fetchone()[0]
         return int(ready), int(queued)
 

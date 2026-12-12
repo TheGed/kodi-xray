@@ -194,3 +194,30 @@ def test_no_script_makes_throwaway_monitor_or_player_objects():
         for match in re.finditer(r"xbmc\.(Monitor|Player)\(\)", code):
             made.setdefault(path.name, []).append(match.group(0))
     assert made == {"engine.py": ["xbmc.Monitor()"]}
+
+
+def test_cast_thumbnails_with_a_password_or_a_signature_never_leave_kodi(kodi, monkeypatch):
+    """Review #5: Kodi's cast thumbnails went to the engine verbatim (and into its database)."""
+    from urllib.parse import quote
+
+    def wrapped(url):
+        return "image://" + quote(url, safe="") + "/"
+
+    thumbs = {
+        "A": wrapped("https://image.tmdb.org/t/p/original/a.jpg"),
+        "B": wrapped("smb://me:secret@nas/actors/b.jpg"),
+        "C": wrapped("https://cdn.example/c.jpg?X-Amz-Signature=abc"),
+        "D": "https://me:secret@cdn.example/d.jpg",
+        "E": "/storage/.kodi/userdata/Thumbnails/e.jpg",
+    }
+
+    def rpc(method, params=None):
+        if method == "Player.GetActivePlayers":
+            return [{"type": "video", "playerid": 1}]
+        return {"item": {"file": "/m.mkv", "type": "movie", "title": "M",
+                         "cast": [{"name": n, "role": "R", "thumbnail": t} for n, t in thumbs.items()]}}
+
+    monkeypatch.setattr(kodi, "json_rpc", rpc)
+    cast = kodi.current_media()["cast"]
+    assert [(m["name"], m["image_urls"]) for m in cast] == [
+        ("A", [thumbs["A"]]), ("B", []), ("C", []), ("D", []), ("E", [])]

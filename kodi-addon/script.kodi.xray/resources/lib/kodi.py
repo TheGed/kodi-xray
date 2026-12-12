@@ -1,9 +1,28 @@
 import json
 import re
+from urllib.parse import unquote, urlsplit
 
 import xbmc
 import xbmcgui
 
+
+
+def shareable_image(value):
+    """A cast thumbnail the engine may have: public HTTPS with no user and no query. A NAS path
+    with its password (smb://user:pass@...) or a signed link never leaves this device (review #5)."""
+    if not value or not isinstance(value, str):
+        return False
+    url = value
+    if url.startswith("image://"):
+        url = unquote(url[8:])
+        if url.endswith("/"):
+            url = url[:-1]
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme == "https" and bool(parsed.hostname) and parsed.username is None
+                and parsed.password is None and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
 
 def json_rpc(method, params=None):
     payload = {"jsonrpc": "2.0", "id": 1, "method": method}
@@ -78,7 +97,7 @@ def current_media(include_file=True):
             show = show_details(tvshowid)
     cast = []
     for member in item.get("cast", [])[:50]:
-        images = [member.get("thumbnail")] if member.get("thumbnail") else []
+        images = [member["thumbnail"]] if shareable_image(member.get("thumbnail")) else []
         cast.append(
             {
                 "name": member.get("name") or member.get("label") or "Unknown",

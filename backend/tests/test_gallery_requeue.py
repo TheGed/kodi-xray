@@ -43,3 +43,49 @@ def test_person_checked_since_sees_other_titles_only(tmp_path):
     second = db.claim_gallery_job()
     assert db.person_checked_since(person, int(second["id"]), 0)
     assert not db.person_checked_since(person, int(first["id"]), 0)
+
+
+def _fail_four_times(db, media, person, urls):
+    db.enqueue_gallery(media, person, urls)
+    for _ in range(4):
+        job = db.claim_gallery_job()
+        db.finish_gallery_job(int(job["id"]), "no faces")
+    assert db.claim_gallery_job() is None
+
+
+def test_an_exhausted_job_reopened_with_the_same_urls_is_not_counted_as_fetching(tmp_path):
+    """Review #6: four failures, then the title opened again: state 'queued', attempts 4. Kodi
+    waited for a job no worker would ever claim."""
+    db = _db(tmp_path)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("tmdb:1", "A", [])
+    db.set_roles(media, person, ["Hero"])
+    _fail_four_times(db, media, person, ["https://a/1.jpg"])
+    db.enqueue_gallery(media, person, ["https://a/1.jpg"])
+    assert db.claim_gallery_job() is None
+    assert db.gallery_counts(media, "m", "v")[1] == 0
+    assert db.media_cast("k", series=True)[0]["ready"] is True  # nothing left to wait for
+
+
+def test_a_job_left_running_by_a_stopped_worker_is_taken_back(tmp_path):
+    db = _db(tmp_path)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("tmdb:1", "A", [])
+    db.enqueue_gallery(media, person, ["https://a/1.jpg"])
+    assert db.claim_gallery_job() is not None  # the worker stops here (engine exits)
+    assert db.claim_gallery_job() is None
+    assert db.recover_gallery_jobs() == 1  # the next worker starts
+    job = db.claim_gallery_job()
+    assert job is not None and job["attempts"] == 0  # the interrupted try is not counted
+
+
+def test_a_running_job_past_its_lease_is_claimed_again(tmp_path):
+    db = _db(tmp_path)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("tmdb:1", "A", [])
+    db.enqueue_gallery(media, person, ["https://a/1.jpg"])
+    job = db.claim_gallery_job()
+    with db.connect() as connection:
+        connection.execute("UPDATE gallery_jobs SET updated_at=? WHERE id=?", (1.0, job["id"]))
+    assert db.gallery_counts(media, "m", "v")[1] == 1  # will be fetched again
+    assert db.claim_gallery_job()["id"] == job["id"]
