@@ -61,10 +61,7 @@ def current_media(include_file=True):
     if include_file:
         file_path = item.get("file")
         if not file_path:
-            try:
-                file_path = xbmc.Player().getPlayingFile()
-            except RuntimeError:  # playback ended meanwhile
-                file_path = ""
+            file_path = xbmc.getInfoLabel("Player.Filenameandpath")
         if not file_path:
             return None
     item_type = item.get("type")
@@ -114,11 +111,30 @@ def current_media(include_file=True):
     }
 
 
+# No xbmc.Player() objects: one made per call can crash Kodi (see engine.MONITOR).
 def playback_position():
-    try:
-        return max(0.0, float(xbmc.Player().getTime()))
-    except RuntimeError:
+    player_id = active_video_player_id()
+    if player_id is None:
         return 0.0
+    try:
+        time_ = json_rpc("Player.GetProperties", {"playerid": player_id, "properties": ["time"]})["time"]
+        return max(0.0, time_["hours"] * 3600 + time_["minutes"] * 60 + time_["seconds"]
+                   + time_["milliseconds"] / 1000.0)
+    except (KeyError, TypeError, ValueError, RuntimeError):
+        return 0.0
+
+
+def play_pause(play):
+    """Resume (True) or pause (False) the video; nothing when no video plays."""
+    player_id = active_video_player_id()
+    if player_id is not None:
+        json_rpc("Player.PlayPause", {"playerid": player_id, "play": bool(play)})
+
+
+def stop_playback():
+    player_id = active_video_player_id()
+    if player_id is not None:
+        json_rpc("Player.Stop", {"playerid": player_id})
 
 
 def view_mode():

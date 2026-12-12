@@ -17,7 +17,7 @@ import xbmcvfs
 from . import space
 from .api import ApiError, XRayApi, close_all
 from .keymap import current_key, install_default_key, sync_key_name
-from .engine import (STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
+from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
                      internal_usable, stopping)
 from .fileserver import FileServer, kodi_address
 from .kodi import (
@@ -26,6 +26,7 @@ from .kodi import (
     capture_video,
     current_media,
     json_rpc,
+    play_pause,
     video_color,
     kodi_version,
     platform_name,
@@ -739,7 +740,7 @@ class Controller:
             return
 
         def work():
-            monitor = xbmc.Monitor()
+            monitor = MONITOR
             HOME.setProperty("XRay.Downloading", "true")
             try:
                 result, message = download_engine(lambda _percent: monitor.abortRequested())
@@ -880,7 +881,7 @@ class Controller:
             # Panel already up: the X-Ray key resumes playback.
             self.close_overlay()
             if xbmc.getCondVisibility("Player.Paused"):
-                xbmc.Player().pause()
+                play_pause(True)
             return
         if active_video_player_id() is None or not xbmc.getCondVisibility("VideoPlayer.IsFullscreen"):
             return
@@ -892,8 +893,8 @@ class Controller:
         self._close_osd()
         if not xbmc.getCondVisibility("Player.Paused"):
             self._suppress_pause = True
-            xbmc.Player().pause()
-            xbmc.Monitor().waitForAbort(0.15)  # let the paused frame settle
+            play_pause(False)
+            MONITOR.waitForAbort(0.15)  # let the paused frame settle
         if not self.screen_mode():
             self.pause(manual=True)
             return
@@ -1107,7 +1108,9 @@ class Controller:
                     raise ApiError("API token is not configured", kind="token")
                 # Session start looks up TMDb credits and aliases (several
                 # seconds on a new title); the pause request itself is fast.
-                timeout = max(settings["timeout"], 30) if kind == "session" else settings["timeout"]
+                # Video file: decoding one 4K HEVC frame on a small CPU takes several seconds.
+                timeout = max(settings["timeout"], 30) if kind == "session" or path == "/api/v1/xray/video" \
+                    else settings["timeout"]
                 api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
                 result = api.post(path, payload)
                 if kind == "xray" and self._bool_setting("debug_logging", False):
@@ -1279,7 +1282,7 @@ def install_engine(force=False):
     dialog = xbmcgui.DialogProgress()
     dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
 
-    monitor = xbmc.Monitor()
+    monitor = MONITOR
 
     def progress(percent):
         dialog.update(percent, "Downloading the face engine\u2026")
@@ -1460,7 +1463,7 @@ def run_manual():
     if HOME.getProperty("XRay.Service") == "true":
         HOME.setProperty("XRay.Manual", "true")
         return
-    if xbmc.Monitor().abortRequested():
+    if MONITOR.abortRequested():
         return
     xbmcgui.Dialog().notification(
         "Kodi X-Ray", "X-Ray service isn\u2019t running. Restart Kodi or re-enable the add-on.",

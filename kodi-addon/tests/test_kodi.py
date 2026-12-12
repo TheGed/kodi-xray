@@ -150,10 +150,47 @@ def test_failed_show_lookup_is_not_cached(kodi, monkeypatch):
 
 
 def test_playing_file_that_just_ended_is_no_media(kodi, monkeypatch):
-    class Player:
-        def getPlayingFile(self):
-            raise RuntimeError("not playing")
+    def player(*_):
+        raise AssertionError("no xbmc.Player() objects: one per call can crash Kodi")
 
-    kodi.xbmc.Player = Player
+    kodi.xbmc.Player = player
+    kodi.xbmc.getInfoLabel = lambda label: ""  # Player.Filenameandpath once playback ended
     monkeypatch.setattr(kodi, "json_rpc", pov_rpc({"type": "movie"}))
     assert kodi.current_media(include_file=True) is None
+
+
+def test_position_pause_and_stop_go_through_json_rpc(kodi, monkeypatch):
+    calls = []
+
+    def rpc(method, params=None):
+        calls.append((method, params))
+        if method == "Player.GetActivePlayers":
+            return [{"type": "video", "playerid": 1}]
+        if method == "Player.GetProperties":
+            return {"time": {"hours": 1, "minutes": 2, "seconds": 3, "milliseconds": 250}}
+        return {}
+
+    kodi.xbmc.Player = lambda *_: (_ for _ in ()).throw(AssertionError("no xbmc.Player()"))
+    monkeypatch.setattr(kodi, "json_rpc", rpc)
+    assert kodi.playback_position() == 3723.25
+    kodi.play_pause(False)
+    kodi.play_pause(True)
+    kodi.stop_playback()
+    assert [c for c in calls if c[0] != "Player.GetActivePlayers"][1:] == [
+        ("Player.PlayPause", {"playerid": 1, "play": False}),
+        ("Player.PlayPause", {"playerid": 1, "play": True}),
+        ("Player.Stop", {"playerid": 1})]
+
+
+def test_no_script_makes_throwaway_monitor_or_player_objects():
+    """A Monitor or Player made and dropped per call can crash Kodi (engine.MONITOR)."""
+    import pathlib
+    import re
+
+    lib = pathlib.Path(__file__).resolve().parents[1] / "script.kodi.xray" / "resources" / "lib"
+    made = {}
+    for path in lib.glob("*.py"):
+        code = "\n".join(line.split("#")[0] for line in path.read_text(encoding="utf-8").splitlines())
+        for match in re.finditer(r"xbmc\.(Monitor|Player)\(\)", code):
+            made.setdefault(path.name, []).append(match.group(0))
+    assert made == {"engine.py": ["xbmc.Monitor()"]}

@@ -58,11 +58,17 @@ def default_engine_path():
 
 
 STOP = threading.Event()  # set when the service stops: every wait in the add-on ends at once
+# One Monitor for the whole script, made when it starts (on its main thread) and kept. Kodi
+# queues every notification to every Monitor and Player object; one made and dropped per call,
+# on any thread, can be freed while Kodi runs its queue, and Kodi then crashes in
+# Monitor.waitForAbort (RetardedAsyncCallbackHandler::makePendingCalls). Seen on LibreELEC and
+# Windows with Kodi 22. Never call xbmc.Monitor() or xbmc.Player() anywhere else.
+MONITOR = xbmc.Monitor()
 
 
 def stopping():
     """True once the service stops or Kodi is shutting down."""
-    return STOP.is_set() or xbmc.Monitor().abortRequested()
+    return STOP.is_set() or MONITOR.abortRequested()
 
 
 def stop_wait(seconds):
@@ -526,7 +532,7 @@ def download_engine(progress=None, force=False):
     import tarfile
     import tempfile
 
-    monitor = xbmc.Monitor()
+    monitor = MONITOR
     asset = engine_asset()
     if not asset:
         return "error", "No engine build for this device yet. Use an X-Ray server on your home network."

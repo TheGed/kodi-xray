@@ -4,6 +4,14 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.5
+
+- Fixes a Kodi crash that could happen now and then while X-Ray paused or started a video,
+  in either picture source (seen on LibreELEC and Windows with Kodi 22). The add-on made a
+  short-lived Kodi Monitor or Player object on many calls; Kodi queues every event to all of
+  them and could run that queue on one that had just been freed. It now keeps one Monitor
+  and controls playback through JSON-RPC.
+
 ## Add-on 1.0.4, engine 13, Windows server 2
 
 - **Picture source: Video file** (*Settings → Advanced*). The face engine reads the paused

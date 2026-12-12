@@ -232,3 +232,22 @@ def test_video_file_errors_say_what_to_do(controller, kodi, status, text):
     kodi.settings.update(engine_mode="external", frame_source="file")
     error = module.ApiError("x", status=status)
     assert text in c._error_message(error, "default")
+
+
+def test_video_file_requests_wait_at_least_30_seconds(controller, kodi, monkeypatch):
+    module, c, _files, _sent = controller
+    kodi.settings.update(engine_mode="external", api_token="t" * 32, timeout="10")
+    seen = []
+
+    class Api:
+        def __init__(self, _url, _token, timeout):
+            seen.append(timeout)
+
+        def post(self, _path, _payload):
+            return {"people": []}
+
+    monkeypatch.setattr(module, "XRayApi", Api)
+    monkeypatch.setattr(c, "_thread", lambda target, name: target())
+    module.Controller._spawn(c, "xray", c.generation, "/api/v1/xray/video", {})
+    module.Controller._spawn(c, "xray", c.generation, "/api/v1/xray/frame", {})
+    assert seen[0] >= 30 and seen[1] == c.settings()["timeout"]

@@ -9,7 +9,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
-from .kodi import gui_size, view_mode
+from .kodi import gui_size, play_pause, stop_playback, view_mode
 from .font_metrics import measure_text
 from .layout import compute_viewport
 from .engine import stopping
@@ -2290,7 +2290,7 @@ class OverlayWindow:
         # resume if playback is still paused a moment later.
         xbmc.sleep(250)
         if xbmc.getCondVisibility("Player.Paused"):
-            xbmc.Player().pause()
+            play_pause(True)
 
     def _update_click_targets(self):
         """Put the mouse targets of this draw on the key dialog."""
@@ -2442,7 +2442,7 @@ class OverlayWindow:
                 self._cycle_style()
         elif action_id == self.ACTION_STOP:
             self.close()
-            xbmc.Player().stop()
+            stop_playback()
 
 
 def create_overlay(result, adapter, settings):

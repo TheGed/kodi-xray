@@ -94,7 +94,8 @@ def run(action):
     home = xbmcgui.Window(10000)
     home.clearProperty(DONE)
     home.setProperty(PROPERTY, action)
-    monitor = xbmc.Monitor()
+    from .engine import MONITOR as monitor
+
     for _ in range(75):  # the service answers within a tick; 15 s if it is busy
         if home.getProperty(DONE) == action or monitor.waitForAbort(0.2):
             break
