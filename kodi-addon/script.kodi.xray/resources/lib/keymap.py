@@ -253,7 +253,7 @@ def add_android_colour():
     Kodi on Android never sends: add the keyboard twin (Sony remote, 2026-12-12). Every other
     mapping is kept. 1.0.6 itself rewrote the file with the colour button alone and so dropped
     F4, X-Ray's default key on a keyboard: a keymap with nothing but one colour button gets F4
-    back (1.0.7)."""
+    back (1.0.6.1)."""
     try:
         with open(keymap_path(), encoding="utf-8") as handle:
             text = handle.read()

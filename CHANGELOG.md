@@ -4,11 +4,11 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
-## Add-on 1.0.7
+## Add-on 1.0.6.1
 
 - **F4 works again.** When 1.0.6 added the keyboard twin of the remote's blue button (for
   Android), it rewrote X-Ray's key map with the blue button alone, so F4, the default
-  keyboard key, stopped opening X-Ray. 1.0.7 keeps every mapping and puts F4 back where
+  keyboard key, stopped opening X-Ray. 1.0.6.1 keeps every mapping and puts F4 back where
   1.0.6 removed it.
 
 ## Add-on 1.0.6, engine 14, Windows server 4
