@@ -4,6 +4,40 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7.3, engine 17, Windows server 7
+
+A full code review of 1.0.7.2. Fixes, most of them in rare situations:
+
+- **The cache size reaches a new engine at once.** When engine 15 said it had no cache setting,
+  the engine 16 that replaced it was asked only an hour later.
+- **Clear saved data and Remove face engine are always done by X-Ray's service**, which stops
+  the engine first. When the service was busy, the menu deleted the files itself, while the
+  engine still had its database open. You now hear when something could not be deleted, and
+  nothing is reported as done when it was not.
+- **Switching Picture source analyses the picture again.** A screenshot and the video file at
+  the same moment shared one saved result, so Video file showed the screenshot's faces.
+- **A failed seek is an error, not the wrong picture.** When the video file could not be wound
+  to the paused moment, the film's first frame could be analysed and saved for that moment.
+- **Cast photos that can never arrive are not waited for.** A cast member whose photos failed
+  four times kept X-Ray waiting for them, and a photo download cut short by an engine restart
+  stayed unfinished.
+- **Your NAS passwords stay in Kodi.** Kodi's own cast thumbnails can be network paths with a
+  user and password, or signed links; only plain public HTTPS photos go to the engine now, and
+  the engine deletes such addresses it saved before.
+- **Ready means ready.** The start page said Ready when the engine answered but had no face
+  models; it now says what is missing.
+- Two Kodi devices pressing X-Ray at the same time can no longer mix up the face detector.
+  Cast photo downloads check every redirect before following it, stop at 10 MB, and are kept
+  small in memory. Actors without a character name are recognised and listed.
+- Settings saved from the start page or the key dialogs no longer undo a setting X-Ray changed
+  meanwhile. Downloading the face engine from Settings while the automatic update runs no
+  longer breaks either one. The video file server drops connections that stop answering.
+  X-Ray asks Kodi much less often what is playing, and lets go of the paused picture when
+  playback goes on.
+- Windows server 7: setup always sets the data folder's permissions and stops if another
+  account could change anything in it; the keys file is replaced safely during an update.
+- Container scripts install the firewall unit they enable and stop at the first failed step.
+
 ## Add-on 1.0.7.2
 
 - The cache size reaches the face engine after an engine update too. 1.0.7.1 asked the engine
