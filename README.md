@@ -117,7 +117,7 @@ The score is the similarity between the face on screen and the actor's reference
 
 | Component | Version in this release | How to update |
 |---|---|---|
-| Kodi add-on | **1.0.7.5** | Through the **Kodi X-Ray Repository** |
+| Kodi add-on | **1.0.7.6** | Through the **Kodi X-Ray Repository** |
 | Face engine and Docker image | **18** (`engine-v18`) | On-device engines update automatically while nothing is playing if enabled. For Docker, pull the new image and recreate the containers. |
 | Windows server | **8** (`server-v8`) | Use **Check for Kodi X-Ray Server Updates** in the Windows Start menu. |
 
@@ -150,7 +150,7 @@ The original add-on (0.1.0) had the server read the same video file over NFS, se
 
 ## Status
 
-This is add-on 1.0.7.5 with engine 18. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
+This is add-on 1.0.7.6 with engine 18. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
 *Picture source: Video file* was tested from Kodi 22 on Windows, on LibreELEC and on a Sony Android TV against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server.
 

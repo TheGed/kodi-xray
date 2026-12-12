@@ -4,6 +4,14 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.7.6
+
+- **The panel goes to the top again when a face is low.** Since the loading panel (1.0.7) the
+  answer always stayed at the bottom, even over half a face. It now moves to the top when the
+  bottom would hide a quarter or more of a face and the top covers fewer faces.
+- **F2 puts the panel in its best place.** Changing the style now moves the panel to the top or
+  the bottom, whichever covers fewer faces, as the documentation said.
+
 ## Add-on 1.0.7.5
 
 - **The crew stays readable under the focus.** Moving onto a director or writer covered their
