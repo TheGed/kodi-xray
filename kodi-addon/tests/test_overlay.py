@@ -1878,11 +1878,36 @@ def test_the_answer_grows_into_the_same_dock(overlay, style, crew, people):
         assert {e["y"] for e in cards(window)} == {884}  # the dock stayed at the bottom
 
 
-def test_answer_with_a_low_face_keeps_the_dock_at_the_bottom(overlay):
+def test_answer_with_a_face_just_under_the_dock_keeps_it_at_the_bottom(overlay):
+    """The dock hides a fifth of the chin: not worth a jump from where it opened."""
     window = dock(overlay)
-    low = [dict(cast("Jessica Chastain"), bbox=at(800, 820, 160, 200))]
+    low = [dict(cast("Jessica Chastain"), bbox=at(800, 636, 160, 200))]  # 40 of 200 px under 796
     window.show_result(answer(low))
     assert window._bottom_shift == 0 and all(e["y"] >= 796 for e in window.selectables)
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_answer_goes_to_the_top_when_the_dock_hides_much_of_a_face(overlay, style):
+    """Owner, 2026-12-13, Mr. Robot S1E6 17:13.8: the dock covered Tyrell's chin and the panel never
+    moved, the loading dock kept it at the bottom. From a quarter of a face hidden it goes up."""
+    window = dock(overlay, style)
+    tyrell = [dict(cast("Jessica Chastain"), bbox=at(95, 601, 255, 333))]  # y 0.556-0.864 of the frame
+    window.show_result(answer(tyrell), cast_loader=lambda fresh=False: {})
+    if window.style == "faces":
+        assert window._faces_top
+    else:
+        assert window._bottom_shift < 0 and all(e["y"] + window._bottom_shift < 300 for e in window.selectables)
+
+
+def test_style_key_puts_the_panel_where_it_hides_least(overlay):
+    """The docs promise it: after F2 either style goes to the top when that covers fewer faces."""
+    window = dock(overlay)
+    low = [dict(cast("Jessica Chastain"), bbox=at(800, 636, 160, 200))]
+    window.show_result(answer(low))
+    assert window._bottom_shift == 0
+    window._cycle_style()
+    window._cycle_style()
+    assert window.style == "bottom" and window._bottom_shift < 0
 
 
 def test_a_problem_keeps_the_header_and_crew(overlay):

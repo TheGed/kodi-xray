@@ -411,11 +411,10 @@ class OverlayWindow:
         self._pages = {"cast": 0, "crew": 0}
         self._sections = {}
         # Computed once per render: drawing and the Style key use the same answers. A panel that
-        # opened as the loading dock stays at the bottom, where that dock was (no jump).
-        down = getattr(self, "_stay_down", False)
-        self._faces_top = False if down else self._faces_dock_goes_up()
-        self._face_cards = self._place_cards()
-        self._bottom_shift = 0 if down else self._bottom_dock_shift()
+        # opened as the loading dock stays at the bottom, where that dock was, unless it would hide
+        # a good part of a face (owner, 2026-12-13: Tyrell's chin under the dock in Mr. Robot).
+        self._faces_top = None  # a new answer: the cards are placed again
+        self._place_dock(getattr(self, "_stay_down", False))
         style = self.settings.get("panel_style", "bottom")
         if style not in self.STYLES:
             style = "bottom"  # "compact" (removed) or anything unknown
@@ -1238,6 +1237,27 @@ class OverlayWindow:
         """True when the panel at the top hides clearly less than at the bottom."""
         low = self._covered(*low_band)
         return low > 0 and self._covered(*high_band) + self.COVER_MARGIN < low
+
+    JUMP_HIDDEN = 0.25  # from the loading dock to the top only when it hides this much of a face
+
+    def _hides_much(self, top, bottom):
+        """True when the band top..bottom hides at least JUMP_HIDDEN of one face."""
+        return any(max(0.0, min(fy + fh, bottom) - max(fy, top)) / fh >= self.JUMP_HIDDEN
+                   for (fx, fy, fw, fh), _ in self._weighted_faces() if fw > 0 and fh > 0)
+
+    def _place_dock(self, down):
+        """Top or bottom for both styles. `down`: the panel opened as the loading dock at the
+        bottom, so it moves only when that dock hides much of a face (a jump is worth it then)."""
+        faces_top = self._faces_dock_goes_up()
+        if down and faces_top and not self._hides_much(self._faces_dock_top(), 1080):
+            faces_top = False
+        if faces_top != getattr(self, "_faces_top", None) or not hasattr(self, "_face_cards"):
+            self._faces_top = faces_top
+            self._face_cards = self._place_cards()  # the cards depend on the dock's place
+        shift = self._bottom_dock_shift()
+        if down and shift and not self._hides_much(self.B_TOP, 1080):
+            shift = 0
+        self._bottom_shift = shift
 
     def _bottom_dock_shift(self):
         """Panel at the top of the screen when that hides less of the faces than at the bottom."""
@@ -2559,6 +2579,10 @@ class OverlayWindow:
             pass
         self.style = style
         self._pages = {"cast": 0, "crew": 0}
+        # The key moves the panel anyway: each style takes its own best place, top or bottom.
+        self._place_dock(False)
+        if self.style == "faces" and self._face_cards is None:
+            self.style = "bottom"
         self._clear()
         self._draw_strip(focus=focus)
 

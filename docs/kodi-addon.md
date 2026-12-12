@@ -124,8 +124,9 @@ timeout*, *Custom engine file* and *Local engine port*.
 
 **Panel → Appearance**
 
-- *Panel style*: **Cards** or **Faces**. The panel opens at the bottom and stays there;
-  after F2 either style moves to the top of the screen when that covers fewer faces.
+- *Panel style*: **Cards** or **Faces**. The panel opens at the bottom. The answer moves it to the
+  top when the bottom would hide a quarter or more of a face and the top covers fewer faces;
+  after F2 either style takes whichever place covers fewer faces.
 - *Panel opacity*: 50–100%, default 90%.
 - *Colours*: **Estuary**, **Violet Dusk**, **Pine Shadow** or **Oxblood**.
 
