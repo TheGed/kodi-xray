@@ -611,6 +611,9 @@ def download_engine(progress=None, force=False):
             handle.write(tag)
         if ended:
             _ask_restart()
+        if current and current != tag:
+            # owner, 2026-12-12: say from which build to which
+            return "installed", "Face engine updated: {} \u2192 {}.".format(current, tag)
         return "installed", "Face engine {} installed.".format(tag)
     except _Cancelled:
         return "cancelled", "Engine download cancelled."

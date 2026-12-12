@@ -13,7 +13,7 @@ import xbmc
 import xbmcaddon
 import xbmcgui
 
-from .engine import default_engine_path, engine_asset, internal_supported
+from .engine import MONITOR, default_engine_path, engine_asset, internal_supported
 from . import maintenance, updates
 from .keymap import current_key
 
@@ -122,6 +122,20 @@ def finish_setup(addon, step):
         xbmc.sleep(1500)
 
 
+def wait_for_engine_download(start=0.6, step=100):
+    """Settings' Download or update face engine runs as a script after Settings closes: give it a
+    moment to start (a Python script starts in about 0.2 s), then wait while its dialog is up."""
+    monitor, home = MONITOR, xbmcgui.Window(10000)
+    waited = 0.0
+    while not home.getProperty("XRay.Downloading") and waited < start:
+        if monitor.waitForAbort(step / 1000.0):
+            return
+        waited += step / 1000.0
+    while home.getProperty("XRay.Downloading"):
+        if monitor.waitForAbort(0.25):
+            return
+
+
 MENU_ROWS = 5  # Estuary's select dialog shows five detailed rows (630 px list, 125 px rows): no scrolling
 
 
@@ -160,6 +174,8 @@ def show():
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
             addon.openSettings()
+            if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
+                wait_for_engine_download()  # its dialog first: this list never comes back over it
         elif choice == "storage":
             options = [("clear_data", "Clear saved data ({})".format(maintenance.human(maintenance.size("clear_data"))))]
             if maintenance.size("remove_engine"):

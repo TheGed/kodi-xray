@@ -489,6 +489,29 @@ def test_install_engine_reports_a_real_error(dialogs, controller, monkeypatch):
     assert dialogs == ["Engine download failed: x"]
 
 
+def test_update_says_from_which_build_to_which(download, monkeypatch):
+    """Owner, 2026-12-12: an update says from where to where; a first install just names it."""
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    monkeypatch.setattr(download["engine"], "installed_version", lambda: "engine-v8")
+    assert download["engine"].download_engine()[1] == "Face engine updated: engine-v8 \u2192 engine-v9."
+    monkeypatch.setattr(download["engine"], "installed_version", lambda: None)
+    assert download["engine"].download_engine(force=True)[1] == "Face engine engine-v9 installed."
+
+
+def test_install_engine_shows_the_result_in_its_dialog_then_closes(dialogs, kodi, controller, monkeypatch):
+    seen = []
+    real = controller.xbmcgui.DialogProgress
+    class Shown(real):
+        def update(self, percent, text=""):
+            seen.append((percent, text))
+    controller.xbmcgui.DialogProgress = Shown
+    monkeypatch.setattr(controller, "download_engine",
+                        lambda *_a, **_k: ("installed", "Face engine updated: engine-v14 \u2192 engine-v15."))
+    assert controller.install_engine() is None
+    assert seen[-1] == (100, "Face engine updated: engine-v14 \u2192 engine-v15.")
+    assert dialogs == [] and kodi.toasts == []  # in the progress dialog: no OK to press, no notice
+
+
 # -- 2/3/8. download_engine: rollback, unsafe members, cancel without a size ---------
 
 def make_tar(members):
@@ -1485,3 +1508,25 @@ def test_the_bar_follows_the_engine_steps_and_then_the_photos(service, kodi, con
     assert c._bar_fraction(state, clock[0]) >= 0.9 * 0.45
     c._progress["portraits"] = (1, 2)
     assert c._bar_fraction(state, clock[0]) == pytest.approx(0.95)
+
+
+def test_start_page_waits_for_the_engine_download_from_settings(kodi, monkeypatch):
+    """Owner, 2026-12-12: Download or update face engine, pressed in Settings opened from the start
+    page, went behind the start page's list. The list comes back only after the download."""
+    import resources.lib.home as home
+
+    home_window = home.xbmcgui.Window(10000)
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: home_window)
+    home_window.setProperty("XRay.Downloading", "true")
+    polls = []
+    def wait(seconds):
+        polls.append(seconds)
+        if len(polls) == 3:
+            home_window.clearProperty("XRay.Downloading")  # the download ended
+        return False
+    monkeypatch.setattr(home.MONITOR, "waitForAbort", wait)
+    home.wait_for_engine_download()
+    assert len(polls) == 3 and not home_window.getProperty("XRay.Downloading")
+    polls.clear()
+    home.wait_for_engine_download()  # nothing started: gives up after 0.6 s
+    assert len(polls) == 6

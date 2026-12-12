@@ -1618,8 +1618,14 @@ class XRayPlayer(xbmc.Player):
         self.controller.stop()
 
 
+INSTALLED_SHOWN = 3.0  # seconds the finished download stays on screen
+
+
 def install_engine(force=False):
     """Install or update the engine with a progress dialog. Returns an error text or None."""
+    # Set before the dialog exists: the start page waits for it before it shows its list again
+    # (owner, 2026-12-12: from Settings opened on the start page, the list came back over this).
+    HOME.setProperty("XRay.Downloading", "true")
     dialog = xbmcgui.DialogProgress()
     dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
 
@@ -1629,9 +1635,11 @@ def install_engine(force=False):
         dialog.update(percent, "Downloading the face engine\u2026")
         return dialog.iscanceled() or monitor.abortRequested()
 
-    HOME.setProperty("XRay.Downloading", "true")
     try:
         state, message = download_engine(progress, force=force)
+        if state in ("installed", "current") and not monitor.abortRequested():
+            dialog.update(100, message)  # which build, from which: read for a moment, no OK to press
+            monitor.waitForAbort(INSTALLED_SHOWN)
     finally:
         HOME.clearProperty("XRay.Downloading")
         dialog.close()
