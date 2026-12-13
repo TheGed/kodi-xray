@@ -12,12 +12,14 @@ Kodi X-Ray is a passion project. I had long wanted X-Ray in Kodi, and looking fo
 
 **What this fork adds**
 
-- **Anything Kodi plays.** With *Screen capture*, Kodi captures the paused picture itself. The original read the video file on the server over NFS.
-- **The exact frame from the video.** *Video file* reads the paused frame through Kodi: local, SMB, NFS, WebDAV, HTTP and FTP sources, and add-on streams that play from a web link, up to 4K Dolby Vision.
-- **No server needed.** On LibreELEC, Linux and Windows PCs, the engine runs on the Kodi device itself.
-- **A smaller, better engine.** Video file now reads the paused frame with PyAV instead of OpenCV's video reader, about three times faster. The stock OpenCV and PyAV packages each carry a full copy of FFmpeg, so we rebuilt both with only what X-Ray needs. Frames and faces are exactly the same as before, and the engine takes 227 MB installed on LibreELEC and Linux, down from 295 MB.
+- **Anything Kodi plays,** with **Screen capture**.
+- **The exact frame from the video file,** from any source Kodi plays from, with **Video file**.
+- **No server needed** on LibreELEC, Linux and Windows PCs.
+- **A smaller, faster engine.**
 - **A complete panel.** Two styles, four colour themes, crew, All Cast, and X-Ray Info with biography and Known For.
 - **Installs and updates from a Kodi repository.**
+
+For the details, see [Why it's built this way](#why-its-built-this-way).
 
 | Cards | X-Ray Info |
 |---|---|
