@@ -56,10 +56,12 @@ Every release is checked with a movie and a TV show, each from a local file and 
 
 | Setup | Time |
 |---|---|
-| LibreELEC, internal engine, Screen capture | … s |
-| LibreELEC, internal engine, Video file (4K web stream) | … s |
-| Sony Android TV, Debian server, Video file (4K web stream) | … s |
-| Sony Android TV, Windows server, Video file (4K web stream) | … s |
+| LibreELEC, internal engine, Screen capture | 2–3 s |
+| LibreELEC, internal engine, Video file (4K web stream) | about 6.5 s |
+| Sony Android TV, Debian server, Video file (4K web stream) | 3–5 s |
+| Sony Android TV, Windows server, Video file (4K web stream) | 3–4 s |
+
+With Video file, the first X-Ray of a video can take up to about 3 s more while the engine opens it. For your own files the disk matters too: an SSD answers faster than a hard disk.
 
 ## Limits we've lifted
 
@@ -83,7 +85,7 @@ We can't test every device and stream. If you have one of these, please tell us 
 
 ## Install
 
-**You need** Kodi 22 and a free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api). The internal engine needs about 650 MB of free disk space while it installs, takes 227 MB once installed, and needs about 400 MB of free RAM. X-Ray's saved data (cast photos and face data) is a cache: 100 MB by default (about 150 movies and TV shows), adjustable from 10 to 200 MB, with the oldest titles removed first.
+**You need** Kodi 22 and a free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api). The internal engine needs about 650 MB of free disk space while it installs, takes 227 MB once installed, and uses about 170 MB of RAM while it waits: up to about 430 MB while it checks a frame with Screen capture, and about 720 MB with Video file. X-Ray's saved data (cast photos and face data) is a cache: 100 MB by default (about 150 movies and TV shows), adjustable from 10 to 200 MB, with the oldest titles removed first.
 
 **1. Add the repository and install X-Ray**
 
