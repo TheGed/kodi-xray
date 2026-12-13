@@ -10,6 +10,7 @@ the key, not the caller's IP: the engine's requests can arrive from another addr
 one in Settings (Docker, Tailscale subnet routes, several network cards).
 The server runs only while Picture source is Video file.
 """
+import collections
 import hmac
 import http.server
 import ipaddress
@@ -22,8 +23,19 @@ import urllib.parse
 import xbmc
 import xbmcvfs
 
-CHUNK = 1 << 20
+BLOCK = 1 << 20  # the file is read and kept in blocks of this size, from block boundaries
 IDLE_CLOSE = 60.0  # seconds: a kept handle is closed once the engine has not asked for this long
+# Blocks of the shared video kept in memory: a debrid or other https stream costs about 1.2 s
+# for every seek (a new connection to the CDN; TorBox from CB1, 2026-12-13), and FFmpeg asks for
+# the file's start and its index again for every frame. Dropped when the video changes.
+CACHE_BYTES = 32 << 20
+# A range this far ahead of the kept handle is read through instead of sought: at 13.5 MB/s
+# that is under 0.6 s, against 1.2 s for a new connection.
+SKIP_FORWARD = 8 << 20
+# Open handles kept between ranges. FFmpeg opens the next range before it closes the last
+# one, so with a single kept handle every seek also paid for opening the file again (0.8 s
+# on a debrid stream).
+KEEP_HANDLES = 3
 SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # Tailscale and other VPNs
 
 
@@ -68,7 +80,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if share is None:
             self._fail(404)
             return
-        handle, size = owner.take_handle(share)
+        reader, size = owner.take_handle(share, _first_byte(self.headers.get("Range")))
+        answered = False
         try:
             if not size or size < 0:
                 self._fail(501)  # a stream with no size (Live TV): the engine can't seek in it
@@ -92,53 +105,43 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                handle = self._at(owner, share, handle, start)
+                # The first block before the 206: a range that can't be reached is a 500, never
+                # bytes from another offset (review #11).
+                first_block, reader = owner.read_block(share, reader, start // BLOCK, size) if body else (b"", reader)
                 self.send_response(206)
                 self.send_header("Content-Range", "bytes {}-{}/{}".format(start, end, size))
             else:
-                handle = self._at(owner, share, handle, 0)
+                first_block, reader = owner.read_block(share, reader, 0, size) if body else (b"", reader)
                 self.send_response(200)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(end - start + 1))
             self.end_headers()
+            answered = True
             if not body:
                 return
             # The whole range asked for: FFmpeg stops reading (closes) once it has its frame.
-            left = end - start + 1
-            while left > 0 and owner.is_shared(share):
-                data = handle.readBytes(min(CHUNK, left))
-                if not data:
+            at, block = start, first_block
+            while at <= end and block:
+                base = (at // BLOCK) * BLOCK
+                piece = block[at - base:min(len(block), end - base + 1)]
+                if not piece:
                     break
-                self.wfile.write(data)
-                left -= len(data)
+                self.wfile.write(piece)
+                at += len(piece)
+                if at > end or not owner.is_shared(share):
+                    break
+                block, reader = owner.read_block(share, reader, at // BLOCK, size)
         except _SeekFailed:
-            handle = None  # closed: never served from another offset under a 206 (review #11)
-            self._fail(500)
+            reader = None  # closed: never served from another offset under a 206 (review #11)
+            if not answered:
+                self._fail(500)
+            # else: the body stops short of its Content-Length, so the engine sees a failed read
         except (ConnectionError, OSError):
             pass  # the engine closed the connection: normal after a seek
         finally:
-            if handle is not None:
-                owner.give_back(share, handle)
-
-    @staticmethod
-    def _at(owner, share, handle, start):
-        """`handle` at byte `start`. Always seek: a kept handle is still where the last range
-        ended, 0 included (CB1, 2026-12-12). One that can't seek is swapped for a new one."""
-        try:
-            if handle.seek(start, 0) == start:
-                return handle
-        except Exception:
-            pass
-        _close(handle)
-        handle = xbmcvfs.File(share)
-        try:
-            if handle.seek(start, 0) == start:
-                return handle
-        except Exception:
-            pass
-        _close(handle)
-        raise _SeekFailed(start)
+            if reader is not None:
+                owner.give_back(share, reader)
 
     def _fail(self, status):
         self.send_response(status)
@@ -146,8 +149,42 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
 
+def _first_byte(ranged):
+    """Where a Range header starts (0 without one), to pick the kept handle nearest to it."""
+    ranged = (ranged or "").strip()
+    if ranged.startswith("bytes="):
+        first = ranged[6:].split(",")[0].partition("-")[0]
+        if first.isdigit():
+            return int(first)
+    return 0
+
+
 class _SeekFailed(Exception):
     """Neither the kept handle nor a new one reached the byte asked for (both are closed)."""
+
+
+class _Reader:
+    """An open xbmcvfs file and where it stands. Reads always start at a block boundary, so
+    the position is known without asking Kodi (None: unknown, the next read seeks)."""
+
+    def __init__(self, handle, position=0):
+        self.handle, self.position = handle, position
+
+    def read(self, count):
+        """Exactly `count` bytes, or fewer only at the end of the file."""
+        parts, left = [], count
+        while left > 0:
+            data = self.handle.readBytes(left)
+            if not data:
+                break
+            parts.append(bytes(data))
+            left -= len(data)
+        data = b"".join(parts)
+        self.position = None if self.position is None else self.position + len(data)
+        return data
+
+    def close(self):
+        _close(self.handle)
 
 
 class _Server(http.server.ThreadingHTTPServer):
@@ -194,53 +231,158 @@ class FileServer:
         self._bind = None
         self._path = None
         self._token = None
-        # One open handle (and the file's size) kept for the video being served: FFmpeg asks for
+        # Open handles (and the file's size) kept for the video being served: FFmpeg asks for
         # several ranges per frame, and opening the file again for each one costs a round trip to
-        # the NAS every time (SMB/NFS). Never shared by two requests at once.
-        self._idle = None  # (path, handle, size, since)
+        # the NAS (SMB/NFS) or the debrid server every time. A handle is never shared by two
+        # requests at once.
+        self._idle = []  # (path, reader, size, since), at most KEEP_HANDLES
+        self._blocks = collections.OrderedDict()  # (path, index) -> bytes, least recently used first
+        self._block_bytes = 0
 
-    def take_handle(self, path):
-        """An open handle on `path` and its size: the kept one when it is free, else a new one."""
+    def take_handle(self, path, start=0):
+        """An open handle on `path` and its size: a kept one when one is free (the one that
+        stands at or just before `start`, so it reads on without a seek), else a new one."""
+        now = time.monotonic()
         with self._lock:
-            idle, self._idle = self._idle, None
-        if idle is not None:
-            if idle[0] == path and time.monotonic() - idle[3] < IDLE_CLOSE:
-                return idle[1], idle[2]
-            _close(idle[1])
+            stale = [kept for kept in self._idle if kept[0] != path or now - kept[3] >= IDLE_CLOSE]
+            fresh = [kept for kept in self._idle if kept not in stale]
+            chosen = None
+            if fresh:
+                block = (start // BLOCK) * BLOCK
+
+                def cost(kept):
+                    at = kept[1].position
+                    return 0 if at is not None and 0 <= block - at <= SKIP_FORWARD else 1
+
+                chosen = min(fresh, key=cost)
+                fresh.remove(chosen)
+            self._idle = fresh
+        for kept in stale:
+            kept[1].close()
+        if chosen is not None:
+            return chosen[1], chosen[2]
         handle = xbmcvfs.File(path)
         try:
-            return handle, handle.size()
+            return _Reader(handle), handle.size()
         except Exception:
             _close(handle)
             raise
 
-    def give_back(self, path, handle):
+    def give_back(self, path, reader):
         """Keep the handle for the next range of the same video; anything else is closed."""
         try:
-            size = handle.size()
+            size = reader.handle.size()
         except Exception:
             size = None
         keep = size is not None and size > 0 and self.is_shared(path)
         with self._lock:
-            if keep and self._idle is None:
-                self._idle, handle = (path, handle, size, time.monotonic()), None
-        if handle is not None:
-            _close(handle)
+            if keep and len(self._idle) < KEEP_HANDLES:
+                self._idle.append((path, reader, size, time.monotonic()))
+                reader = None
+        if reader is not None:
+            reader.close()
+
+    def read_block(self, path, reader, index, size):
+        """Block `index` of the video (BLOCK bytes, fewer at the end) and the reader to go on
+        with: from memory when it was read before, else from Kodi. Raises _SeekFailed when the
+        block can't be reached; the reader is closed then."""
+        key = (path, index)
+        with self._lock:
+            data = self._blocks.get(key)
+            if data is not None:
+                self._blocks.move_to_end(key)
+                return data, reader
+        offset = index * BLOCK
+        if offset >= size:
+            return b"", reader
+        ahead = offset - reader.position if reader.position is not None else -1
+        if 0 < ahead <= SKIP_FORWARD:
+            # Read through to it: cheaper than a new connection, and the blocks are kept.
+            while reader.position < offset:
+                skipped = reader.position // BLOCK
+                data = reader.read(min(BLOCK, size - reader.position))
+                if len(data) < min(BLOCK, size - skipped * BLOCK):
+                    reader.position = None
+                    break
+                self._keep(path, skipped, data)
+        if reader.position != offset:
+            reader = self._seek(path, reader, offset)
+        data = reader.read(min(BLOCK, size - offset))
+        if len(data) == min(BLOCK, size - offset):
+            self._keep(path, index, data)
+        else:
+            reader.position = None  # a short read: where it stands is not known
+        return data, reader
+
+    @staticmethod
+    def _seek(path, reader, offset):
+        """`reader` at byte `offset`. One that can't seek is swapped for a new one."""
+        try:
+            if reader.handle.seek(offset, 0) == offset:
+                reader.position = offset
+                return reader
+        except Exception:
+            pass
+        reader.close()
+        fresh = _Reader(xbmcvfs.File(path), None)
+        try:
+            if fresh.handle.seek(offset, 0) == offset:
+                fresh.position = offset
+                return fresh
+        except Exception:
+            pass
+        fresh.close()
+        raise _SeekFailed(offset)
+
+    def _keep(self, path, index, data):
+        if CACHE_BYTES <= 0:
+            return
+        with self._lock:
+            if self._path != path or (path, index) in self._blocks:
+                return
+            self._blocks[(path, index)] = data
+            self._block_bytes += len(data)
+            while self._block_bytes > CACHE_BYTES and self._blocks:
+                _key, dropped = self._blocks.popitem(last=False)
+                self._block_bytes -= len(dropped)
+
+    def prefetch(self, path):
+        """Read the first and the last block of the shared video into memory: the header
+        and (mostly) the index, which FFmpeg reads before anything else."""
+        if not self.is_shared(path):
+            return
+        reader, size = self.take_handle(path, 0)
+        try:
+            if size and size > 0:
+                for index in sorted({0, (size - 1) // BLOCK}):
+                    if not self.is_shared(path):
+                        break
+                    _data, reader = self.read_block(path, reader, index, size)
+        except _SeekFailed:
+            reader = None  # closed
+        finally:
+            if reader is not None:
+                self.give_back(path, reader)
+
+    def _drop_blocks(self):
+        with self._lock:
+            self._blocks.clear()
+            self._block_bytes = 0
 
     def _drop_idle(self):
         with self._lock:
-            idle, self._idle = self._idle, None
-        if idle is not None:
-            _close(idle[1])
+            idle, self._idle = self._idle, []
+        for kept in idle:
+            kept[1].close()
 
     def tidy(self):
         """Close a kept handle nobody has used for a while (the service calls this now and then)."""
+        now = time.monotonic()
         with self._lock:
-            idle = self._idle
-            if idle is None or time.monotonic() - idle[3] < IDLE_CLOSE:
-                return
-            self._idle = None
-        _close(idle[1])
+            idle = [kept for kept in self._idle if now - kept[3] >= IDLE_CLOSE]
+            self._idle = [kept for kept in self._idle if kept not in idle]
+        for kept in idle:
+            kept[1].close()
 
     def running(self):
         return self._server is not None
@@ -267,6 +409,7 @@ class FileServer:
             server, self._server, self._bind = self._server, None, None
             self._path = self._token = None
         self._drop_idle()
+        self._drop_blocks()
         if server is not None:
             try:
                 server.shutdown()
@@ -288,6 +431,7 @@ class FileServer:
             address = "/{}/video".format(self._token), self._server.server_address[1]
         if new:
             self._drop_idle()  # the old video's handle
+            self._drop_blocks()
         return address
 
     def unshare(self):
@@ -295,6 +439,7 @@ class FileServer:
         with self._lock:
             self._path = self._token = None
         self._drop_idle()
+        self._drop_blocks()
 
     def share_for(self, client, request_path):
         with self._lock:

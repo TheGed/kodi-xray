@@ -1253,7 +1253,12 @@ def test_the_shipped_changelog_reads_from_its_own_version(updater):
 def test_check_for_updates_without_github_shows_the_add_ons_own_changelog(updater):
     updater["served"], updater["log"] = served("9.0"), None
     assert updater["updates"].run() is True and updater["builtins"] == ["UpdateAddonRepos"]
-    assert updater["viewer"][0][1].startswith("[B]Add-on 1.0.7")
+    import re
+
+    shipped = re.search(r'id="script.kodi.xray"[^>]*version="([^"]+)"',
+                        open(os.path.join(os.path.dirname(__file__), "..", "script.kodi.xray", "addon.xml"),
+                             encoding="utf-8").read()).group(1)
+    assert updater["viewer"][0][1].startswith("[B]Add-on {}[/B]".format(shipped))
 
 
 def test_check_for_updates_with_notify_only_says_where_to_update(updater):

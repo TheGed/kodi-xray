@@ -508,6 +508,38 @@ class Controller:
         self.return_watch = None
         xbmc.log("Kodi X-Ray: playing from {}".format(self.source), xbmc.LOGINFO)
         self.session_start()
+        self._warm_video_file()
+
+    WARM_DELAY = 10.0  # s after the picture starts: Kodi's own buffering goes first
+
+    def _warm_video_file(self):
+        """Video file: the new video's start and end are read into the file server's memory
+        in the background. FFmpeg reads the header and the index there before anything
+        else, which cost the first X-Ray about 3 s on a debrid stream (CB1, 2026-12-13)."""
+        if self.screen_mode() or self._live_tv():
+            return
+        player_id = active_video_player_id()
+        if player_id is None:
+            return
+        item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": ["file"]}).get("item", {})
+        path = item.get("file") or ""
+        if not path:
+            return
+        generation = self.playback_generation
+
+        def work():
+            if MONITOR.waitForAbort(self.WARM_DELAY) or generation != self.playback_generation:
+                return
+            self.sync_file_server()
+            if not FILES.running():
+                return
+            try:
+                FILES.share(path)
+                FILES.prefetch(path)
+            except Exception as exc:  # only a head start: X-Ray reads it all itself anyway
+                xbmc.log("Kodi X-Ray: video file not read ahead: {}".format(type(exc).__name__), xbmc.LOGDEBUG)
+
+        self._thread(work, "xray-warm-file")
 
     def _installed(self, app):
         return xbmc.getCondVisibility("System.HasAddon({})".format(self.APP_IDS[app]))

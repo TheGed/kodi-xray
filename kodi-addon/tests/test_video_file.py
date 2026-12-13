@@ -98,7 +98,7 @@ def test_one_open_file_serves_every_range_of_the_same_video(files, monkeypatch):
         assert status == 206 and list(body) == [(first + i) % 256 for i in range(10)]
     assert VfsFile.opened == [str(video)]
     for _ in range(100):  # the handle comes back just after the last byte is sent
-        if server._idle is not None:
+        if server._idle:
             break
         time.sleep(0.01)
     clock = [time.monotonic() + module.IDLE_CLOSE + 1]  # a minute later: closed, opened again
@@ -108,7 +108,7 @@ def test_one_open_file_serves_every_range_of_the_same_video(files, monkeypatch):
     other = video.with_name("other.mkv")
     other.write_bytes(b"y" * 100)
     second, _port = server.share(str(other))  # a new video: the old handle goes
-    assert server._idle is None
+    assert not server._idle
     assert get(port, second)[2] == b"y" * 100 and VfsFile.opened[-1] == str(other)
 
 
@@ -172,6 +172,12 @@ class Files:
     def share(self, path):
         self.shared = path
         return "/token/video", 40123
+
+    def running(self):
+        return any(call[0] == "start" for call in self.calls)
+
+    def prefetch(self, path):
+        self.calls.append(("prefetch", path))
 
     def tidy(self):
         pass
@@ -289,18 +295,19 @@ def test_video_file_requests_wait_at_least_30_seconds(controller, kodi, monkeypa
     assert requests[0] >= 30 and requests[1] == c.settings()["timeout"]
 
 
-def test_a_kept_handle_that_cannot_seek_is_replaced(files):
+def test_a_kept_handle_that_cannot_seek_is_replaced(files, monkeypatch):
     """A NAS that dropped the connection: the kept handle's seek fails; a new one serves the range."""
-    _module, server, video = files
+    module, server, video = files
+    monkeypatch.setattr(module, "CACHE_BYTES", 0)  # every range from the file, not from memory
     VfsFile.opened.clear()
     server.start("127.0.0.1")
     address, port = server.share(str(video))
     assert get(port, address, {"Range": "bytes=500-509"})[0] == 206
     for _ in range(100):
-        if server._idle is not None:
+        if server._idle:
             break
         time.sleep(0.01)
-    server._idle[1].seek = lambda *_: -1
+    server._idle[0][1].handle.seek = lambda *_: -1
     status, _headers, body = get(port, address, {"Range": "bytes=0-9"})
     assert status == 206 and list(body) == list(range(10)) and len(VfsFile.opened) == 2
 
@@ -308,14 +315,15 @@ def test_a_kept_handle_that_cannot_seek_is_replaced(files):
 def test_a_range_is_never_served_from_the_wrong_offset(files, monkeypatch):
     """Review #11: the replacement handle's seek failed too, and the range was sent from byte 0
     under a 206 for the asked range. Now the request fails and the new handle is closed."""
-    _module, server, video = files
+    module, server, video = files
+    monkeypatch.setattr(module, "CACHE_BYTES", 0)
     VfsFile.opened.clear()
     closed = []
     server.start("127.0.0.1")
     address, port = server.share(str(video))
     assert get(port, address, {"Range": "bytes=500-509"})[0] == 206
     for _ in range(100):
-        if server._idle is not None:
+        if server._idle:
             break
         time.sleep(0.01)
     monkeypatch.setattr(VfsFile, "seek", lambda self, *_: -1)
@@ -355,3 +363,189 @@ def test_connections_past_the_limit_are_refused(files, monkeypatch):
         sock.close()
     time.sleep(0.3)
     assert get(port, address, {"Range": "bytes=0-9"})[0] == 206  # slots come back
+
+
+class CountingFile(VfsFile):
+    seeks = []
+    reads = []
+
+    def seek(self, offset, whence=0):
+        CountingFile.seeks.append(offset)
+        return super().seek(offset, whence)
+
+    def readBytes(self, count):
+        CountingFile.reads.append(count)
+        return super().readBytes(count)
+
+
+@pytest.fixture
+def blocks(files, monkeypatch):
+    """The server with 4 KiB blocks over the 1 MiB test film, counting Kodi's seeks."""
+    import sys
+
+    module, server, video = files
+    monkeypatch.setattr(sys.modules["xbmcvfs"], "File", CountingFile, raising=False)
+    monkeypatch.setattr(module, "BLOCK", 4096)
+    monkeypatch.setattr(module, "SKIP_FORWARD", 4 * 4096)
+    monkeypatch.setattr(module, "CACHE_BYTES", 64 * 4096)
+    CountingFile.seeks.clear(), CountingFile.reads.clear(), VfsFile.opened.clear()
+    server.start("127.0.0.1")
+    address, port = server.share(str(video))
+    return module, server, video, address, port
+
+
+def wait_idle(server):
+    for _ in range(100):
+        if server._idle:
+            return
+        time.sleep(0.01)
+
+
+def test_any_range_comes_back_byte_for_byte(blocks):
+    _module, server, video, address, port = blocks
+    data = video.read_bytes()
+    for first, last in [(0, 9), (4095, 4096), (100000, 140000), (0, 9), (1048000, 1048575),
+                        (8191, 8191), (500000, 500100), (499990, 500200), (4096 * 3, 4096 * 7 - 1)]:
+        status, headers, body = get(port, address, {"Range": "bytes={}-{}".format(first, last)})
+        assert status == 206 and body == data[first:last + 1]
+        assert headers["Content-Range"] == "bytes {}-{}/{}".format(first, last, len(data))
+        wait_idle(server)
+    assert get(port, address)[2] == data
+
+
+def test_ranges_read_before_come_from_memory(blocks):
+    """FFmpeg reads the file's start and its index again for every frame: on an https stream
+    each of those was a new connection to the CDN (about 1.2 s)."""
+    _module, server, _video, address, port = blocks
+    for first in (0, 900000):
+        get(port, address, {"Range": "bytes={}-{}".format(first, first + 9)})
+        wait_idle(server)
+    seeks, reads = len(CountingFile.seeks), len(CountingFile.reads)
+    for first in (0, 900000, 3, 900005):
+        assert get(port, address, {"Range": "bytes={}-{}".format(first, first + 4)})[0] == 206
+        wait_idle(server)
+    assert len(CountingFile.seeks) == seeks and len(CountingFile.reads) == reads
+
+
+def test_a_little_ahead_is_read_through_not_sought(blocks):
+    _module, server, _video, address, port = blocks
+    get(port, address, {"Range": "bytes=0-99"})
+    wait_idle(server)
+    seeks = len(CountingFile.seeks)
+    assert get(port, address, {"Range": "bytes=12288-12297"})[0] == 206  # 2 blocks further on
+    wait_idle(server)
+    assert len(CountingFile.seeks) == seeks
+    assert get(port, address, {"Range": "bytes=600000-600009"})[0] == 206  # far: a seek
+    assert CountingFile.seeks[-1] == 600000 // 4096 * 4096
+
+
+def test_memory_is_bounded_and_dropped_with_the_video(blocks):
+    module, server, video, address, port = blocks
+    assert get(port, address)[0] == 200  # the whole film: far more than the memory
+    wait_idle(server)
+    assert server._block_bytes <= module.CACHE_BYTES
+    other = video.with_name("other.mkv")
+    other.write_bytes(b"z" * 10000)
+    second, _port = server.share(str(other))
+    assert server._block_bytes == 0 and not server._blocks
+    assert get(port, second, {"Range": "bytes=9990-"})[2] == b"z" * 10
+
+
+def test_a_block_that_cannot_be_reached_mid_range_cuts_the_answer_short(blocks, monkeypatch):
+    """Headers already sent: the body stops before its length, so the engine's read fails;
+    it never gets bytes from another offset."""
+    module, server, video, address, port = blocks
+    monkeypatch.setattr(module, "SKIP_FORWARD", 0)
+    real_read = module._Reader.read
+    calls = []
+
+    def read(self, count):
+        calls.append(count)
+        if len(calls) == 2:
+            self.position = None  # lost track: the next block needs a seek
+            return b""
+        return real_read(self, count)
+
+    monkeypatch.setattr(module._Reader, "read", read)
+    monkeypatch.setattr(CountingFile, "seek", lambda self, *_: -1)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request("GET", address, headers={"Range": "bytes=0-20479"})
+    response = connection.getresponse()
+    assert response.status == 206
+    with pytest.raises(http.client.IncompleteRead):
+        response.read()
+    connection.close()
+    assert video.read_bytes()[40960:45056]  # sanity: the film has those bytes
+
+
+def test_overlapping_ranges_reuse_kept_handles(blocks):
+    """FFmpeg opens the next range before it closes the last: with handles kept for both,
+    the second time round nothing is opened again, and a range that goes on from where a
+    kept handle stands is read without a seek."""
+    import socket
+
+    _module, server, video, address, port = blocks
+    data = video.read_bytes()
+
+    def overlapping():
+        first = socket.create_connection(("127.0.0.1", port), timeout=5)
+        first.sendall("GET {} HTTP/1.1\r\nHost: x\r\nRange: bytes=200000-\r\n\r\n".format(address).encode())
+        first.recv(1000)
+        status, _headers, body = get(port, address, {"Range": "bytes=700000-700099"})
+        first.close()
+        assert status == 206 and body == data[700000:700100]
+
+    overlapping()
+    for _ in range(100):
+        if len(server._idle) == 2:
+            break
+        time.sleep(0.01)
+    opened = len(VfsFile.opened)
+    overlapping()
+    assert len(VfsFile.opened) == opened
+
+
+def test_prefetch_keeps_the_first_and_the_last_block(blocks):
+    _module, server, video, address, port = blocks
+    server.prefetch(str(video))
+    assert sorted(index for _path, index in server._blocks) == [0, (1048576 - 1) // 4096]
+    seeks = len(CountingFile.seeks)
+    get(port, address, {"Range": "bytes=10-99"})
+    wait_idle(server)
+    get(port, address, {"Range": "bytes=1048000-"})
+    assert len(CountingFile.seeks) == seeks  # both from memory
+    server.prefetch(str(video.with_name("other.mkv")))  # not the shared video: nothing read
+    assert len(CountingFile.seeks) == seeks
+
+
+@pytest.mark.parametrize("source, warmed", [("file", True), ("screen", False)])
+def test_video_file_reads_the_new_video_ahead(controller, kodi, monkeypatch, source, warmed):
+    """The header and the index are read into memory in the background soon after the
+    picture starts, so the first X-Ray does not wait for them."""
+    module, c, files, _sent = controller
+    kodi.settings.update(engine_mode="internal", frame_source=source)
+    monkeypatch.setattr(module, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(module, "json_rpc", lambda method, params=None: {"item": {"file": "smb://nas/films/Dune.mkv"}})
+    monkeypatch.setattr(module.Controller, "WARM_DELAY", 0.0)
+    monkeypatch.setattr(c, "_thread", lambda target, name: target())  # at once, here
+    c._warm_video_file()
+    assert (("prefetch", "smb://nas/films/Dune.mkv") in files.calls) is warmed
+    assert (files.shared == "smb://nas/films/Dune.mkv") is warmed
+
+
+def test_a_video_that_stopped_before_the_read_ahead_is_left_alone(controller, kodi, monkeypatch):
+    module, c, files, _sent = controller
+    kodi.settings.update(engine_mode="internal", frame_source="file")
+    monkeypatch.setattr(module, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(module, "json_rpc", lambda method, params=None: {"item": {"file": "smb://nas/films/Dune.mkv"}})
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        c.playback_generation += 1  # stopped (or the next video started) meanwhile
+        return False
+
+    monkeypatch.setattr(module.MONITOR, "waitForAbort", wait, raising=False)
+    monkeypatch.setattr(c, "_thread", lambda target, name: target())  # at once, here
+    c._warm_video_file()
+    assert waits == [module.Controller.WARM_DELAY] and not files.calls and files.shared is None
