@@ -99,7 +99,9 @@ timeout*, *Custom engine file* and *Local engine port*.
   video. In 1.0.7 the add-on keeps one Kodi file handle open for reuse across reads
   while the engine retrieves the frame. Video file needs engine 13 or later, on the
   device or on a server. It can help on Android with MediaCodec (Surface) enabled.
-  For add-on streams, Live TV and disc images (ISO), use Screen.
+  It also reads add-on streams that play a video file from a link, such as debrid
+  links (tested with TorBox; a 4K frame takes about 15–20 s). For Live TV, disc images
+  (ISO) and adaptive (HLS/DASH) streams, use Screen.
 
 **Playback → Open X-Ray**
 

@@ -76,8 +76,8 @@ add-on list) re-runs the checks and shows the next step.
 - **Can't capture video with MediaCodec (Surface).** On Android, Kodi
   plays video through *MediaCodec (Surface)* by default: the decoded picture goes
   straight to the display hardware, past Kodi's renderer, so Kodi has no frame to give
-  X-Ray. Set *Settings → Playback → Picture source → Video file* (your own files,
-  not add-on streams yet), or turn off *Kodi Settings → Player → Videos → Allow
+  X-Ray. Set *Settings → Playback → Picture source → Video file* (your own files
+  and add-on streams that play from a link, such as debrid links), or turn off *Kodi Settings → Player → Videos → Allow
   hardware acceleration - MediaCodec (Surface)* (shown at the Advanced settings
   level): smooth playback of 4K, HEVC and HDR
   on a weak device may then suffer.
@@ -86,8 +86,9 @@ add-on list) re-runs the checks and shows the next step.
 - **The face engine couldn't read the video from Kodi.** With *Picture source:
   Video file* the engine reads the video from Kodi over the home network. A firewall
   on the Kodi device can block that (on Windows, allow Kodi on private networks); so
-  can a disc image (ISO) or a stream Kodi can't seek in. Use Screen for those.
-  Add-on streams (POV, debrid links) are too slow this way for now: Screen works.
+  can a disc image (ISO) or a stream Kodi can't seek in, such as Live TV or an
+  adaptive (HLS/DASH) stream. Use Screen for those. Add-on streams that play a file
+  from a link (debrid links) work, but a 4K frame takes about 15–20 s to read.
 - **Picture source Video file needs a newer X-Ray server / face engine.** For
   the local engine, use **Settings → Setup → Download or update face engine**.
   On Docker, run `docker compose pull` and then `docker compose up -d`. On
