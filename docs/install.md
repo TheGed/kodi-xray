@@ -14,13 +14,13 @@ use Video file for those files or turn Surface off to use Screen. See
    ready:
    - enter your own free [TMDb API key](https://www.themoviedb.org/settings/api)
      (the short API Key or the long API Read Access Token);
-   - download the face engine (about 135 MB, checked with SHA-256).
+   - download the face engine (about 110 MB, checked with SHA-256).
 3. Play something and press **F4** or the **blue** button (change it under
    *Settings → Playback → Choose X-Ray button*).
 
 This **On this device** mode runs the engine inside the Kodi device. It needs
 Linux or Windows 10/11 on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop, a
-Windows PC), about 400 MB of free RAM and about 750 MB of free space while the
+Windows PC), about 400 MB of free RAM and about 650 MB of free space while the
 engine installs (280 MB once installed). The engine only listens on the device
 itself, so there is nothing to open in a firewall.
 

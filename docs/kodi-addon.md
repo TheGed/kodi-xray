@@ -68,7 +68,7 @@ timeout*, *Custom engine file* and *Local engine port*.
   *Server access token* (the server's `XRAY_API_TOKEN`) and *Connection timeout (seconds)*
   (advanced: how long to wait for a reply).
 - On this device: *TMDb API key or token* (your free TMDb API key or Read Access Token),
-  *Download or update face engine* (about 135 MB; it installs only when there is room for
+  *Download or update face engine* (about 110 MB; it installs only when there is room for
   it and 300 MB left over), *Update face engine automatically* (once a day and after add-on
   updates, only while nothing plays), *Remove face engine*, *Custom engine file* (advanced:
   leave blank to use the downloaded engine) and *Local engine port* (advanced: change only

@@ -213,6 +213,7 @@ class OverlayWindow:
     _keyed = None
     _adopt = None
     kept = 0                          # controls taken over by the last answer (tests, the log)
+    _dock_style = None                # the style the loading dock was drawn in
 
     def _keep(self, key, control, state):
         if self._keyed is None:
@@ -425,6 +426,12 @@ class OverlayWindow:
             self.view = "analysing"
             self._draw_analysing()
             return
+        if self._dock_style not in (None, style):
+            # The loading dock was drawn for another style (Faces, and nobody matched: Cards with
+            # "No one recognised"): nothing of it is kept, or the new backdrop would be drawn over
+            # its kept crew tiles, which went grey (owner, 2026-12-13).
+            self._adopt = None
+        self._dock_style = None
         self.view = "strip"
         self._draw_strip(focus=None)
 
@@ -450,6 +457,7 @@ class OverlayWindow:
         style = self.settings.get("panel_style", "bottom")
         self.style = style if style in self.STYLES else "bottom"
         self._prelim, self._back_label = True, None
+        self._dock_style = self.style
         try:
             self._draw_strip(focus=None, commit=False)
         finally:

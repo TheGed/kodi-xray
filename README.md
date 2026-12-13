@@ -27,7 +27,7 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray), b
 
 - **Kodi**, tested on Kodi 22 with the Estuary skin.
 - A free [TMDb account](https://www.themoviedb.org/signup) and an **API Key** or **API Read Access Token**. Request one as a **Developer** under [Settings → API](https://www.themoviedb.org/settings/api).
-- A **face engine** on your Kodi device or an awake computer on your home network. On-device setup needs about **400 MB of free RAM** and **750 MB of free disk space during installation**. The download is about **135 MB**. [Installation guide](docs/install.md)
+- A **face engine** on your Kodi device or an awake computer on your home network. On-device setup needs about **400 MB of free RAM** and **650 MB of free disk space during installation**. The download is about **110 MB**. [Installation guide](docs/install.md)
 
 ## Install
 

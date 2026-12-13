@@ -2137,3 +2137,16 @@ def test_cards_in_the_dock_keep_no_loading_dock_control(overlay):
     window.show_result(answer(damon, C1_CREW[:3]), cast_loader=lambda fresh=False: {})
     assert window._face_cards[0][2] == "dock" and window.kept == 0
     assert not before & set(map(id, window.window.controls))
+
+
+def test_no_one_recognised_after_a_faces_dock_keeps_no_loading_dock_control(overlay):
+    """Owner, 2026-12-13 (Only Murders S4E3 0:06:50, add-on 1.0.8): the loading dock opens in
+    Faces; nobody matched, so the answer is Cards with "No one recognised", whose backdrop was
+    drawn over the Faces dock's kept crew tiles, which went grey."""
+    window = dock(overlay, "faces", C1_CREW[:3])
+    before = set(map(id, window.window.controls))
+    window.show_result(answer([], C1_CREW[:3]), cast_loader=lambda fresh=False: {})
+    assert window.style == "bottom" and window.kept == 0
+    assert not before & set(map(id, window.window.controls))
+    labels = [c.text for c in window.window.controls if isinstance(c, Label)]
+    assert "No one recognised" in labels

@@ -18,8 +18,14 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
   engine reads for every frame (its header and index) in memory, up to 32 MB, and keeps up to three
   connections open, so a stream from a web link no longer opens a new connection for each of them.
   Ten seconds after a video starts it reads the start and the end of the file ahead.
-- Works with older engines and servers too, only slower. The engine download is about 30 MB larger
-  (PyAV brings its own FFmpeg).
+- **A smaller engine.** The engine now uses its own slim builds of OpenCV and PyAV: only what X-Ray
+  needs (face detection and recognition, reading pictures, decoding video), no second copy of FFmpeg.
+  The download for LibreELEC and Linux PCs is about 111 MB (was 134 MB) and takes about 217 MB
+  installed; the Windows one is about 99 MB (was 104 MB). Faces and frames are exactly the same as
+  before.
+- **Crew tiles no longer turn grey** under "No one recognised": the panel opened in Faces and switched
+  to Cards when nobody matched, and the Cards backdrop was drawn over the crew.
+- Works with older engines and servers too, only slower.
 
 ## Add-on 1.0.8
 
