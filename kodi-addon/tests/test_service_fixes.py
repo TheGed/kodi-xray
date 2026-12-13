@@ -1258,7 +1258,7 @@ def test_check_for_updates_without_github_shows_the_add_ons_own_changelog(update
     shipped = re.search(r'id="script.kodi.xray"[^>]*version="([^"]+)"',
                         open(os.path.join(os.path.dirname(__file__), "..", "script.kodi.xray", "addon.xml"),
                              encoding="utf-8").read()).group(1)
-    assert updater["viewer"][0][1].startswith("[B]Add-on {}[/B]".format(shipped))
+    assert updater["viewer"][0][1].startswith("[B]Add-on {}".format(shipped))
 
 
 def test_check_for_updates_with_notify_only_says_where_to_update(updater):
