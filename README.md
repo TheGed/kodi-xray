@@ -75,13 +75,13 @@ With Video file, the first X-Ray of a video can take up to about 3 s more while 
 
 We can't test every device and stream. If you have one of these, please tell us how it went in its issue: your device, Kodi version, engine and picture source.
 
-- Android TV, Google TV, Fire TV or Nvidia Shield (other than Sony)
-- Raspberry Pi 4/5 or CoreELEC with the internal engine
-- macOS, Apple TV or iOS
-- Video file with streams from other add-ons
-- Remote colour buttons over CEC or IR
-- Skins other than Estuary
-- Person pages in other add-ons
+- [Android TV, Google TV, Fire TV or Nvidia Shield (other than Sony)](https://github.com/TheGed/kodi-xray/issues/3)
+- [Raspberry Pi 4/5 or CoreELEC with the internal engine](https://github.com/TheGed/kodi-xray/issues/4)
+- [macOS, Apple TV or iOS](https://github.com/TheGed/kodi-xray/issues/5)
+- [Video file with streams from other add-ons](https://github.com/TheGed/kodi-xray/issues/6)
+- [Remote colour buttons over CEC or IR](https://github.com/TheGed/kodi-xray/issues/7)
+- [Skins other than Estuary](https://github.com/TheGed/kodi-xray/issues/8)
+- [Person pages in other add-ons](https://github.com/TheGed/kodi-xray/issues/9)
 
 ## Install
 

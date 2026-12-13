@@ -34,12 +34,12 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build in manylinux_2_28
         run: |
           docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_${{ matrix.arch }} \
             bash infra/deps/build-linux.sh /io/wheelhouse
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: wheels-linux-${{ matrix.arch }}
           path: wheelhouse/*.whl
@@ -48,8 +48,8 @@ jobs:
     if: inputs.from_run == ''
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - uses: msys2/setup-msys2@v2
@@ -71,7 +71,7 @@ jobs:
       - name: Wheels (MSVC)
         shell: pwsh
         run: ./infra/deps/build-windows.ps1 -FFmpeg C:\deps\ffmpeg -Out wheelhouse
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: wheels-windows-x86_64
           path: wheelhouse/*.whl
@@ -93,11 +93,11 @@ jobs:
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: wheels-${{ matrix.name }}
           path: wheelhouse
@@ -113,7 +113,7 @@ jobs:
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: wheels-*
           path: wheelhouse
@@ -124,7 +124,7 @@ jobs:
           cd wheelhouse
           for f in *.whl; do sha256sum "$f" > "$f.sha256"; done
           ls -l
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG }}
           name: Slim OpenCV and PyAV wheels (${{ env.TAG }})

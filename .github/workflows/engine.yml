@@ -21,14 +21,14 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: docker build -f infra/engine/Dockerfile --output type=local,dest=out .
       - name: Smoke test
         run: |
           mkdir smoke && tar -C smoke -xzf out/xray-engine-linux-${{ matrix.arch }}.tar.gz
           python3 -I infra/engine/smoke_test.py smoke/xray-engine/xray-engine
       - run: cd out && sha256sum xray-engine-linux-${{ matrix.arch }}.tar.gz > xray-engine-linux-${{ matrix.arch }}.tar.gz.sha256
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           make_latest: false
           files: |
@@ -37,8 +37,8 @@ jobs:
   windows-x86_64:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: ./infra/engine/build-windows.ps1
@@ -49,7 +49,7 @@ jobs:
           New-Item -ItemType Directory smoke | Out-Null
           tar -C smoke -xzf out/xray-engine-windows-x86_64.tar.gz
           python -I infra/engine/smoke_test.py smoke/xray-engine/xray-engine.exe
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           make_latest: false
           files: |
