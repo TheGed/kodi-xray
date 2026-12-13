@@ -15,7 +15,7 @@ Kodi X-Ray is a passion project. I had long wanted X-Ray in Kodi, and looking fo
 - **Anything Kodi plays.** With *Screen capture*, Kodi captures the paused picture itself. The original read the video file on the server over NFS.
 - **The exact frame from the video.** *Video file* reads the paused frame through Kodi: local, SMB, NFS, WebDAV, HTTP and FTP sources, and add-on streams that play from a web link, up to 4K Dolby Vision.
 - **No server needed.** On LibreELEC, Linux and Windows PCs, the engine runs on the Kodi device itself.
-- **A smaller, better engine.** Video file now reads the paused frame with PyAV, about three times faster. PyAV brings its own FFmpeg and OpenCV's video reader carries another, so we build our own slim versions of both: OpenCV without its video reader, and PyAV with an FFmpeg that only decodes. Frames and faces are exactly the same as before, checked byte for byte, and the engine takes 227 MB installed on LibreELEC and Linux, down from 295 MB.
+- **A smaller, better engine.** Video file now reads the paused frame with PyAV instead of OpenCV's video reader, about three times faster. The stock OpenCV and PyAV packages each carry a full copy of FFmpeg, so we rebuilt both with only what X-Ray needs. Frames and faces are exactly the same as before, and the engine takes 227 MB installed on LibreELEC and Linux, down from 295 MB.
 - **A complete panel.** Two styles, four colour themes, crew, All Cast, and X-Ray Info with biography and Known For.
 - **Installs and updates from a Kodi repository.**
 
@@ -69,7 +69,7 @@ With Video file, the first X-Ray of a video can take up to about 3 s more while 
 - ~~Windows: needs a Windows build of the engine (not published yet)~~ → **Internal engine on Windows,** since 1.0.1
 - ~~ARM: needs an ARM build of the engine (not published yet)~~ → **Internal engine for 64-bit ARM,** since 1.0.3
 - ~~Video file: about 17 s for a 4K frame~~ → **about 5–8 s with PyAV,** since 1.1.0
-- ~~The download is about 135 MB~~ → **110 MB to download, 227 MB installed** (was 295 MB): one FFmpeg instead of two, since 1.1.0
+- ~~The download is about 135 MB~~ → **110 MB to download, 227 MB installed** (was 295 MB): one decode-only FFmpeg, since 1.1.0
 
 ## Help us test
 

@@ -18,8 +18,9 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
   engine reads for every frame (its header and index) in memory, up to 32 MB, and keeps up to three
   connections open, so a stream from a web link no longer opens a new connection for each of them.
   Ten seconds after a video starts it reads the start and the end of the file ahead.
-- **A smaller engine.** The engine now uses its own slim builds of OpenCV and PyAV: only what X-Ray
-  needs (face detection and recognition, reading pictures, decoding video), no second copy of FFmpeg.
+- **A smaller engine.** The stock OpenCV and PyAV packages each carry a full copy of FFmpeg. We
+  rebuilt OpenCV without its video reader or FFmpeg and rebuilt PyAV with an FFmpeg that only
+  decodes.
   The download for LibreELEC and Linux PCs is about 111 MB (was 134 MB) and takes about 227 MB
   installed; the Windows one is about 99 MB (was 104 MB). Faces and frames are exactly the same as
   before.
