@@ -2125,3 +2125,15 @@ def test_a_face_filling_the_picture_puts_its_card_in_the_dock(overlay, up):
     crew = [e for e in window.selectables if e.get("section") == "crew"]
     buttons = [e for e in window.selectables if e["kind"] not in ("person",) and e.get("section") != "crew"]
     assert crew and all(b["x"] + b["w"] <= min(c["x"] for c in crew) for b in buttons)
+
+
+
+def test_cards_in_the_dock_keep_no_loading_dock_control(overlay):
+    """CB1, The Martian 0:42:35.7: two cards in the dock paged the crew to two tiles; the new crew
+    backdrop was drawn over the loading dock's kept tile text, which went dim."""
+    window = dock(overlay, "faces", C1_CREW[:3])
+    damon = [face_person("Matt Damon", (96, 54, 1728, 800))]
+    before = set(map(id, window.window.controls))
+    window.show_result(answer(damon, C1_CREW[:3]), cast_loader=lambda fresh=False: {})
+    assert window._face_cards[0][2] == "dock" and window.kept == 0
+    assert not before & set(map(id, window.window.controls))

@@ -1272,6 +1272,7 @@ class OverlayWindow:
         b = self.BOTTOM
         cast, cast_page, cast_pages = self._page("cast", list(self._people), self.B_CAST_N)
         crew, crew_page, crew_pages = self._page("crew", self.merged_crew(self.result.get("crew")), self.B_CREW_N)
+        self._crew_per = self.B_CREW_N
         X, Y, label, block, photo, selectable, finish = self._helpers(self._bottom_shift, self.B_FRAME, b["focus"])
         up = self._bottom_shift < 0
         if up:  # at the top (drawn 760 px higher): backdrop from the screen edge, OSD zone kept clear,
@@ -1696,7 +1697,7 @@ class OverlayWindow:
         block(left - pad, ty, 1920 - (left - pad), th, b["dock_tint"])  # when docked up) screen edges
         title_x = left + self.CREW_TITLE_SHIFT if pages > 1 else left  # same place on every page
         self._section_title(label, title_x, 852 + dy, 30, "Crew", page, pages,
-                            total=len(self.merged_crew(self.result.get("crew"))), per=self.B_CREW_N)
+                            total=len(self.merged_crew(self.result.get("crew"))), per=self._crew_per)
         self._page_arrows(X, Y, block, 852 + dy, page, pages, left, self.CREW_RIGHT_ARROW, section="crew")
         for slot, member in enumerate(crew):
             x = left + slot * (self.C_W + self.B_GAP)
@@ -1808,40 +1809,66 @@ class OverlayWindow:
                 self._face_lines = {card: path for _, (side, card, path, _) in found.items()}
                 placed = [(people[i], faces[i], found[i][0], found[i][1], layouts[i]) for i in sorted_faces]
                 return sorted(placed, key=lambda p: (p[3][0] + p[3][2] / 2.0, p[3][1]))
-        found = self._dock_cards(sorted_faces, frames, sizes)
-        if found:
-            self._face_lines = {card: path for card, path in found.values()}
-            return [(people[i], faces[i], "dock", found[i][0], layouts[i]) for i in sorted_faces]
-        return None
+        # The last resort (owner, 2026-12-13): a face with no place on the picture (one filling it,
+        # or a small face in a crowd where every place reads as a neighbour's) gets its card at the
+        # left end of the dock, still joined by a line; the others are placed as usual.
+        band = bands[-1]
+        stuck = [i for i in sorted_faces
+                 if not self._card_options(i, frames, sizes[i], guards, band, True)] or list(sorted_faces)
+        docked = self._dock_cards(stuck, frames, sizes)
+        if docked is None:
+            return None
+        rest = [i for i in sorted_faces if i not in docked]
+        found = {}
+        if rest:
+            m = self.F_LINE_CLEAR
+            walls = [self._grow(r, m) for card, path in docked.values()
+                     for r in [card] + self._line_rects(path)]
+            found = self._search_cards(rest, faces, frames, sizes, guards + walls, band)
+            if not found:
+                self._dock_cards_end = 0
+                return None
+        self._face_lines = {card: path for card, path in docked.values()}
+        self._face_lines.update({card: path for _, (side, card, path, _) in found.items()})
+        placed = [(people[i], faces[i], "dock", docked[i][0], layouts[i]) for i in docked] + \
+                 [(people[i], faces[i], found[i][0], found[i][1], layouts[i]) for i in rest]
+        return sorted(placed, key=lambda p: (p[3][0] + p[3][2] / 2.0, p[3][1]))
 
     F_DOCK_CARDS, F_DOCK_CARDS_W = 2, 700
+    _crew_per = 3  # crew tiles a page (fewer when face cards stand in the dock)
 
     def _dock_cards(self, order, frames, sizes):
-        """The last resort (owner, 2026-12-13): no room on the picture, as when one face fills it.
-        The same cards stand at the left end of the dock, X-RAY and the buttons move right, and a
-        line still joins each card to its face's frame. None when they don't fit there either."""
-        if len(order) > self.F_DOCK_CARDS or sum(sizes[i][0] for i in order) + 8 * (len(order) - 1) > self.F_DOCK_CARDS_W:
+        """{face: (card, line points)}: the same cards standing at the left end of the dock, left to
+        right as the faces are; X-RAY and the buttons move right of them. The line leaves the card
+        toward the picture, runs 24 px off the dock to under (or over) the face and into its frame.
+        None when they don't fit there or a line would touch another face."""
+        if len(order) > self.F_DOCK_CARDS or \
+                sum(sizes[i][0] for i in order) + 8 * (len(order) - 1) > self.F_DOCK_CARDS_W:
             return None
         up = getattr(self, "_faces_top", False)
         crew = self.merged_crew(self.result.get("crew"))
         top, end = (0, self.T_FACES_H if crew else self.T_FACES_H_NO_CREW) if up else (self._faces_dock_top(), 1080)
         x, found, taken = self.F_MARGIN, {}, []
-        m = self.F_LINE_CLEAR
-        for i in order:  # left to right, as the faces are
+        m, inset = self.F_LINE_CLEAR, 2 * self.FRAME_T
+        ordered = sorted(order, key=lambda k: frames[k][0])
+        for k, i in enumerate(ordered):
+            # Each line on its own lane, the leftmost card's farthest from the dock: lines never cross.
+            step = 16 * (len(ordered) - 1 - k)
             cw, ch = sizes[i]
             if ch > end - top - 16:
                 return None
             card = (x, top + (end - top - ch) // 2, cw, ch)
             fx, fy, fw, fh = frames[i]
-            edge = min(fy + fh, top) if not up else max(fy, end)
-            port_y = card[1] if not up else card[1] + ch
-            inset = 2 * self.FRAME_T
-            if fx + inset <= x + cw // 2 <= fx + fw - inset:
-                path = [(x + cw // 2, port_y), (x + cw // 2, edge)]
-            else:  # out of the card's side, then up (or down) into the frame
-                ex = int(min(max(fx + inset, x + cw + 24), fx + fw - inset))
-                py = card[1] + ch // 2
-                path = [(x + cw, py), (ex, py), (ex, edge)]
+            cx = x + cw // 2
+            ex = int(min(max(fx + inset, cx), fx + fw - inset))
+            if up:
+                port, edge, lane = card[1] + ch, max(fy, end), end + 24 + step
+                lane = min(lane, edge)
+            else:
+                port, edge, lane = card[1], min(fy + fh, top), top - 24 - step
+                lane = max(lane, edge)
+            path = [(cx, port), (cx, lane), (ex, lane), (ex, edge)] if ex != cx else [(cx, port), (cx, edge)]
+            path = [p for k, p in enumerate(path) if k == 0 or p != path[k - 1]]
             rects = self._line_rects(path)
             foreign = [self._grow(f, m) for j, f in enumerate(frames) if j != i]
             if any(self._hit(r, f) for r in rects for f in foreign + taken):
@@ -1874,9 +1901,16 @@ class OverlayWindow:
         return min(self._point_rect(px, py, frame) for px, py in
                    ((x + w / 2.0, y), (x + w / 2.0, y + h), (x, y + h / 2.0), (x + w, y + h / 2.0)))
 
+    @staticmethod
+    def _gap(a, b):
+        dx = max(b[0] - (a[0] + a[2]), 0, a[0] - (b[0] + b[2]))
+        dy = max(b[1] - (a[1] + a[3]), 0, a[1] - (b[1] + b[3]))
+        return (dx * dx + dy * dy) ** 0.5
+
     def _owned(self, card, i, frames):
-        """True when nobody would read the card as another face's."""
-        own = self._card_distance(card, frames[i])
+        """True when nobody would read the card as another face's: the gap to its own frame is
+        clearly smaller than to any other (CB1, The Martian 0:42:30: a face at the screen edge)."""
+        own = self._gap(card, frames[i])
         x, y, w, h = card
         for j, f in enumerate(frames):
             if j == i:
@@ -1951,7 +1985,7 @@ class OverlayWindow:
         length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(path, path[1:]))
         return length + self.F_BEND * (len(path) - 2)
 
-    def _card_options(self, i, frames, size, guards, band):
+    def _card_options(self, i, frames, size, guards, band, free=False):
         """[(score, side, card, path, rects)]: places for face i, best first, at most F_KEEP a kind."""
         frame = frames[i]
         fx, fy, fw, fh = frame
@@ -2003,7 +2037,7 @@ class OverlayWindow:
                         if o:
                             options.append(o)
                             kept += 1
-        if len(options) >= 4:
+        if len(options) >= 4 and not free:
             options.sort(key=lambda o: (o[0], o[2][1], o[2][0]))
             return options  # room beside the face: free places only when it is short of them
         cx, cy = fx + fw / 2.0, fy + fh / 2.0
@@ -2027,10 +2061,19 @@ class OverlayWindow:
         return options
 
     def _search_cards(self, order, faces, frames, sizes, guards, band):
+        """The search with the places beside the faces; again with free places for every face
+        when that finds nothing (a crowd where the places beside the faces block each other)."""
+        for free in (False, True):
+            found = self._search_once(order, faces, frames, sizes, guards, band, free)
+            if found:
+                return found
+        return None
+
+    def _search_once(self, order, faces, frames, sizes, guards, band, free):
         """{face: (side, card, path, rects)} with the lowest cost found within the budget, or None.
         Backtracking, the face with the fewest places first; a card or line never comes within 8 px
         of another card or line."""
-        options = {i: self._card_options(i, frames, sizes[i], guards, band) for i in order}
+        options = {i: self._card_options(i, frames, sizes[i], guards, band, free) for i in order}
         if not all(options.values()):
             return None
         began = time.monotonic()
@@ -2191,7 +2234,21 @@ class OverlayWindow:
         b = self.BOTTOM
         X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
         placed = self._face_cards or []
-        crew, page, pages = self._page("crew", self.merged_crew(self.result.get("crew")), self.B_CREW_N)
+        everyone = self.merged_crew(self.result.get("crew"))
+        per_page = self.B_CREW_N
+        start = getattr(self, "_dock_cards_end", 0) if not self._prelim else 0  # cards in the dock
+        if start:
+            # Cards in the dock move X-RAY, the buttons and maybe the crew: nothing of the loading
+            # dock is kept, or a new backdrop would be drawn over kept text (CB1, 2026-12-13).
+            self._adopt = None
+        if start and everyone:
+            # Cards in the dock: the crew shows fewer tiles a page, so the buttons keep their row.
+            self._tight_boxes = 0
+            need = start + self._buttons_width() + 2 * self.F_MARGIN
+            while per_page > 1 and need > self._crew_left(min(per_page, len(everyone))) - self.C_DOCK_PAD:
+                per_page -= 1
+        crew, page, pages = self._page("crew", everyone, per_page)
+        self._crew_per = per_page
         up = getattr(self, "_faces_top", False)
         if up:  # at the top: from the screen edge, Kodi's OSD zone kept clear, a rule facing the picture
             top, end = 0, (self.T_FACES_H if crew else self.T_FACES_H_NO_CREW)
@@ -2210,7 +2267,6 @@ class OverlayWindow:
         back_w = self._pairs_width([back]) + 24
         self._tight_boxes = 0
         buttons_w = self._buttons_width()
-        start = getattr(self, "_dock_cards_end", 0) if not self._prelim else 0  # cards in the dock
         room = right - start - 2 * self.F_MARGIN  # a margin to the screen edge and to the dock
         stacked = False
         if 116 + back_w + buttons_w > room:  # squeeze 1: Back: Close joins the hint line below
