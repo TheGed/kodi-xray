@@ -37,7 +37,6 @@ For the details, see [Why it's built this way](#why-its-built-this-way).
 | Sony Android TV | External | Video file, or Screen capture with Surface off |
 | Other Android TV, Google TV,<br>Fire TV, Nvidia Shield<br>*Should work · testing welcome* | External | Video file, or Screen capture with Surface off |
 | Raspberry Pi 4/5, CoreELEC<br>(64-bit ARM)<br>*Should work · testing welcome* | Internal or External | Screen capture or Video file |
-| Samsung Tizen | External | Video file *(should work · testing welcome)*. Screen capture doesn't work on Tizen. |
 | macOS, Apple TV, iOS,<br>32-bit ARM<br>*Should work · testing welcome* | External | Screen capture or Video file |
 
 Surface is Kodi's MediaCodec (Surface) setting on Android, on by default. Video file reads video files and web links, not Live TV, disc images or HLS/DASH streams.
