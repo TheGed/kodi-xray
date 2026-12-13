@@ -1,6 +1,6 @@
 # Architecture
 
-With **Screen**, Kodi captures the paused picture and sends it to the engine.
+With **Screen capture**, Kodi captures the paused picture and sends it to the engine.
 With **Video file**, Kodi serves the playing file at a private address so the
 engine can read the paused frame. The engine detects and matches faces in one
 frame and returns normalized boxes. The add-on shows the results in the same

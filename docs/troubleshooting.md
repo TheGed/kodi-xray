@@ -70,9 +70,9 @@ add-on list) re-runs the checks and shows the next step.
 - **The X-Ray server took too long. Try a longer timeout.** Raise *Connection
   timeout (seconds)* (shown at Kodi's *Advanced* settings level, under *Setup → Recognition*). The
   first request for a new title is slower while the cast is fetched.
-- **The server can't read this picture source. Set Picture source to Screen.**
+- **The server can't read this picture source. Set Picture source to Screen capture.**
   The server refused the request. Use *Settings → Playback → Picture source →
-  Screen*.
+  Screen capture*.
 - **Can't capture video with MediaCodec (Surface).** On Android, Kodi
   plays video through *MediaCodec (Surface)* by default: the decoded picture goes
   straight to the display hardware, past Kodi's renderer, so Kodi has no frame to give
@@ -87,18 +87,17 @@ add-on list) re-runs the checks and shows the next step.
   Video file* the engine reads the video from Kodi over the home network. A firewall
   on the Kodi device can block that (on Windows, allow Kodi on private networks); so
   can a disc image (ISO) or a stream Kodi can't seek in, such as Live TV or an
-  adaptive (HLS/DASH) stream. Use Screen for those. Add-on streams that play a file
+  adaptive (HLS/DASH) stream. Use Screen capture for those. Add-on streams that play a file
   from a web link work; a 4K frame takes about 5–8 s.
 - **Picture source Video file needs a newer X-Ray server / face engine.** For
   the local engine, use **Settings → Setup → Download or update face engine**.
   On Docker, run `docker compose pull` and then `docker compose up -d`. On
   Windows, open **Check for Kodi X-Ray Server Updates** from the Start menu.
-  You can also use Screen.
+  You can also use Screen capture.
 - **No face engine for this device…** No engine build exists for this
-  platform (builds exist for Linux and Windows on x86-64 and,
-  experimental, Linux on 64-bit ARM; not for 32-bit ARM such as CoreELEC
-  Amlogic-ng). Set *Where faces are checked* to
-  *On my home network* and use an X-Ray server ([install](install.md)).
+  platform (builds exist for Linux and Windows on x86-64, and for Linux on
+  64-bit ARM; not for 32-bit ARM such as CoreELEC Amlogic-ng). Set *Where faces are checked* to
+  *External engine (your home server)* and use an X-Ray server ([install](install.md)).
 - **Face engine didn't start.** Open the add-on and run *Download or update face
   engine*, then try again. The reason is in `engine.log` in the add-on data
   folder: `userdata/addon_data/script.kodi.xray/engine.log`. Port 8789 in use

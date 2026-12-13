@@ -297,8 +297,8 @@ class Controller:
         if stopping() or HOME is None or HOME.getProperty(NO_ENGINE_TOAST) == "true":
             return
         HOME.setProperty(NO_ENGINE_TOAST, "true")
-        self._tell("No face engine for this device. Use an X-Ray server on your network "
-                   "(Settings \u2192 Setup).", seconds=8.0)
+        self._tell("No face engine for this device. Choose External engine (your home server) "
+                   "in Settings \u2192 Setup.", seconds=8.0)
 
     def _engine_reset(self):
         self.engine_failures = 0
@@ -1208,11 +1208,11 @@ class Controller:
         if not isinstance(error, ApiError):
             return default
         if error.status == 502:
-            return "The face engine couldn\u2019t read the video from Kodi. Set Picture source to Screen."
+            return "The face engine couldn\u2019t read the video from Kodi. Set Picture source to Screen capture."
         if error.status == 404 and not self.screen_mode():
-            return "Picture source Video file needs a newer X-Ray server. Update it, or use Screen."
+            return "Picture source Video file needs a newer X-Ray server. Update it, or use Screen capture."
         if error.status == 422:
-            return "The server can\u2019t read this picture source. Set Picture source to Screen."
+            return "The server can\u2019t read this picture source. Set Picture source to Screen capture."
         if self.engine_mode() != "external":
             return default
         if error.kind == "token":
@@ -1329,7 +1329,7 @@ class Controller:
             return
         if self._live_tv():
             self._set_state("unavailable", active=False, count=0)
-            self._problem("Live TV has no video file", "Set Picture source to Screen in X-Ray settings.")
+            self._problem("Live TV has no video file", "Set Picture source to Screen capture in X-Ray settings.")
             return
         media = current_media(include_file=True)
         if not media:

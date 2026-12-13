@@ -20,9 +20,12 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
   Ten seconds after a video starts it reads the start and the end of the file ahead.
 - **A smaller engine.** The engine now uses its own slim builds of OpenCV and PyAV: only what X-Ray
   needs (face detection and recognition, reading pictures, decoding video), no second copy of FFmpeg.
-  The download for LibreELEC and Linux PCs is about 111 MB (was 134 MB) and takes about 217 MB
+  The download for LibreELEC and Linux PCs is about 111 MB (was 134 MB) and takes about 227 MB
   installed; the Windows one is about 99 MB (was 104 MB). Faces and frames are exactly the same as
   before.
+- **Clearer names.** *Where faces are checked* now offers **Internal engine (this device)** and
+  **External engine (your home server)**, and the picture source **Screen** is now **Screen capture**,
+  the same words as in the README and the guides.
 - **Crew tiles no longer turn grey** under "No one recognised": the panel opened in Faces and switched
   to Cards when nobody matched, and the Cards backdrop was drawn over the crew.
 - Works with older engines and servers too, only slower (Video file needs engine 13 or later).

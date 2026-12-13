@@ -1737,8 +1737,8 @@ SURFACE = ("Can’t capture video with MediaCodec (Surface)",
            "In X-Ray settings, set Playback › Picture source to Video file, or turn Surface off.")
 PROBLEMS = [(SURFACE[0], SURFACE[1]), ("Couldn’t capture the frame", None),
             ("Picture source Video file needs a newer face engine: Settings → Update face engine", None),
-            ("The face engine couldn’t read the video from Kodi. Set Picture source to Screen.", None),
-            ("Picture source Video file needs a newer X-Ray server. Update it, or use Screen.", None),
+            ("The face engine couldn’t read the video from Kodi. Set Picture source to Screen capture.", None),
+            ("Picture source Video file needs a newer X-Ray server. Update it, or use Screen capture.", None),
             ("Face engine didn’t start. Details: engine.log in the add-on data folder.", None),
             ("Can’t reach your X-Ray server. Check the server address.", None)]
 STATUSES = ["Capturing picture…", "Reading frame from video file…", "Finding faces…",

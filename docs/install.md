@@ -1,10 +1,10 @@
 # Installing Kodi X-Ray
 
 When you press the X-Ray button, Kodi pauses and the engine checks the paused
-frame against the title's cast. With **Screen** (the default), Kodi captures the
+frame against the title's cast. With **Screen capture** (the default), Kodi captures the
 picture. With **Video file**, the engine reads the paused frame through Kodi
 from a seekable library file. On Android with MediaCodec (Surface) enabled,
-use Video file for those files or turn Surface off to use Screen. See
+use Video file for those files or turn Surface off to use Screen capture. See
 [the Android capture options](troubleshooting.md#add-on-messages).
 
 ## Most users: nothing to install but the add-on
@@ -18,13 +18,13 @@ use Video file for those files or turn Surface off to use Screen. See
 3. Play something and press **F4** or the **blue** button (change it under
    *Settings → Playback → Choose X-Ray button*).
 
-This **On this device** mode runs the engine inside the Kodi device. It needs
-Linux or Windows 10/11 on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop, a
+The **Internal engine (this device)** runs inside the Kodi device. It needs
+Linux or Windows 10/11 on x86-64 (LibreELEC, a Linux desktop or a
 Windows PC), about 400 MB of free RAM and about 650 MB of free space while the
-engine installs (about 220 MB once installed). The engine only listens on the device
+engine installs (about 227 MB once installed). The engine only listens on the device
 itself, so there is nothing to open in a firewall.
 
-**64-bit ARM (experimental).** LibreELEC 12 or newer on a Raspberry Pi 4 or 5 and
+**64-bit ARM (should work, testing welcome).** LibreELEC 12 or newer on a Raspberry Pi 4 or 5 and
 CoreELEC Amlogic-no boxes get an ARM engine. It passes the same tests on GitHub's
 ARM machines but has not been tried on a real ARM Kodi box yet; a Pi with 2 GB of
 RAM or more is advised. CoreELEC Amlogic-ng and Raspberry Pi 2/3 run 32-bit ARM
@@ -33,8 +33,8 @@ and have no engine; macOS has none yet either.
 ## Android, Fire TV, Apple TV and 32-bit ARM boxes: a server on your network
 
 Android does not let apps run downloaded programs, so these devices use
-**Settings → Setup → Where faces are checked → On my home network** to run the
-engine on another machine. Screen sends the paused picture to the server.
+**Settings → Setup → Where faces are checked → External engine (your home server)** to run the
+engine on another machine. Screen capture sends the paused picture to the server.
 Video file sends a private address the server uses to read the frame through
 Kodi. The original stream URL stays in Kodi. The easiest option is a Windows
 PC ([Option C](#option-c-windows-pc)). On a Linux server, NAS or Proxmox VM,
@@ -99,7 +99,7 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
    ```
 
 5. **Connect Kodi.** In the add-on: *Settings → Setup → Where faces are checked →
-   On my home network*. Enter `http://<server IP>:8787` as **Server address**
+   External engine (your home server)*. Enter `http://<server IP>:8787` as **Server address**
    and the `XRAY_API_TOKEN` from step 2 as **Server access token**. The start
    page should show **Ready**. See [Entering the token](#entering-the-token)
    for ways to avoid typing it on a remote.
@@ -206,13 +206,13 @@ To update, use **Check for Kodi X-Ray Server Updates**, or run a newer setup
 over it and leave the TMDb key empty to keep it. The token stays the same, so
 Kodi needs no change.
 
-Kodi on the same Windows PC doesn't need this: it uses *On this device*.
+Kodi on the same Windows PC doesn't need this: it uses *Internal engine (this device)*.
 
 ## Connecting the add-on to your server
 
 In Kodi: open **Kodi X-Ray → Settings → Setup**:
 
-- **Where faces are checked**: *On my home network*
+- **Where faces are checked**: *External engine (your home server)*
 - **Server address**: `http://<server>:8787`
 - **Server access token**: the `XRAY_API_TOKEN` value
 

@@ -87,7 +87,7 @@ use one. `GET /api/v1/metrics` returns counters and DB/cache sizes.
 
 Engine 15 adds two lookups.
 
-- `GET /api/v1/xray/progress/{id}` takes the `progress_id` sent with a Screen or
+- `GET /api/v1/xray/progress/{id}` takes the `progress_id` sent with a Screen capture or
   Video file recognition request. It returns the current `step`, progress
   bounds (`fraction` and `next`), and `faces_done` and `faces_total`. An unknown
   progress ID returns 404.

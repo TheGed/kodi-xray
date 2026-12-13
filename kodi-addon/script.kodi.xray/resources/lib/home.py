@@ -75,19 +75,19 @@ def check(addon):
     if xbmcgui.Window(10000).getProperty("XRay.Downloading") == "true":
         return "starting", "Downloading the face engine\u2026"
     if mode == "internal" and not internal_supported():
-        return "server", "Android needs an X-Ray server on your home network."
+        return "server", "On Android, choose External engine (your home server)."
     if mode == "internal":
         path = addon.getSetting("engine_path") or default_engine_path()
         if not os.path.isfile(path) and not engine_asset():
-            return "server", "No engine for this device yet: use an X-Ray server."
+            return "server", "No engine for this device yet: choose External engine (your home server)."
         if not addon.getSetting("tmdb_token"):
             return "key", "Add your free TMDb API key or token."
         if not os.path.isfile(path):
-            return ("engine", "Download the face engine (about 135 MB).") if engine_asset() else (
-                "server", "No engine for this device yet: use an X-Ray server.")
+            return ("engine", "Download the face engine (about 110 MB).") if engine_asset() else (
+                "server", "No engine for this device yet: choose External engine (your home server).")
         health = _health("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789))
         if health:
-            return None, "Ready \u00b7 Faces checked on this device."
+            return None, "Ready \u00b7 Internal engine (this device)."
         if health is False:
             return "engine", "The face engine is incomplete: download it again."
         return "starting", "Starting the face engine\u2026"
@@ -104,7 +104,7 @@ def check(addon):
         return "server", "Enter your server\u2019s access token in Settings."
     if _token_rejected(url, token):
         return "server", "Server found, but the access token is wrong."
-    return None, "Ready \u00b7 Faces checked on your server."
+    return None, "Ready \u00b7 External engine (your home server)."
 
 
 def ask_key(addon):
@@ -125,7 +125,7 @@ def finish_setup(addon, step):
     if step == "key":
         ask_key(addon)
     elif step == "engine":
-        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the face engine (about 135 MB)?",
+        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the face engine (about 110 MB).",
                                   nolabel="Later", yeslabel="Download"):
             from .controller import install_engine
 

@@ -581,7 +581,7 @@ def _download_engine(progress, force, lock):
     monitor = MONITOR
     asset = engine_asset()
     if not asset:
-        return "error", "No engine build for this device yet. Use an X-Ray server on your home network."
+        return "error", "No engine build for this device yet. Choose External engine (your home server)."
     target = engine_dir()
     os.makedirs(target, exist_ok=True)
     recover_engine()
@@ -590,7 +590,7 @@ def _download_engine(progress, force, lock):
     try:
         found = latest_release(asset)
         if not found:
-            return "error", "No engine has been published for this device yet. Use an X-Ray server, or try again later."
+            return "error", "No engine has been published for this device yet. Choose External engine (your home server), or try again later."
         tag, url, sha_url = found
         current = installed_version()
         if current == tag and not force and os.path.isfile(default_engine_path()):

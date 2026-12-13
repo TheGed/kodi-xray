@@ -150,7 +150,7 @@ def test_no_engine_for_this_device_is_external_with_one_toast_per_session(servic
     (dict(message="x", kind="unreachable"), "Can\u2019t reach your X-Ray server. Check the server address."),
     (dict(message="x", status=401), "Your X-Ray server rejected the access token."),
     (dict(message="x", kind="timeout"), "The X-Ray server took too long. Try a longer timeout."),
-    (dict(message="x", status=422), "The server can\u2019t read this picture source. Set Picture source to Screen."),
+    (dict(message="x", status=422), "The server can\u2019t read this picture source. Set Picture source to Screen capture."),
     (dict(message="x", kind="token"), "Enter your server\u2019s access token in Settings."),
     (dict(message="x", status=500), "Face analysis failed"),
 ])

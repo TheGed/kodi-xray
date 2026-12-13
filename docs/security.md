@@ -1,7 +1,7 @@
 # Security
 
 The rules below describe the upstream Proxmox LXC deployment. In 1.0.7, the
-downloaded on-device engine listens on loopback. With **On my home network**,
+downloaded on-device engine listens on loopback. With **External engine (your home server)**,
 recognition runs on a server over the LAN and Kodi authenticates with a bearer
 token. Video file gives the engine a private address for the playing video
 and keeps the original stream URL in Kodi. See the [installation guide](install.md)

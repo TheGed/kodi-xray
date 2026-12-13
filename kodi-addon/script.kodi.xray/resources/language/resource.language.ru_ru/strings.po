@@ -31,7 +31,7 @@ msgid "Picture source"
 msgstr "Источник кадра"
 
 msgctxt "#32014"
-msgid "Screen"
+msgid "Screen capture"
 msgstr ""
 
 msgctxt "#32015"
@@ -87,15 +87,15 @@ msgid "Where faces are checked"
 msgstr ""
 
 msgctxt "#32061"
-msgid "On this device uses the downloaded engine (Linux x86-64 such as LibreELEC on a PC). On other devices use an X-Ray server on your home network."
+msgid "Internal engine (this device) uses the downloaded engine: LibreELEC, Linux or Windows on an x86-64 PC, and 64-bit ARM such as a Raspberry Pi 4/5 or CoreELEC (should work, testing welcome). On other devices choose External engine (your home server)."
 msgstr ""
 
 msgctxt "#32062"
-msgid "On this device"
+msgid "Internal engine (this device)"
 msgstr ""
 
 msgctxt "#32063"
-msgid "On my home network"
+msgid "External engine (your home server)"
 msgstr ""
 
 msgctxt "#32064"
@@ -123,7 +123,7 @@ msgid "Download or update face engine"
 msgstr ""
 
 msgctxt "#32070"
-msgid "Installs the face engine (about 135 MB) or updates it when a newer one is published."
+msgid "Installs the face engine (about 110 MB) or updates it when a newer one is published."
 msgstr ""
 
 msgctxt "#32071"
@@ -187,7 +187,7 @@ msgid "Show how many faces weren’t identified."
 msgstr ""
 
 msgctxt "#32090"
-msgid "Screen: Kodi captures the paused picture. Video file: the face engine reads the picture from the video file, which X-Ray hands it from Kodi (any source Kodi plays from, with the passwords saved in Kodi). Use Video file where Kodi can't capture the picture."
+msgid "Screen capture: Kodi captures the paused picture. Video file: the face engine reads the paused frame from the video file or web link, which X-Ray hands it from Kodi (any source Kodi plays from, with the passwords saved in Kodi). Use Video file where Kodi can't capture the picture."
 msgstr ""
 
 msgctxt "#32091"
@@ -459,7 +459,7 @@ msgid "Cache size on this device (MB)"
 msgstr ""
 
 msgctxt "#32164"
-msgid "What X-Ray keeps on this device, 10 to 200 MB: cast photos, face data and results (100 MB holds about 200 films’ casts). When it is full, the oldest go first. Never more than the free space."
+msgid "What X-Ray keeps on this device, 10 to 200 MB: cast photos, face data and results (100 MB holds about 150 movies and TV shows). When it is full, the oldest go first. Never more than the free space."
 msgstr ""
 
 msgctxt "#32165"
