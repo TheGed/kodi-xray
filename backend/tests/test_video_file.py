@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from xray.api.schemas import VideoXRayRequest
+from xray.media import stream as stream_module
 from xray.media.stream import VideoReadError, check_video_url, decoded_color, frame_from_url
 
 from test_screen import AUTH, build, client, seed_actor  # noqa: F401  (fixtures and helpers)
@@ -70,12 +71,53 @@ def level(frame):
     return float(frame.mean())
 
 
-def test_frame_at_the_paused_position(served):
+READERS = [stream_module._frame_with_opencv, stream_module._frame_with_pyav]
+
+
+@pytest.mark.parametrize("read", READERS, ids=["opencv", "pyav"])
+def test_frame_at_the_paused_position(served, read):
     url, _seen = served
     for seconds in (0.0, 2.0, 5.5):
-        frame = frame_from_url(url, seconds)
+        frame = read(url, seconds)
         assert frame.shape == (240, 320, 3)
         assert abs(level(frame) - (20 + 2 * round(seconds * FPS))) < 3  # the right frame
+
+
+@pytest.mark.parametrize("seconds,shown", [(5.5, 55), (5.501, 55), (5.54, 55), (5.599, 55), (5.6, 56), (0.05, 0)])
+def test_pyav_reads_the_frame_on_screen_at_that_moment(served, seconds, shown):
+    """The frame shown at a moment is the last one stamped at or before it (Kodi rounds the
+    position to whole milliseconds), never the next one."""
+    url, _seen = served
+    assert abs(level(stream_module._frame_with_pyav(url, seconds)) - (20 + 2 * shown)) < 3
+
+
+def test_pyav_is_used_when_installed(served, monkeypatch):
+    url, _seen = served
+    used = []
+    monkeypatch.setattr(stream_module, "_frame_with_pyav", lambda *a: used.append(a) or np.zeros((2, 2, 3), np.uint8))
+    frame_from_url(url, 1.0)
+    assert used == [(url, 1.0)]
+
+
+def test_without_pyav_opencv_reads_the_frame(served, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_av(name, *args, **kwargs):
+        if name == "av":
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_av)
+    url, _seen = served
+    assert abs(level(frame_from_url(url, 2.0)) - 60) < 3
+
+
+def test_pyav_unreadable_video_is_a_read_error(served):
+    url, _seen = served
+    with pytest.raises(VideoReadError):
+        stream_module._frame_with_pyav(url.replace("/token/", "/other/"), 1.0)
 
 
 def test_unreadable_video_is_a_read_error(served):
@@ -203,14 +245,14 @@ def test_a_failed_seek_is_a_read_error_not_the_wrong_frame(monkeypatch, set_ok, 
 
     monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(set_ok, pos_ms))
     with pytest.raises(VideoReadError):
-        frame_from_url("http://127.0.0.1:1/token/video", 2550.0)
+        stream_module._frame_with_opencv("http://127.0.0.1:1/token/video", 2550.0)
 
 
 def test_a_seek_that_lands_near_the_position_is_fine(monkeypatch):
     import cv2
 
     monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(True, 2_548_000.0))
-    assert frame_from_url("http://127.0.0.1:1/token/video", 2550.0).shape == (24, 32, 3)
+    assert stream_module._frame_with_opencv("http://127.0.0.1:1/token/video", 2550.0).shape == (24, 32, 3)
 
 
 def test_answers_saved_before_engine_18_are_never_served():
@@ -219,3 +261,120 @@ def test_answers_saved_before_engine_18_are_never_served():
     from xray.recognition import analyzer
 
     assert analyzer.ANALYZER_VERSION == "7"
+
+
+class _FakeFrame:
+    def __init__(self, pts):
+        self.pts = pts
+
+    def to_ndarray(self, format):
+        return np.zeros((24, 32, 3), np.uint8)
+
+
+class _FakePacket:
+    def __init__(self, pts, context, log):
+        self.pts, self.context, self.log = pts, context, log
+
+    def decode(self):
+        self.log.append((self.pts, getattr(self.context, "skip_frame", "DEFAULT")))
+        return [_FakeFrame(self.pts)]
+
+
+class _FakeContainer:
+    """A container whose seek is ignored: decoding starts at the film's first frame. One
+    frame per packet, 10 per second; `pts` lists them (default: `count` from `first_pts`)."""
+    def __init__(self, first_pts=0, count=50, pts=None):
+        from fractions import Fraction
+
+        self.pts = list(pts) if pts is not None else [first_pts + n for n in range(count)]
+        self.log = []
+        stream = type("S", (), {})()
+        stream.time_base, stream.start_time = Fraction(1, 10), 0
+        stream.codec_context = type("C", (), {})()
+        self.streams = type("Streams", (), {"video": [stream]})()
+
+    def seek(self, *_a, **_k):
+        pass
+
+    def demux(self, stream):
+        return (_FakePacket(p, stream.codec_context, self.log) for p in self.pts)
+
+    def close(self):
+        pass
+
+
+def test_pyav_a_failed_seek_is_a_read_error_not_the_wrong_frame(monkeypatch):
+    import av
+
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: _FakeContainer())
+    with pytest.raises(VideoReadError):
+        stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 2550.0)
+
+
+def test_pyav_never_decodes_without_end(monkeypatch):
+    import av
+
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: _FakeContainer(first_pts=0, count=10_000))
+    monkeypatch.setattr(stream_module, "SEEK_SLACK_SEC", 10_000.0)
+    with pytest.raises(VideoReadError):
+        stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 900.0)
+
+
+def test_pyav_skips_only_frames_well_before_the_position(monkeypatch):
+    """Frames no other frame refers to are skipped up to a quarter second before the
+    position; from there every frame is decoded."""
+    import av
+
+    container = _FakeContainer(count=100)
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: container)
+    stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 5.0)
+    modes = dict(container.log)
+    assert all(modes[p] == "NONREF" for p in range(0, 48))  # before 4.75 s
+    assert all(modes[p] == "DEFAULT" for p in range(48, 51))  # 4.8 s to the frame past 5.0 s
+    assert max(modes) == 51  # stopped at the first frame after the position
+
+
+def test_pyav_a_gap_in_the_video_is_read_again_without_skipping(monkeypatch):
+    """The last frame before the position lies where frames were skipped (a gap in the
+    video): a skipped frame could have been on screen, so it is read again in full."""
+    import av
+
+    opened = []
+
+    def open_(*_a, **_k):
+        opened.append(_FakeContainer(pts=list(range(0, 50)) + list(range(100, 120))))
+        return opened[-1]
+
+    monkeypatch.setattr(av, "open", open_)
+    stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 9.0)
+    assert len(opened) == 2
+    assert {mode for _pts, mode in opened[1].log} == {"DEFAULT"}
+
+
+@pytest.mark.parametrize("codec", ["libx264", "libx265"])
+def test_pyav_skipping_gives_the_very_frame_a_full_decode_gives(tmp_path, codec):
+    """B-frames, a pyramid of references and a long keyframe interval, like a 4K WEB-DL:
+    the frame read with skipping is identical, byte for byte, to the one a full decode gives."""
+    av = pytest.importorskip("av")
+    path = str(tmp_path / "gop.mkv")
+    rng = np.random.default_rng(3)
+    base = rng.integers(0, 255, (96, 160, 3), dtype=np.uint8)
+    with av.open(path, "w") as out:
+        video = out.add_stream(codec, rate=24)
+        video.width, video.height, video.pix_fmt = 160, 96, "yuv420p"
+        if codec == "libx264":
+            video.options = {"bf": "3", "b_strategy": "0", "g": "96", "x264-params": "b-pyramid=normal:keyint=96:scenecut=0"}
+        else:
+            video.options = {"x265-params": "bframes=4:b-pyramid=1:keyint=96:min-keyint=96:scenecut=0:log-level=error"}
+        for n in range(96):
+            picture = np.roll(base, n * 3, axis=1).copy()
+            picture[:, :, 0] = (picture[:, :, 0].astype(int) + n * 2) % 255
+            frame = av.VideoFrame.from_ndarray(picture, format="rgb24")
+            for packet in video.encode(frame):
+                out.mux(packet)
+        for packet in video.encode():
+            out.mux(packet)
+    for seconds in (0.9, 1.5, 2.0, 2.7, 3.3, 3.9):
+        skipped = stream_module._read_with_pyav(path, seconds, skip_nonref=True)
+        full = stream_module._read_with_pyav(path, seconds, skip_nonref=False)
+        assert np.array_equal(skipped, full)
