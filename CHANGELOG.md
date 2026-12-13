@@ -25,7 +25,7 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
   before.
 - **Crew tiles no longer turn grey** under "No one recognised": the panel opened in Faces and switched
   to Cards when nobody matched, and the Cards backdrop was drawn over the crew.
-- Works with older engines and servers too, only slower.
+- Works with older engines and servers too, only slower (Video file needs engine 13 or later).
 
 ## Add-on 1.0.8
 

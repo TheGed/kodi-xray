@@ -150,7 +150,7 @@ timeout*, *Custom engine file* and *Local engine port*.
 
 ## Storage
 
-X-Ray keeps the face engine (about 280 MB), up to 100 small actor photos for the
+X-Ray keeps the face engine (about 220 MB), up to 100 small actor photos for the
 panel, and the engine's database (a few MB: face vectors and portraits). The engine
 deletes analyses after 30 days and titles not opened for 180 days. When less than
 300 MB is free, X-Ray treats all of it as the cache it is: the oldest is deleted first

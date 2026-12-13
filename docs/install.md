@@ -21,7 +21,7 @@ use Video file for those files or turn Surface off to use Screen. See
 This **On this device** mode runs the engine inside the Kodi device. It needs
 Linux or Windows 10/11 on x86-64 (LibreELEC, CoreELEC on x86, Linux desktop, a
 Windows PC), about 400 MB of free RAM and about 650 MB of free space while the
-engine installs (280 MB once installed). The engine only listens on the device
+engine installs (about 220 MB once installed). The engine only listens on the device
 itself, so there is nothing to open in a firewall.
 
 **64-bit ARM (experimental).** LibreELEC 12 or newer on a Raspberry Pi 4 or 5 and
