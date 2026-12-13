@@ -4,6 +4,19 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.0.8
+
+- **Faces never gives up.** The Faces style takes up to eight people and no longer switches to
+  Cards with "Faces style doesn't fit this frame" when faces are close together. Each card stands
+  near its own face, never beside someone else's, and a thin line joins it to its face, a short
+  one when it sits right beside it. Lines run straight or with a bend and never cross a face, a
+  card or another line. The cards are the same as before.
+- **A whole focus frame.** Cards stand 16 px off the face box, so the focus frame shows on all
+  four sides instead of stopping where the card met the box.
+- **No room on the picture.** When a face fills the picture, or a small face in a crowd has no
+  place that reads as its own, its card goes to the left end of the panel, still joined to the
+  face by its line; the crew then shows fewer tiles a page.
+
 ## Add-on 1.0.7.6
 
 - **The panel goes to the top again when a face is low.** Since the loading panel (1.0.7) the
