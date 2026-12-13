@@ -9,8 +9,8 @@ Press **F4** on a keyboard or the **blue button** on a remote while a film or ep
 | Faces | X-Ray Info |
 |---|---|
 | ![Actor cards beside their faces](docs/images/panel-faces.jpg) | ![A person's biography, age and Known For titles](docs/images/person-info.jpg) |
-| **All Cast** | **Paging through Cards** |
-| ![The film's cast in billing order](docs/images/all-cast.jpg) | ![The second page of actor cards](docs/images/panel-cards-page2.jpg) |
+| **All Cast** | |
+| ![The film's cast in billing order](docs/images/all-cast.jpg) | |
 
 *The Martian (2015) in Kodi 22 on LibreELEC 13 with the Estuary skin.*
 
