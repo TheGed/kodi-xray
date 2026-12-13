@@ -156,7 +156,7 @@ A few more (connection timeout, custom engine file, engine port) show at Kodi's 
 
 - **Recent movies and TV shows:** correct matches usually score 50–80%.
 - **Older movies:** cast photos show actors as they look today, so a face from the 1970s may reach only 20–35% and show as *Possible*.
-- **Small faces:** found from about 28 pixels; under 42 pixels they show only as *Possible*.
+- **When it says *Possible*:** a score under 36%, or a small face. Faces are measured in the 1920-pixel-wide picture X-Ray checks: they are found from about 28 pixels wide, and under 42 pixels they show only as *Possible*, whatever the score. So a small face at 55% can be *Possible* while a larger one at 39% isn't.
 - **TV shows:** X-Ray also knows the rest of the show's cast, so it can spot people in recaps and flashbacks, but only as confident matches.
 
 The score is how similar the face on screen is to the actor's photos, not a probability.
