@@ -38,25 +38,39 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray), b
 3. Go to **Settings → Add-ons → Install from zip file → kodi-xray** and select `repository.kodi-xray.zip`.
 4. Choose **Install from repository → Kodi X-Ray Repository → Program add-ons → Kodi X-Ray → Install**.
 
-### 2. Set up the face engine
+### 2. Choose where faces are recognised
 
-| Device running Kodi | **On this device** | **On my home network** |
+X-Ray needs a face engine. It can run on the Kodi device itself, or on a computer at home that your Kodi devices share. You choose in **Settings → Setup → Where faces are checked**.
+
+| Your Kodi device | Engine on the Kodi device<br>(**On this device**) | Engine on a home server<br>(**On my home network**) |
 |---|---|---|
-| LibreELEC, CoreELEC or desktop Linux on x86-64, and Windows 10/11 on x86-64 | Available | Available |
-| LibreELEC 12+ on Raspberry Pi 4/5 and CoreELEC Amlogic-no on 64-bit ARM | Experimental | Available |
-| Android and Android TV, including Fire TV and Shield, plus macOS, Apple TV/iOS and 32-bit ARM boxes | No on-device build | Use a server |
-| Samsung Tizen with unofficial Kodi | Unsupported | Unsupported |
+| LibreELEC, CoreELEC, Linux or Windows 10/11 on x86-64 | Yes | Yes |
+| Raspberry Pi 4/5 (LibreELEC 12+), CoreELEC Amlogic-no (64-bit ARM) | Experimental | Yes |
+| Android, Android TV, Fire TV, Shield | Not possible on Android: use a home server | Yes |
+| macOS, Apple TV/iOS, 32-bit ARM boxes | Not available yet: use a home server | Yes |
+| Samsung Tizen (unofficial Kodi) | Not supported | Not supported |
 
-**On this device.** Open **Add-ons → Program add-ons → Kodi X-Ray → Finish Setup**. Enter your TMDb key or token, then follow **Finish Setup** to download the engine. Kodi X-Ray checks the download before using it.
+> **Android:** X-Ray works fully with a home server. To read the picture from the screen, turn off Kodi's **MediaCodec (Surface)**. Or set **Picture source** to **Video file**, which works with Surface on for your own files.
 
-**On my home network.** Set up one server that stays awake while you watch. You can share it across Kodi devices.
+#### Engine on the Kodi device
 
-- **Windows 10/11, x86-64.** Run [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe), enter your TMDb key when asked, and copy the address and access token shown at the end.
-- **Docker on a Linux server, NAS or VM.** Follow the [Docker Compose instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). The image is `ghcr.io/theged/kodi-xray` for `linux/amd64` and `linux/arm64`. Put the TMDb key in the server configuration.
+1. Open **Add-ons → Program add-ons → Kodi X-Ray → Finish Setup**.
+2. Enter your TMDb key or token.
+3. Let **Finish Setup** download the engine. X-Ray checks the download before using it.
 
-In Kodi X-Ray, open **Settings → Setup → Where faces are checked** and select **On my home network**. Fill in **Server address**, including the port, and **Server access token**. The [installation guide](docs/install.md) also covers Python with systemd and ways to enter the token with a remote.
+#### Engine on a home server
 
-The start page shows **Ready** when setup is complete.
+The server has to be awake while you watch. One server can serve every Kodi device in the house.
+
+1. Install the server:
+   - **Windows 10/11 (x86-64):** run [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe), enter your TMDb key when asked, and note the address and access token it shows at the end.
+   - **Linux server, NAS or VM (Docker):** follow the [Docker Compose instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). The image `ghcr.io/theged/kodi-xray` runs on `linux/amd64` and `linux/arm64`. The TMDb key goes in the server configuration.
+2. In Kodi X-Ray, open **Settings → Setup → Where faces are checked** and choose **On my home network**.
+3. Fill in **Server address** (with the port) and **Server access token**.
+
+The [installation guide](docs/install.md) also covers Python with systemd and easier ways to type the token with a remote.
+
+When setup is done, the start page shows **Ready**.
 
 ![Kodi X-Ray start page](docs/images/start-page.jpg)
 
