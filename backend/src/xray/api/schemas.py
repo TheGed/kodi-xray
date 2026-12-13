@@ -96,6 +96,20 @@ class VideoXRayRequest(XRayRequest):
     color: Literal["sdr", "hdr", "dv_tunnel"] = "sdr"
 
 
+class VideoOpenRequest(BaseModel):
+    """engine-v20: the add-on's file server address of the video that just started playing
+    (as in VideoXRayRequest) and where it plays: the engine opens it ahead of the first press."""
+
+    video_url: str = Field(min_length=12, max_length=512)
+    position: float = Field(default=0.0, ge=0)
+
+
+class VideoCloseRequest(BaseModel):
+    """engine-v20: the playback of this video ended: the engine closes it."""
+
+    video_url: str = Field(min_length=12, max_length=512)
+
+
 class ActorResponse(BaseModel):
     id: str
     name: str

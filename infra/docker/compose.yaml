@@ -17,20 +17,9 @@ services:
     volumes:
       - ./xray.yaml:/etc/xray/xray.yaml:ro
       - xray-data:/var/lib/xray
-    mem_limit: 768m
-    cpus: 1.5
-
-  xray-worker:
-    image: ${XRAY_IMAGE:-ghcr.io/theged/kodi-xray:latest}
-    container_name: xray-worker
-    restart: unless-stopped
-    depends_on: [xray-api]
-    env_file: xray.env
-    command: ["xray-worker"]
-    volumes:
-      - ./xray.yaml:/etc/xray/xray.yaml:ro
-      - xray-data:/var/lib/xray
-    mem_limit: 512m
+    # The gallery worker runs inside since 1.2.0 (there was an xray-worker container before).
+    # While nothing is asked only a small listener runs; the engine starts at the next request.
+    mem_limit: 1g
     cpus: 1.5
 
 volumes:

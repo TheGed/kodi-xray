@@ -34,6 +34,10 @@ class MediaSettings(BaseModel):
     ffprobe: str = "/usr/bin/ffprobe"
     frame_dir: Path = Path("/run/xray")
     max_decode_width: int = Field(1280, ge=320, le=3840)
+    # Engine 20, Picture source Video file: videos kept open between X-Ray presses (one per
+    # Kodi device playing) and frames decoded at once (a 4K decode holds a few hundred MB).
+    max_open_videos: int = Field(4, ge=1, le=16)
+    max_parallel_video_reads: int = Field(2, ge=1, le=8)
 
 
 class ScreenSettings(BaseModel):

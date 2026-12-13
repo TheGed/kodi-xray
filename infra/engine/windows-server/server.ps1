@@ -254,7 +254,8 @@ function Install-Server {
     -LocalPort $port -RemoteAddress LocalSubnet -Profile Private | Out-Null
 
   # Start with Windows, before anyone signs in; restart if it stops.
-  $arguments = "--data-dir `"$data`" --listen 0.0.0.0 --port $port --env-file `"$envFile`" --log-file `"$data\server.log`""
+  # 1.2.0: on demand. Only a small listener while nothing is asked; the engine starts at a request.
+  $arguments = "--data-dir `"$data`" --listen 0.0.0.0 --port $port --env-file `"$envFile`" --log-file `"$data\server.log`" --on-demand 120"
   $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments -WorkingDirectory $data
   $trigger = New-ScheduledTaskTrigger -AtStartup
   $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest

@@ -86,7 +86,7 @@
         <setting id="cache_device_mb" type="integer" label="32163" help="32164">
           <level>0</level>
           <default>100</default>
-          <constraints><minimum>10</minimum><maximum>200</maximum></constraints>
+          <constraints><minimum>20</minimum><maximum>200</maximum></constraints>
           <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
           <control type="edit" format="integer"><heading>32163</heading></control>
         </setting>

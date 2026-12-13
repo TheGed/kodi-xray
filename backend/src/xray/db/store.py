@@ -428,8 +428,10 @@ class Database:
                    VALUES(?,?,?,'queued',?,?)
                    ON CONFLICT(media_id,person_id) DO UPDATE SET
                      urls_json=excluded.urls_json,
-                     state='queued',
-                     attempts=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.attempts ELSE 0 END,
+                     -- a job a worker holds stays its own (review 2.7): never queued twice
+                     state=CASE WHEN gallery_jobs.state='running' THEN 'running' ELSE 'queued' END,
+                     attempts=CASE WHEN gallery_jobs.state='running' OR gallery_jobs.urls_json=excluded.urls_json
+                                   THEN gallery_jobs.attempts ELSE 0 END,
                      error=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.error ELSE NULL END,
                      updated_at=excluded.updated_at
                    WHERE gallery_jobs.state!='done'
@@ -445,7 +447,8 @@ class Database:
     LEASE = 1800.0  # seconds; a try is at most 4 (the SQL below)
     CLAIMABLE = ("(g.attempts < 4 AND (g.state IN ('queued','retry')"
                  " OR (g.state='running' AND g.updated_at < :stale)))")
-    PENDING = ("((g.state='queued' AND g.attempts < 4)"
+    # A failed try ('retry') is still to come while tries are left (review 2.7: it counted as done).
+    PENDING = ("((g.state IN ('queued','retry') AND g.attempts < 4)"
                " OR (g.state='running' AND (g.updated_at >= :stale OR g.attempts < 4)))")
 
     def recover_gallery_jobs(self) -> int:

@@ -81,7 +81,8 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
 
 3. **Start it.** Docker downloads the ready-made image
    `ghcr.io/theged/kodi-xray` (about 650 MB unpacked, with the two face models already
-   inside) and starts two containers.
+   inside) and starts one container. While nothing is asked it holds only a
+   small listener; the engine starts at the first request and stops 2 minutes after the last.
 
    ```bash
    docker compose up -d
@@ -90,8 +91,9 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
    Prefer to build it yourself? Clone the repository and run
    `docker compose up -d --build` in `infra/docker`.
 
-4. **Check it.** Both containers (`xray-api` and `xray-worker`) should be
-   `Up`, and the health check should answer:
+4. **Check it.** The `xray-api` container should be
+   `Up` (since 1.2.0 there is no `xray-worker` container: remove it from an older
+   compose file), and the health check should answer:
 
    ```bash
    docker compose ps
@@ -114,7 +116,7 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
 **Configuration.** `xray.yaml` in the same folder holds the settings; the
 defaults suit screen mode. After changing it, run `docker compose restart`.
 
-**Logs.** `docker compose logs -f xray-api xray-worker`.
+**Logs.** `docker compose logs -f xray-api`.
 
 **Updating.** A new image is published with every engine release:
 
@@ -155,10 +157,9 @@ sed 's#/opt/xray/models#/var/lib/xray/models#' \
 printf 'XRAY_API_TOKEN=%s\nXRAY_TMDB_TOKEN=%s\n' '<token>' '<tmdb token>' > /etc/xray/xray.env
 chmod 600 /etc/xray/xray.env
 
-cp /opt/xray/src/infra/systemd/xray-api.service \
-   /opt/xray/src/infra/systemd/xray-worker.service /etc/systemd/system/
+cp /opt/xray/src/infra/systemd/xray-api.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now xray-api xray-worker
+systemctl enable --now xray-api  # the gallery worker runs inside it since 1.2.0
 ```
 
 `infra/systemd/xray-firewall.service` and `infra/config/nftables.conf` are

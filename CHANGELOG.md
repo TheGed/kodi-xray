@@ -4,6 +4,46 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.2.0, engine 20, Windows server 10
+
+- **No RAM while nothing plays, on every engine.** The internal engine (LibreELEC, Linux and Windows
+  PCs) now runs only while it is needed: it starts when a video starts and stops 90 seconds after
+  the last one ends. Before, it stayed in memory as long as Kodi ran (about 170 MB on LibreELEC
+  with nothing playing). At Kodi start it runs once to check its face models, then stops 90 s later.
+  The home servers (Docker on Linux, the Windows server, a systemd install) do the same: while
+  nothing is asked only a small listener (about 30 MB) holds the port, and the engine starts at the
+  first request (under a second on a PC) and stops 2 minutes after the last one. A playing video
+  keeps it awake.
+- **The first X-Ray of a video is much faster with Video file.** The engine now opens the video
+  about 10 seconds after it starts and keeps it open while it plays, so the first press only winds
+  to the paused frame. On LibreELEC with a 4K web stream, the first press now takes about 4 s,
+  down from 7.5–8.5 s, the same as the presses after it.
+- **Less RAM while it works.** The engine loads its face models once instead of twice, and reads one
+  video frame at a time on a Kodi device (two at a time on a server). On LibreELEC the engine
+  starts at about 126 MB (was 173 MB); with Screen capture it peaks at about 385 MB (was 430 MB).
+  With Video file the engine keeps the video open while it plays, about 630 MB, and frees it all
+  when the video stops.
+- **One container for Docker.** The gallery worker now runs inside the engine, so the Docker
+  install is a single `xray-api` container (memory limit 1 GB). An old `xray-worker` container
+  only waits and says to remove it: delete the `xray-worker` service from your compose file. A
+  systemd install needs only `xray-api.service`.
+- **Fixes from a full code review:**
+  - After a read error in the middle of a video, the engine reported an error instead of reading
+    an earlier frame as the paused one.
+  - The panel no longer stays on "Loading" when Kodi can't say what is playing; it says so.
+  - A video that stopped before its read-ahead is never shared again; the video file server runs
+    only while a video plays, and parts of the video already in memory are served without opening
+    the file again.
+  - The internal engine is never started on a port another program uses; X-Ray says which setting
+    to change.
+  - On Windows an automatic engine update waits until nothing plays before it swaps the engine.
+  - Cast photos that failed once and will be tried again count as still coming, so an answer is not
+    saved before they are ready; a photo download in progress is never queued twice.
+  - The cache size answer from the engine never overwrites a size you changed meanwhile; the
+    smallest cache on this device is now 20 MB (the engine needs 10 MB, plus the photos).
+  - Kodi started while a video already plays prepares it like any playback.
+  - `.strm` files are read only at their start.
+
 ## Add-on 1.1.0, engine 19, Windows server 9
 
 - **Picture source: Video file is about three times faster.** A 4K frame from a stream that plays

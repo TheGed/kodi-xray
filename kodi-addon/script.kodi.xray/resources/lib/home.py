@@ -86,6 +86,11 @@ def check(addon):
             return ("engine", "Download the face engine (about 110 MB).") if engine_asset() else (
                 "server", "No engine for this device yet: choose External engine (your home server).")
         health = _health("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789))
+        if health is None and xbmcgui.Window(10000).getProperty("XRay.EngineIdle") == "true":
+            # 1.2.0: stopped while nothing plays. Its models were checked when it last ran.
+            health = xbmcgui.Window(10000).getProperty("XRay.EngineModels") != "missing"
+            if health:
+                return None, "Ready \u00b7 Internal engine (this device). It starts when you play a video."
         if health:
             return None, "Ready \u00b7 Internal engine (this device)."
         if health is False:

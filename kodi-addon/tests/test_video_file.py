@@ -104,7 +104,8 @@ def test_one_open_file_serves_every_range_of_the_same_video(files, monkeypatch):
     clock = [time.monotonic() + module.IDLE_CLOSE + 1]  # a minute later: closed, opened again
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     server.tidy()
-    assert get(port, address, {"Range": "bytes=0-9"})[0] == 206 and len(VfsFile.opened) == 2
+    # 1.2.0: a range already in memory needs no open handle at all
+    assert get(port, address, {"Range": "bytes=0-9"})[0] == 206 and len(VfsFile.opened) == 1
     other = video.with_name("other.mkv")
     other.write_bytes(b"y" * 100)
     second, _port = server.share(str(other))  # a new video: the old handle goes
@@ -159,6 +160,11 @@ class Files:
     def __init__(self):
         self.calls = []
         self.shared = None
+        self._epoch = 0
+
+    def epoch(self):
+        self._epoch += 1
+        return self._epoch
 
     def start(self, bind):
         self.calls.append(("start", bind))
@@ -169,7 +175,9 @@ class Files:
     def unshare(self):
         self.calls.append(("unshare",))
 
-    def share(self, path):
+    def share(self, path, epoch=None):
+        if epoch is not None and epoch != self._epoch:
+            return None
         self.shared = path
         return "/token/video", 40123
 
@@ -203,12 +211,17 @@ def controller(service, kodi, monkeypatch):
 
 
 @pytest.mark.parametrize("mode, bind", [("internal", "127.0.0.1"), ("external", "0.0.0.0")])
-def test_the_file_server_runs_exactly_while_the_setting_is_video_file(controller, kodi, mode, bind):
-    _module, c, files, _sent = controller
+def test_the_file_server_runs_exactly_while_the_setting_is_video_file(controller, kodi, mode, bind, monkeypatch):
+    module, c, files, _sent = controller
     kodi.settings["engine_mode"] = mode
     kodi.settings["frame_source"] = "file"
+    playing = [None]
+    monkeypatch.setattr(module, "active_video_player_id", lambda: playing[0])
     c.sync_file_server()
-    assert files.calls == [("start", bind)]
+    assert files.calls == [("stop",)]  # 1.2.0: nothing listens while nothing plays
+    playing[0] = 1
+    c.sync_file_server()
+    assert files.calls[-1] == ("start", bind)
     kodi.settings["frame_source"] = "screen"
     c.sync_file_server()
     assert files.calls[-1] == ("stop",)
@@ -528,9 +541,26 @@ def test_video_file_reads_the_new_video_ahead(controller, kodi, monkeypatch, sou
     monkeypatch.setattr(module, "json_rpc", lambda method, params=None: {"item": {"file": "smb://nas/films/Dune.mkv"}})
     monkeypatch.setattr(module.Controller, "WARM_DELAY", 0.0)
     monkeypatch.setattr(c, "_thread", lambda target, name: target())  # at once, here
+    opened = []
+
+    class Api:
+        def __init__(self, url, token, timeout):
+            pass
+
+        def post(self, path, payload):
+            opened.append((path, payload))
+            return {"opening": True}
+
+    monkeypatch.setattr(module, "XRayApi", Api)
+    monkeypatch.setattr(module.ENGINE, "token", "t")
+    c.engine_live, c.engine_starting = True, False
     c._warm_video_file()
     assert (("prefetch", "smb://nas/films/Dune.mkv") in files.calls) is warmed
     assert (files.shared == "smb://nas/films/Dune.mkv") is warmed
+    # engine 20: the engine opens it ahead too, at the playing position, and keeps it open
+    assert opened == ([("/api/v1/video/open", {"video_url": "http://127.0.0.1:40123/token/video",
+                                                "position": 61.5})] if warmed else [])
+    assert (c.open_video is not None) is warmed
 
 
 def test_a_video_that_stopped_before_the_read_ahead_is_left_alone(controller, kodi, monkeypatch):

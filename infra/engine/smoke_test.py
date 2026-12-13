@@ -5,7 +5,8 @@ and a 720p frame of the same person come from the face_recognition project's exa
 (pinned tag; the frame is checked by SHA-256), so the engine's own gallery worker downloads the
 reference, embeds it, and must then name the person in the video frame. Then the same
 frame is served as a short MJPEG AVI over HTTP (Picture source: Video file), and the engine
-must read the frame from it with its PyAV and name the person again.
+must read the frame from it with its PyAV and name the person again. Last, the server's
+on-demand mode (engine 20) must sleep and wake twice.
 
     python -I infra/engine/smoke_test.py path/to/xray-engine [--timeout 900]
 
@@ -195,14 +196,49 @@ def main() -> int:
         if result.get("source") != "file" or PERSON not in names:
             print("the known face was not recognised in the video file", file=sys.stderr)
             return 1
-        print("smoke test passed")
-        return 0
     finally:
         engine.terminate()
         try:
             engine.wait(timeout=30)
         except subprocess.TimeoutExpired:
             engine.kill()
+    if not on_demand(args, env, data_dir, token):
+        return 1
+    print("smoke test passed")
+    return 0
+
+
+def on_demand(args, env: dict, data_dir: str, token: str) -> bool:
+    """Engine 20 servers: only a small listener while idle. Two sleeps and two wakes (on Windows
+    the second wake is the one that once failed), each answered by the woken engine."""
+    port = free_port()
+    base = "http://127.0.0.1:%d" % port
+    log = os.path.join(data_dir, "on-demand.log")
+    listener = subprocess.Popen([os.path.abspath(args.engine), "--data-dir", data_dir, "--port", str(port),
+                                 "--on-demand", "6", "--log-file", log], env=env)
+    try:
+        time.sleep(2)
+        for wake in (1, 2):
+            started = time.monotonic()
+            call(base + "/api/v1/ping", token, timeout=args.timeout)
+            print("on demand: wake %d answered in %.1fs" % (wake, time.monotonic() - started))
+            deadline = time.monotonic() + 60
+            while "engine stopped after" not in open(log, encoding="utf-8").read().split("engine started")[-1]:
+                if time.monotonic() > deadline or listener.poll() is not None:
+                    print("the engine did not go to sleep:\n" + open(log, encoding="utf-8").read(), file=sys.stderr)
+                    return False
+                time.sleep(1)
+        return True
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        print("on demand failed: %r\n%s" % (exc, open(log, encoding="utf-8").read() if os.path.exists(log) else ""),
+              file=sys.stderr)
+        return False
+    finally:
+        listener.terminate()
+        try:
+            listener.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            listener.kill()
 
 
 if __name__ == "__main__":

@@ -89,3 +89,21 @@ def test_a_running_job_past_its_lease_is_claimed_again(tmp_path):
         connection.execute("UPDATE gallery_jobs SET updated_at=? WHERE id=?", (1.0, job["id"]))
     assert db.gallery_counts(media, "m", "v")[1] == 1  # will be fetched again
     assert db.claim_gallery_job()["id"] == job["id"]
+
+
+def test_a_job_to_try_again_is_still_outstanding_and_a_held_job_stays_held(tmp_path):
+    """Review 2.7: 'retry' counted as nothing left to fetch, and a re-queue took a running job
+    away from its worker."""
+    db = _db(tmp_path)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("tmdb:1", "A", [])
+    db.enqueue_gallery(media, person, ["https://x/1.jpg"])
+    job = db.claim_gallery_job()
+    db.enqueue_gallery(media, person, ["https://x/2.jpg"])  # the session asks again while it runs
+    with db.connect() as c:
+        assert tuple(c.execute("SELECT state,attempts FROM gallery_jobs").fetchone()) == ("running", 1)
+    db.finish_gallery_job(job["id"], "timeout")
+    assert db.gallery_counts(media, "m", "v")[1] == 1  # tried again: still to come
+    with db.connect() as c:
+        c.execute("UPDATE gallery_jobs SET attempts=4")
+    assert db.gallery_counts(media, "m", "v")[1] == 0  # out of tries: nothing more will come

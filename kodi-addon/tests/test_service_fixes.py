@@ -960,7 +960,7 @@ def test_engine_updates_itself_while_nothing_plays_and_restarts_after(service, c
     monkeypatch.setattr(controller, "active_video_player_id", lambda: playing[0])
     calls = []
 
-    def fake_download(progress, force=False):
+    def fake_download(progress, force=False, before_swap=None):
         calls.append(1)
         return "installed", "Updated"
     monkeypatch.setattr(controller, "download_engine", fake_download)
@@ -1652,8 +1652,18 @@ def _cache_api(monkeypatch, controller, answer):
 
 
 def _sync(service):
+    service.engine_live = True  # an internal engine is asked only while it runs (1.2.0)
     service._cache_sync_tick()
     service.__dict__["_cache_sync"]["thread"].join(2)
+
+
+def test_a_stopped_internal_engine_is_not_asked_for_the_cache(service, kodi, controller, monkeypatch):
+    kodi.settings.update({"engine_mode": "internal", "cache_device_mb": "150"})
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 0, "used_mb": 8, "free_mb": 100, "max_mb": 100})
+    service.engine_live = False
+    service._cache_sync_tick()
+    assert calls == [] and service.__dict__.get("_cache_sync", {}).get("thread") is None
 
 
 def test_device_cache_goes_to_the_engine_and_comes_back_clamped(service, kodi, controller, monkeypatch):
@@ -1979,3 +1989,165 @@ def test_no_engine_data_yet_is_marked_done(kodi, monkeypatch, tmp_path):
     monkeypatch.setattr(maintenance, "_base", lambda: str(tmp_path))
     assert maintenance.drop_saved_analyses_once() == 0
     assert maintenance.drop_saved_analyses_once() is None
+
+
+# -- 1.2.0: the internal engine only while it is needed ------------------------------------------
+
+@pytest.fixture
+def lifecycle(service, controller, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(service, "engine_mode", lambda: "internal")
+    playing = [None]
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: playing[0])
+    starts, stops, sessions = [], [], []
+    monkeypatch.setattr(service, "start_engine", lambda force=False, quiet=False: starts.append(force) or True)
+    monkeypatch.setattr(controller.ENGINE, "idle_stop", lambda: stops.append(1), raising=False)
+    monkeypatch.setattr(controller.ENGINE, "running", lambda: True, raising=False)
+    monkeypatch.setattr(service, "session_start", lambda: sessions.append(1))
+    monkeypatch.setattr(service, "_note_engine_models", lambda: None)
+    monkeypatch.setattr(service, "detect_source", lambda: "local")
+    monkeypatch.setattr(service, "_warm_video_file", lambda: None)
+    return clock, playing, starts, stops, sessions
+
+
+def test_an_engine_that_nothing_uses_stops_after_90_seconds(service, controller, lifecycle):
+    clock, playing, starts, stops, _sessions = lifecycle
+    service.engine_live = True
+    service._engine_ready(True)  # Kodi started it: models checked, nothing plays
+    clock[0] += 89
+    service._engine_idle_tick()
+    assert stops == []
+    clock[0] += 2
+    service._engine_idle_tick()
+    assert stops == [1] and not service.engine_live and service.engine_signature is None
+    assert controller.HOME.getProperty("XRay.EngineIdle") == "true"
+
+
+def test_a_playback_starts_a_stopped_engine_and_its_session_waits_for_it(service, controller, lifecycle):
+    clock, playing, starts, stops, sessions = lifecycle
+    service.engine_live = service.engine_starting = False
+    playing[0] = 1
+    service.playback_started()
+    assert starts == [True] and sessions == []  # once, by _engine_ready (never twice)
+    service.engine_starting, service.engine_live = False, True
+    service._engine_ready(True)
+    assert sessions == [1] and service.engine_idle_at is None
+    assert controller.HOME.getProperty("XRay.EngineIdle") == ""
+
+
+def test_a_running_engine_is_kept_through_playback_and_stops_90_s_after_it(service, controller, lifecycle):
+    clock, playing, starts, stops, sessions = lifecycle
+    service.engine_live = True
+    playing[0] = 1
+    service.playback_started()
+    assert starts == [] and sessions == [1]
+    clock[0] += 3600
+    service._engine_idle_tick()
+    assert stops == []  # a two-hour movie: never stopped while it plays
+    playing[0] = None
+    service.stop()
+    clock[0] += 60
+    service._engine_idle_tick()
+    assert stops == []
+    playing[0] = 1
+    service.playback_started()  # the next episode within 90 s: the same engine
+    clock[0] += 120
+    service._engine_idle_tick()
+    assert stops == [] and starts == []
+
+
+def test_an_open_panel_or_a_download_keeps_the_engine(service, controller, lifecycle):
+    clock, playing, starts, stops, _sessions = lifecycle
+    service.engine_live = True
+    service.engine_idle_at = clock[0]
+    controller.HOME.setProperty("XRay.Downloading", "true")
+    service._engine_idle_tick()
+    assert stops == []
+    controller.HOME.clearProperty("XRay.Downloading")
+    clock[0] += 31
+    service._engine_idle_tick()
+    assert stops == [1]
+
+
+def test_the_start_page_says_ready_while_the_engine_waits_for_a_playback(kodi, monkeypatch, tmp_path):
+    home = importlib.import_module("resources.lib.home")
+    engine_file = tmp_path / "xray-engine"
+    engine_file.write_text("x")
+    kodi.settings.update({"engine_mode": "internal", "tmdb_token": "k"})
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    monkeypatch.setattr(home, "default_engine_path", lambda: str(engine_file))
+    monkeypatch.setattr(home, "_health", lambda url: None)
+    window = home.xbmcgui.Window(10000)
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_a: window)  # one Home window, as in Kodi
+    window.setProperty("XRay.EngineIdle", "true")
+    window.setProperty("XRay.EngineModels", "ok")
+    try:
+        step, text = home.check(home.xbmcaddon.Addon())
+        assert step is None and "starts when you play" in text
+        window.setProperty("XRay.EngineModels", "missing")
+        step, _text = home.check(home.xbmcaddon.Addon())
+        assert step == "engine"
+    finally:
+        window.clearProperty("XRay.EngineIdle")
+        window.clearProperty("XRay.EngineModels")
+
+
+def test_an_engine_is_never_started_on_a_port_another_program_holds(kodi, monkeypatch, tmp_path):
+    engine = importlib.import_module("resources.lib.engine")
+    path = tmp_path / "xray-engine"
+    path.write_text("x")
+    monkeypatch.setattr(engine, "internal_supported", lambda: True)
+    monkeypatch.setattr(engine, "kill_stale_engines", lambda *_a: None)
+    monkeypatch.setattr(engine, "wait_port_free", lambda port, seconds: False)
+    popen = []
+    monkeypatch.setattr(engine.subprocess, "Popen", lambda *a, **k: popen.append(a))
+    error = engine.Engine().start(str(path), 8789, "key")
+    assert popen == [] and "port 8789 is used by another program" in error
+
+
+def test_the_dock_never_stays_open_when_kodi_cannot_say_what_plays(service, kodi, controller, panels, monkeypatch):
+    monkeypatch.setattr(controller, "current_media", lambda include_file=True: None)
+    monkeypatch.setattr(service, "_live_tv", lambda: False)
+    monkeypatch.setattr(controller, "engine_version_number", lambda *_: 20)
+    kodi.settings.update(engine_mode="external", frame_source="file")
+    service._open_analysing("/api/v1/xray/video")
+    service._request_from_file()
+    assert panels and panels[-1].result["analysing"].get("error")
+
+
+def test_a_playing_video_keeps_a_server_awake_and_its_open_video_open(service, controller, kodi, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    playing = [1]
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: playing[0])
+    monkeypatch.setattr(controller, "playback_position", lambda: 120.0)
+    monkeypatch.setattr(service, "_thread", lambda target, name: target())
+    sent = []
+
+    class Api:
+        def __init__(self, url, token, timeout):
+            self.url = url
+
+        def get(self, path):
+            sent.append(("GET", self.url, path))
+
+        def post(self, path, payload):
+            sent.append(("POST", self.url, path, payload))
+
+    monkeypatch.setattr(controller, "XRayApi", Api)
+    monkeypatch.setattr(service, "engine_mode", lambda: "external")
+    kodi.settings.update(backend_url="http://server:8787", api_token="x" * 24)
+    service._keep_alive_tick()
+    assert sent == [("GET", "http://server:8787", "/api/v1/ping")]
+    service._keep_alive_tick()
+    assert len(sent) == 1  # every 45 s, not every tick
+    clock[0] += 46
+    service.open_video = (service.playback_generation, "http://kodi:1/v", "http://server:8787", "t")
+    service._keep_alive_tick()
+    assert sent[-1] == ("POST", "http://server:8787", "/api/v1/video/open",
+                        {"video_url": "http://kodi:1/v", "position": 120.0})
+    clock[0] += 46
+    playing[0] = None
+    service._keep_alive_tick()
+    assert len(sent) == 2  # nothing plays: the server may sleep

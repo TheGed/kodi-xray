@@ -319,3 +319,111 @@ def test_pyav_skipping_gives_the_very_frame_a_full_decode_gives(tmp_path, codec)
         skipped = stream_module._read_with_pyav(path, seconds, skip_nonref=True)
         full = stream_module._read_with_pyav(path, seconds, skip_nonref=False)
         assert np.array_equal(skipped, full)
+
+
+# -- engine 20: no wrong frame after a decode error; the video kept open while it plays -------
+
+class _FailingContainer(_FakeContainer):
+    """Decodes a few frames after the keyframe, then FFmpeg fails (a dropped connection)."""
+    def __init__(self, fail_after, **kwargs):
+        super().__init__(**kwargs)
+        self.fail_after = fail_after
+
+    def demux(self, stream):
+        import av
+
+        for n, packet in enumerate(super().demux(stream)):
+            if n == self.fail_after:
+                raise av.error.InvalidDataError(1094995529, "Invalid data found when processing input")
+            yield packet
+
+
+def test_pyav_an_error_after_some_frames_is_a_read_error_not_an_earlier_frame(monkeypatch):
+    """Frames 0-2 decoded, then FFmpeg fails before the frame at 4.0 s: frame 0.2 s is not the
+    frame on screen at 4.0 s, so nothing is answered (engine 19 answered with it)."""
+    import av
+
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: _FailingContainer(3, count=60))
+    with pytest.raises(VideoReadError):
+        stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 4.0)
+    stream_module.close_video()
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: _FailingContainer(3, count=60))
+    with pytest.raises(VideoReadError):
+        frame_from_url("http://127.0.0.1:1/token/video", 4.0)
+    assert stream_module._KEPT.count() == 0  # a failed video is never kept
+
+
+def test_kept_video_gives_the_very_frames_a_fresh_open_gives(tmp_path):
+    """Read in any order from one open video, every frame is byte for byte the one a video
+    opened for that read alone gives (PyAV's seek empties the decoder)."""
+    av = pytest.importorskip("av")
+    path = str(tmp_path / "gop.mkv")
+    rng = np.random.default_rng(5)
+    base = rng.integers(0, 255, (96, 160, 3), dtype=np.uint8)
+    with av.open(path, "w") as out:
+        video = out.add_stream("libx264", rate=24)
+        video.width, video.height, video.pix_fmt = 160, 96, "yuv420p"
+        video.options = {"bf": "3", "b_strategy": "0", "g": "48", "x264-params": "b-pyramid=normal:keyint=48:scenecut=0"}
+        for n in range(144):
+            picture = np.roll(base, n * 3, axis=1).copy()
+            picture[:, :, 0] = (picture[:, :, 0].astype(int) + n * 2) % 255
+            for packet in video.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")):
+                out.mux(packet)
+        for packet in video.encode():
+            out.mux(packet)
+    kept = stream_module._Video(path)
+    try:
+        for seconds in (4.5, 0.9, 5.9, 2.0, 2.0, 0.0, 3.3, 1.5, 5.0):
+            again = stream_module._read_kept(kept, seconds, {})
+            fresh = stream_module._frame_with_pyav(path, seconds)
+            assert np.array_equal(again, fresh), seconds
+    finally:
+        kept.close()
+
+
+def test_the_video_stays_open_between_presses_and_closes_at_the_end(served, monkeypatch):
+    import av
+
+    url, _seen = served
+    opens = []
+    real_open = av.open
+    monkeypatch.setattr(av, "open", lambda *a, **k: opens.append(1) or real_open(*a, **k))
+    stream_module.close_video()
+    assert stream_module.open_video(url, 2.0) is True
+    for seconds in (2.0, 5.5, 0.0):
+        frame = frame_from_url(url, seconds)
+        assert abs(level(frame) - (20 + 2 * round(seconds * FPS))) < 3
+    assert len(opens) == 1
+    assert stream_module.close_video(url) == 1
+    assert stream_module._KEPT.count() == 0
+    frame_from_url(url, 1.0)
+    assert len(opens) == 2
+
+
+def test_a_kept_video_that_fails_is_opened_once_more(monkeypatch):
+    """The open video's connection to Kodi went stale: it is opened again once, not an error."""
+    import av
+
+    containers = [_FailingContainer(0, count=60), _FakeContainer(count=60)]
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: containers.pop(0))
+    stream_module.close_video()
+    url = "http://127.0.0.1:1/token/video"
+    stream_module._KEPT.take(url)  # opened ahead: the failing one
+    frame_from_url(url, 4.0)
+    assert containers == []
+    stream_module.close_video()
+
+
+def test_no_more_videos_open_than_the_limit(monkeypatch):
+    import av
+
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: _FakeContainer(count=60))
+    stream_module.close_video()
+    stream_module.configure(max_open_videos=2, max_parallel_reads=1)
+    try:
+        for n in range(4):
+            frame_from_url("http://127.0.0.1:1/token{}/video".format(n), 1.0)
+        assert stream_module._KEPT.count() == 2
+    finally:
+        stream_module.configure(max_open_videos=2, max_parallel_reads=2)
+        stream_module.close_video()

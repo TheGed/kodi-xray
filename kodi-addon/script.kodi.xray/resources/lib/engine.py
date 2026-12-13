@@ -139,7 +139,11 @@ class Engine:
             # its old token: end it and wait for the port before starting ours.
             kill_stale_engines(self._pid_path(), self._data_dir())
             if not wait_port_free(port, 3.0):
-                xbmc.log("Kodi X-Ray: port {} is still busy".format(port), xbmc.LOGWARNING)
+                # Never started on a port another program holds: our requests (and the token)
+                # would go to that program (review).
+                self.error = ("X-Ray engine not started: port {} is used by another program. "
+                              "Change Settings \u2192 Setup \u2192 Local engine port.".format(port))
+                return self.error
             if stopping():
                 self.error = "X-Ray engine not started: Kodi is stopping"
                 return self.error
@@ -230,6 +234,13 @@ class Engine:
                 break
         return False
 
+    def idle_stop(self):
+        """Stopped because nothing plays (1.2.0): answers still on their way are about an engine
+        that is gone (serial)."""
+        with self._lock:
+            self.serial += 1
+            self.stop(wait=2.0)
+
     def running(self):
         process = self.process
         return process is not None and process.poll() is None
@@ -247,6 +258,7 @@ class Engine:
         process, self.process = self.process, None
         if process is None:
             return
+        self.serial += 1  # answers about the engine that is stopped now are ignored (review 2.5)
         # Kodi kills a service that takes 5 s to stop and raises SystemExit in it:
         # the kill sits in finally so even that cannot leave the engine running.
         try:
@@ -546,19 +558,21 @@ def _take_install_lock(target):
     return None
 
 
-def download_engine(progress=None, force=False):
+def download_engine(progress=None, force=False, before_swap=None):
     """Install or update the engine. Returns (state, message): state is "installed", "current",
     "cancelled" (the user cancelled or Kodi is stopping: show nothing), "busy" (another install
-    is running: it owns the staging folders, nothing was touched) or "error"."""
+    is running: it owns the staging folders, nothing was touched) or "error".
+    `before_swap` (the automatic update): called on Windows before the running engine is ended
+    for the swap; it waits until nothing plays and returns False to give up (review)."""
     if not engine_asset():
-        return _download_engine(progress, force, None)
+        return _download_engine(progress, force, None, before_swap)
     target = engine_dir()
     os.makedirs(target, exist_ok=True)
     lock = _take_install_lock(target)
     if lock is None:
         return "busy", "The face engine is already being downloaded."
     try:
-        return _download_engine(progress, force, lock)
+        return _download_engine(progress, force, lock, before_swap)
     finally:
         try:
             os.unlink(lock)
@@ -566,7 +580,7 @@ def download_engine(progress=None, force=False):
             pass
 
 
-def _download_engine(progress, force, lock):
+def _download_engine(progress, force, lock, before_swap=None):
     """Install or update the engine (download_engine, holding the install lock).
 
     The new build is unpacked next to the old one and swapped in at the end,
@@ -651,6 +665,8 @@ def _download_engine(progress, force, lock):
         # Only now, with the new build unpacked and checked: Windows can't swap the folder of a
         # running engine. The service starts one again at once, the new one or (the swap failed)
         # the old one: on Windows there is no engine until then.
+        if before_swap is not None and os.name == "nt" and not before_swap():
+            raise _Cancelled()
         ended = _release_live_engine()
         try:
             _swap_in(new, os.path.join(target, "xray-engine"), os.path.join(target, ".old"))

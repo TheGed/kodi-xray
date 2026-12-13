@@ -2,7 +2,7 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
-    XRAY_CONFIG=/etc/xray/xray.yaml
+    XRAY_CONFIG=/etc/xray/xray.yaml XRAY_WORKER_IN_ENGINE=1
 
 WORKDIR /opt/xray
 COPY pyproject.toml README.md LICENSE ./
@@ -32,4 +32,7 @@ PY
 
 USER xray
 EXPOSE 8787
-CMD ["uvicorn", "xray.api.app:app", "--host", "0.0.0.0", "--port", "8787", "--workers", "1", "--no-access-log"]
+# Engine 20: one process with the gallery worker inside, started on demand. While nothing is asked
+# only a small listener runs; the engine stops 2 minutes after the last request.
+CMD ["xray-engine", "--config", "/etc/xray/xray.yaml", "--data-dir", "/var/lib/xray", \
+     "--listen", "0.0.0.0", "--port", "8787", "--on-demand", "120"]

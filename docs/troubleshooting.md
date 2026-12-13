@@ -25,8 +25,8 @@ These notes are for a server installed with the upstream scripts
 [*Add-on messages*](#add-on-messages).
 
 Run `xrayctl doctor`, then `xrayctl health`. Inspect services with
-`systemctl status xray-firewall xray-api xray-worker` and logs with
-`journalctl -u xray-firewall -u xray-api -u xray-worker`.
+`systemctl status xray-firewall xray-api` and logs with
+`journalctl -u xray-firewall -u xray-api`.
 
 - `401`: Kodi's token does not match the server's. Docker:
   `docker exec xray-api printenv XRAY_API_TOKEN`; systemd: `/etc/xray/xray.env`.

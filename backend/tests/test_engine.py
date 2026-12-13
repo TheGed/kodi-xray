@@ -21,5 +21,6 @@ def test_env_file_sets_tokens_without_overriding(tmp_path, monkeypatch):
 
 
 def test_config_listens_where_asked():
-    text = engine.CONFIG.format(listen="0.0.0.0", port=8787, db="d.db", models="m")
+    text = engine.CONFIG.format(listen="0.0.0.0", port=8787, db="d.db", models="m", open_videos=4, video_reads=2)
     assert 'listen: "0.0.0.0", port: 8787' in text
+    assert "max_open_videos: 4, max_parallel_video_reads: 2" in text

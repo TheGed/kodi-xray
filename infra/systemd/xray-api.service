@@ -11,7 +11,8 @@ EnvironmentFile=/etc/xray/xray.env
 Environment=XRAY_CONFIG=/etc/xray/xray.yaml
 RuntimeDirectory=xray
 RuntimeDirectoryMode=0750
-ExecStart=/opt/xray/.venv/bin/uvicorn xray.api.app:app --host 0.0.0.0 --port 8787 --workers 1 --no-access-log
+# 1.2.0: the gallery worker runs inside, and the engine only while it is asked for (on demand).
+ExecStart=/opt/xray/.venv/bin/xray-engine --config /etc/xray/xray.yaml --data-dir /var/lib/xray --listen 0.0.0.0 --port 8787 --on-demand 120
 Restart=on-failure
 RestartSec=3
 CPUQuota=400%

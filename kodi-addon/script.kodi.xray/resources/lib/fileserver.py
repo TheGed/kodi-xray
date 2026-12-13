@@ -8,7 +8,7 @@ gets a random address (192 random bits), valid for this video while it plays, an
 else is served. Callers from public internet addresses are refused outright. The address is
 the key, not the caller's IP: the engine's requests can arrive from another address than the
 one in Settings (Docker, Tailscale subnet routes, several network cards).
-The server runs only while Picture source is Video file.
+The server runs only while Picture source is Video file and a video plays (1.2.0).
 """
 import collections
 import hmac
@@ -80,7 +80,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if share is None:
             self._fail(404)
             return
-        reader, size = owner.take_handle(share, _first_byte(self.headers.get("Range")))
+        # 1.2.0: a range already in memory is served without opening the video in Kodi (an open
+        # costs about 0.8 s on a web stream): the handle is taken only for a block not kept.
+        size = owner.known_size(share)
+        reader = None
+        if size is None:
+            reader, size = owner.take_handle(share, _first_byte(self.headers.get("Range")))
         answered = False
         try:
             if not size or size < 0:
@@ -231,6 +236,9 @@ class FileServer:
         self._bind = None
         self._path = None
         self._token = None
+        self._size = None  # the shared video's size, once known
+        self._epoch = 0    # one per playback (see epoch)
+        self._start_lock = threading.Lock()  # start and stop one at a time (review: never two servers)
         # Open handles (and the file's size) kept for the video being served: FFmpeg asks for
         # several ranges per frame, and opening the file again for each one costs a round trip to
         # the NAS (SMB/NFS) or the web server every time. A handle is never shared by two
@@ -263,10 +271,19 @@ class FileServer:
             return chosen[1], chosen[2]
         handle = xbmcvfs.File(path)
         try:
-            return _Reader(handle), handle.size()
+            size = handle.size()
         except Exception:
             _close(handle)
             raise
+        with self._lock:
+            if self._path == path and size and size > 0:
+                self._size = size
+        return _Reader(handle), size
+
+    def known_size(self, path):
+        """The shared video's size once a handle has told it (None before)."""
+        with self._lock:
+            return self._size if self._path == path else None
 
     def give_back(self, path, reader):
         """Keep the handle for the next range of the same video; anything else is closed."""
@@ -274,9 +291,11 @@ class FileServer:
             size = reader.handle.size()
         except Exception:
             size = None
-        keep = size is not None and size > 0 and self.is_shared(path)
         with self._lock:
-            if keep and len(self._idle) < KEEP_HANDLES:
+            # Shared and kept under the same lock: an unshare in between never leaves the old
+            # video's handle kept (review).
+            if size is not None and size > 0 and self._path == path and self._token is not None \
+                    and len(self._idle) < KEEP_HANDLES:
                 self._idle.append((path, reader, size, time.monotonic()))
                 reader = None
         if reader is not None:
@@ -295,6 +314,8 @@ class FileServer:
         offset = index * BLOCK
         if offset >= size:
             return b"", reader
+        if reader is None:  # all from memory so far: a handle only now
+            reader, _size = self.take_handle(path, offset)
         ahead = offset - reader.position if reader.position is not None else -1
         if 0 < ahead <= SKIP_FORWARD:
             # Read through to it: cheaper than a new connection, and the blocks are kept.
@@ -390,24 +411,31 @@ class FileServer:
     def start(self, bind):
         """Listen on `bind` ("127.0.0.1" for the engine on this device, "0.0.0.0" for a server
         on the network) at a free port; a running server on another address is replaced."""
-        with self._lock:
-            if self._server is not None and self._bind == bind:
-                return
-        self.stop()
-        server = _Server((bind, 0), _Handler)
-        server.owner = self
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5},
-                                  name="kodi-xray-files", daemon=True)
-        with self._lock:
-            self._server, self._bind = server, bind
-        thread.start()
+        with self._start_lock:
+            with self._lock:
+                if self._server is not None and self._bind == bind:
+                    return
+            self._stop(new_epoch=False)  # the same playback goes on, on another address
+            server = _Server((bind, 0), _Handler)
+            server.owner = self
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5},
+                                      name="kodi-xray-files", daemon=True)
+            with self._lock:
+                self._server, self._bind = server, bind
+            thread.start()
         xbmc.log("Kodi X-Ray: video file server on {} port {}".format(bind, server.server_address[1]),
                  xbmc.LOGINFO)
 
     def stop(self):
+        with self._start_lock:
+            self._stop()
+
+    def _stop(self, new_epoch=True):
         with self._lock:
             server, self._server, self._bind = self._server, None, None
-            self._path = self._token = None
+            self._path = self._token = self._size = None
+            if new_epoch:
+                self._epoch += 1
         self._drop_idle()
         self._drop_blocks()
         if server is not None:
@@ -419,15 +447,24 @@ class FileServer:
                 pass
             xbmc.log("Kodi X-Ray: video file server stopped", xbmc.LOGINFO)
 
-    def share(self, path):
-        """Serve `path`; the address path and port to give the engine. A new video gets a new
-        random address, the old one stops working at once."""
+    def epoch(self):
+        """A new one for every playback (the service asks at its start); a stop ends it."""
         with self._lock:
+            self._epoch += 1
+            return self._epoch
+
+    def share(self, path, epoch=None):
+        """Serve `path`; the address path and port to give the engine. A new video gets a new
+        random address, the old one stops working at once. With `epoch`: only while that
+        playback is still the one (None otherwise), so a late warm-up never shares an old video."""
+        with self._lock:
+            if epoch is not None and epoch != self._epoch:
+                return None
             if self._server is None:
                 raise RuntimeError("the video file server is not running")
             new = path != self._path or self._token is None
             if new:
-                self._path, self._token = path, secrets.token_urlsafe(24)
+                self._path, self._token, self._size = path, secrets.token_urlsafe(24), None
             address = "/{}/video".format(self._token), self._server.server_address[1]
         if new:
             self._drop_idle()  # the old video's handle
@@ -437,7 +474,8 @@ class FileServer:
     def unshare(self):
         """Playback stopped: the address stops working."""
         with self._lock:
-            self._path = self._token = None
+            self._path = self._token = self._size = None
+            self._epoch += 1
         self._drop_idle()
         self._drop_blocks()
 

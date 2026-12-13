@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import shutil
+import threading
 import time
 import uuid
 from functools import lru_cache
@@ -24,6 +25,8 @@ from xray.api.schemas import (
     HealthResponse,
     SessionStartRequest,
     SessionStartResponse,
+    VideoCloseRequest,
+    VideoOpenRequest,
     VideoXRayRequest,
     XRayRequest,
     XRayResponse,
@@ -55,6 +58,9 @@ class Services:
             settings, self.database, self.resolver, self.extractor, self.recognizer, self.metadata
         )
         self.metrics = {"requests": 0, "cache_hits": 0, "cache_misses": 0, "errors": 0}
+        from xray.media import stream
+
+        stream.configure(settings.media.max_open_videos, settings.media.max_parallel_video_reads)
 
 
 @lru_cache(maxsize=1)
@@ -281,6 +287,30 @@ async def xray_video(request: VideoXRayRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     svc.metrics["cache_hits" if result["cache_hit"] else "cache_misses"] += 1
     return result
+
+
+@app.post("/api/v1/video/open", status_code=202, dependencies=[Depends(require_auth)])
+async def video_open(request: VideoOpenRequest) -> dict:
+    """engine-v20: open the playing video ahead of the first X-Ray press (Picture source:
+    Video file) and keep it open while it plays. Answers at once; the opening runs on."""
+    from xray.media.stream import check_video_url, open_video
+
+    try:
+        check_video_url(request.video_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    services()  # the video reader's limits are set
+    threading.Thread(target=open_video, args=(request.video_url, request.position),
+                     name="video-open", daemon=True).start()
+    return {"opening": True}
+
+
+@app.post("/api/v1/video/close", dependencies=[Depends(require_auth)])
+def video_close(request: VideoCloseRequest) -> dict:
+    """engine-v20: the playback ended: the video kept open for it is closed."""
+    from xray.media.stream import close_video
+
+    return {"closed": close_video(request.video_url)}
 
 
 @app.get("/api/v1/xray/progress/{progress_id}", dependencies=[Depends(require_auth)])
