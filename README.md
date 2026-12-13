@@ -172,6 +172,19 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 Faces are matched on your Kodi device or on your own home server. With **Screen capture**, Kodi sends the paused picture to the engine; with **Video file**, the engine reads the frame through a temporary private address from Kodi. Stream links, tokens and share passwords stay in Kodi, and frames and face data stay on your device or server. The engine asks TMDb (and TVmaze for gaps) for credits and cast photos, by title ID or by title, and keeps your TMDb key out of its logs. Repository checks and downloads also use the internet.
 
+## Why it's built this way
+
+- **Screen capture takes a screenshot.** When you press the button, Kodi takes a screenshot of the paused video and sends it to the engine. This works with anything Kodi plays, including streams.
+- **Video file opens the file where it is.** The original add-on could only read files on a server over NFS. **Video file** opens the video directly at its source and reads the paused frame from it. It works with every source Kodi plays from (local disks, SMB, NFS, WebDAV, HTTP and FTP) and with add-on streams that play from a web link, up to 4K Dolby Vision. Share passwords and stream links never leave Kodi.
+- **Video file works on Android.** Kodi on Android sends the picture straight to the display (**MediaCodec (Surface)**, on by default), so there's nothing for **Screen capture** to capture. Turning Surface off fixes that, but few people want to: on a weak device, 4K, HEVC and HDR may no longer play smoothly. **Video file** solves it by reading the frame from the video instead, and everything we've tested on Android works with it: movies and TV shows, from your own files and from web streams, with both home servers.
+- **PyAV reads the paused frame.** It jumps to the keyframe before the paused moment and decodes only from there. It gets the exact same frame about three times faster than OpenCV's video reader.
+- **Smaller builds save space.** Stock OpenCV and PyAV each include a full copy of FFmpeg. We rebuilt OpenCV with just what's needed to detect and recognise faces and read pictures, and rebuilt PyAV with an FFmpeg that only decodes. The engine takes 227 MB installed instead of 295 MB.
+- **YuNet and SFace handle faces.** These small models come from the original engine and run on an ordinary CPU without a graphics card.
+- **The engine runs alongside Kodi where it can.** Most people don't have a home server, so the engine runs alongside Kodi on LibreELEC, Linux and Windows PCs. Android doesn't let apps run downloaded programs, so Android devices use a home server. The one-click installer turns a Windows PC into one.
+- **The add-on is pure Python.** Kodi has no portable way to bring packages like OpenCV to every device, so the add-on only talks to the engine, a separate program with its own Python. The add-on is the same on every Kodi device.
+- **TMDb supplies the cast.** It has the cast, characters and photos for a movie or a TV show, using the IDs Kodi's library usually has. TVmaze fills in the gaps.
+- **Everything it saves is cached.** Small Kodi boxes have little storage, so there's a size limit for cast photos and face data. The oldest titles go first.
+
 ## Building
 
 Issues and pull requests are welcome: [add-on developer notes](docs/kodi-addon.md#for-developers), [packaging script](infra/packaging/build-addon.sh), [Docker build](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). The [upstream README](docs/upstream-readme.md) covers the original NFS setup.
