@@ -4,6 +4,23 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.1.0, engine 19, Windows server 9
+
+- **Picture source: Video file is about three times faster.** A 4K frame from a stream that plays
+  from a web link now takes about 5–8 s from the key to the cards, down from about 17 s. On
+  Android with MediaCodec (Surface) on, where Screen can't capture the
+  picture, X-Ray is now quick enough for everyday use.
+- **The same frame as before.** The engine still reads the exact frame Kodi is paused on, never a
+  nearby keyframe: it now jumps straight to the keyframe before it and decodes only what that frame
+  needs (engine 19, with PyAV). Frames nothing else refers to are skipped until a quarter second
+  before the position; the frame read is identical, byte for byte, to a full decode.
+- **Kodi keeps what the engine asked for.** The add-on keeps the parts of the playing video the
+  engine reads for every frame (its header and index) in memory, up to 32 MB, and keeps up to three
+  connections open, so a stream from a web link no longer opens a new connection for each of them.
+  Ten seconds after a video starts it reads the start and the end of the file ahead.
+- Works with older engines and servers too, only slower. The engine download is about 30 MB larger
+  (PyAV brings its own FFmpeg).
+
 ## Add-on 1.0.8
 
 - **Faces never gives up.** The Faces style takes up to eight people and no longer switches to

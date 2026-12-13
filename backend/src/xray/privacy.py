@@ -1,6 +1,6 @@
 """Helpers that keep stream credentials out of logs, the cache and API responses.
 
-Debrid/CDN stream URLs (for example TorBox) carry the account token in the query
+Add-on stream URLs can carry an account token in the query
 string. The backend never needs it: frames come from Kodi screenshots, and media
 identity comes from TMDb/IMDb/TVDb ids. Anything URL-shaped that might still
 arrive is reduced to scheme, host and path before it is stored or echoed.

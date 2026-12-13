@@ -1,5 +1,5 @@
 """Screenshot mode: frames come from Kodi, media is identified by ids, and
-stream URLs (which carry debrid tokens) never leak anywhere."""
+stream URLs (which can carry account tokens) never leak anywhere."""
 
 import base64
 import json

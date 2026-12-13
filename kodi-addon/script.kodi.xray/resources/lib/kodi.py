@@ -66,7 +66,7 @@ def current_media(include_file=True):
     """Describe the playing item for the backend.
 
     In screenshot mode (``include_file=False``) the file is never sent: for
-    add-on streams such as POV/TorBox it is a URL carrying the account token.
+    add-on streams it can be a URL carrying an account token.
     """
     player_id = active_video_player_id()
     if player_id is None:

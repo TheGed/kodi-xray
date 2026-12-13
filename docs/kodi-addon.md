@@ -96,11 +96,12 @@ timeout*, *Custom engine file* and *Local engine port*.
   picture, and **Video file**, where the engine reads the paused frame through Kodi
   from a seekable library file. Kodi uses its saved passwords for sources such as
   SMB, NFS and WebDAV. The engine gets a random, private address for the playing
-  video. In 1.0.7 the add-on keeps one Kodi file handle open for reuse across reads
-  while the engine retrieves the frame. Video file needs engine 13 or later, on the
+  video. The add-on keeps up to three Kodi file handles open and up to 32 MB of the
+  video in memory (the header and index FFmpeg reads for every frame), and reads the
+  start and end of a new video ahead, 10 s after it starts. Video file needs engine 13 or later, on the
   device or on a server. It can help on Android with MediaCodec (Surface) enabled.
-  It also reads add-on streams that play a video file from a link, such as debrid
-  links (tested with TorBox; a 4K frame takes about 15–20 s). For Live TV, disc images
+  It also reads add-on streams that play a video file from a web link (a 4K frame
+  takes about 5–8 s). For Live TV, disc images
   (ISO) and adaptive (HLS/DASH) streams, use Screen.
 
 **Playback → Open X-Ray**

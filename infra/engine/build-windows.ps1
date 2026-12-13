@@ -29,7 +29,7 @@ foreach ($name in $models.Keys) {
 
 Push-Location $work
 & "$work\venv\Scripts\pyinstaller.exe" --noconfirm --clean --onedir --name xray-engine `
-  --add-data "$work\models;models" --collect-submodules xray --collect-submodules uvicorn `
+  --add-data "$work\models;models" --collect-submodules xray --collect-submodules uvicorn --collect-submodules av `
   --exclude-module tkinter "$root\infra\engine\entry.py"
 if ($LASTEXITCODE) { throw "pyinstaller failed" }
 Pop-Location

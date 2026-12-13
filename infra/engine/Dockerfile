@@ -1,5 +1,5 @@
 # Builds the self-contained "Internal" engine for the Kodi add-on:
-# Python + OpenCV + the two face models in one folder (no Docker needed to run).
+# Python + OpenCV + PyAV + the two face models in one folder (no Docker needed to run).
 # Built on Debian bookworm (glibc 2.36), so it runs on newer glibc systems
 # such as LibreELEC 12/13 and current desktop Linux.
 FROM python:3.12-slim-bookworm AS build
@@ -28,7 +28,7 @@ for name, (url, sha) in models.items():
 PY
 RUN pyinstaller --noconfirm --clean --onedir --name xray-engine \
       --add-data /src/models:models \
-      --collect-submodules xray --collect-submodules uvicorn \
+      --collect-submodules xray --collect-submodules uvicorn --collect-submodules av \
       --exclude-module tkinter entry.py \
  && tar -C dist -czf /xray-engine-linux-$(uname -m).tar.gz xray-engine
 

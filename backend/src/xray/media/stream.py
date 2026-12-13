@@ -9,6 +9,8 @@ the engine between requests.
 from __future__ import annotations
 
 import ipaddress
+import logging
+import time
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -18,6 +20,9 @@ import numpy as np
 SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")
 OPEN_TIMEOUT_MS = 15000
 READ_TIMEOUT_MS = 15000
+
+
+logger = logging.getLogger("xray.stream")
 
 
 class VideoReadError(RuntimeError):
@@ -71,11 +76,16 @@ def frame_from_url(url: str, position: float) -> np.ndarray:
     from there, about four times faster on a 4K HEVC remux than OpenCV, whose seek goes back
     further and decodes more (0.9 s against 3.5-4.9 s on two cores of an i5-7200U,
     2026-12-13). Both pick the same frame. OpenCV's own FFmpeg otherwise."""
+    started = time.monotonic()
     try:
         import av  # noqa: F401
     except ImportError:
-        return _frame_with_opencv(url, position)
-    return _frame_with_pyav(url, position)
+        image = _frame_with_opencv(url, position)
+        logger.info("video frame read with OpenCV in %.2f s", time.monotonic() - started)
+        return image
+    image = _frame_with_pyav(url, position)
+    logger.info("video frame read with PyAV in %.2f s", time.monotonic() - started)
+    return image
 
 
 class _ReadAgainWithoutSkipping(Exception):

@@ -515,7 +515,7 @@ class Controller:
     def _warm_video_file(self):
         """Video file: the new video's start and end are read into the file server's memory
         in the background. FFmpeg reads the header and the index there before anything
-        else, which cost the first X-Ray about 3 s on a debrid stream (CB1, 2026-12-13)."""
+        else, which cost the first X-Ray about 3 s on a 4K web stream (CB1, 2026-12-13)."""
         if self.screen_mode() or self._live_tv():
             return
         player_id = active_video_player_id()

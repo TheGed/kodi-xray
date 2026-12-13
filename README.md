@@ -21,7 +21,7 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray), b
 - **See who’s in the shot.** Actor cards show names, characters, photos and match scores. An amber **Possible** label marks a less certain match. The score measures similarity to reference photos.
 - **Choose how cards appear.** **Cards** puts actors in a row. **Faces** puts each card beside its own face, joined by a thin line. The panel also shows directors and writers.
 - **Look beyond the shot.** **All Cast** lists the cast in billing order. For a TV episode, you can switch between **Episode Cast** and **Whole Series** when both lists are available. **X-Ray Info** shows a person’s biography, age and Known For titles.
-- **Use your library or streams.** X-Ray works with library videos, add-on streams and debrid links, also on Android with hardware decoding on. [Pick your setup](#2-pick-your-setup)
+- **Use your library or streams.** X-Ray works with library videos and add-on streams, also on Android with hardware decoding on. [Pick your setup](#2-pick-your-setup)
 
 ## Requirements
 
@@ -43,18 +43,18 @@ This is a fork of [**Zewkin/kodi-xray**](https://github.com/Zewkin/kodi-xray), b
 X-Ray needs a **face engine**. It runs on the Kodi device itself or on a home server that several Kodi devices can share (**Settings → Setup → Where faces are checked**). Separately, you choose how the engine gets the paused picture (**Settings → Playback → Picture source**):
 
 - **Screen**: Kodi captures the picture on screen. Fast, and the default.
-- **Video file**: the engine reads the paused frame from the video itself, through a private link that Kodi provides. It works with your own files (local, SMB, NFS, WebDAV, HTTP, FTP) and with add-on streams that play a video file from a link, such as debrid links (only TorBox has been tested). It doesn't work with Live TV, disc images or adaptive (HLS/DASH) streams: use **Screen** for those.
+- **Video file**: the engine reads the paused frame from the video itself, through a private link that Kodi provides. It works with your own files (local, SMB, NFS, WebDAV, HTTP, FTP) and with add-on streams that play a video file from a web link. It doesn't work with Live TV, disc images or adaptive (HLS/DASH) streams: use **Screen** for those.
 
 | Your Kodi device | Where the engine runs | Screen | Video file |
 |---|---|---|---|
-| LibreELEC, CoreELEC, Linux or Windows 10/11 on x86-64 | On this device, or a home server | **Recommended** · 2–3 s | Works · slower: 8–17 s for a 4K frame |
-| Android, Android TV, Fire TV, Shield with **MediaCodec (Surface)** on (Kodi's default) | Home server | Not possible | **Recommended** · about 17 s for a 4K frame² |
+| LibreELEC, CoreELEC, Linux or Windows 10/11 on x86-64 | On this device, or a home server | **Recommended** · 2–3 s | Works · about 5–8 s for a 4K frame |
+| Android, Android TV, Fire TV, Shield with **MediaCodec (Surface)** on (Kodi's default) | Home server | Not possible | **Recommended** · about 5–7 s for a 4K frame² |
 | Android, Android TV, Fire TV, Shield with **MediaCodec (Surface)** off | Home server | Works² | Works² |
 | Raspberry Pi 4/5 (LibreELEC 12+), CoreELEC Amlogic-no (64-bit ARM) | Home server, or on this device (experimental) | Untested | Untested |
 | macOS, Apple TV/iOS, 32-bit ARM boxes | Home server | Untested | Untested |
 | Samsung Tizen (unofficial Kodi) | Not supported | Not supported | Not supported |
 
-Times are from pressing the key to seeing the cards, with the cast photos already saved, measured on a weak CPU: 2 cores of a 2016 laptop CPU (Intel i5-7200U), on LibreELEC and, for the Android row, on the Debian server the Android TV used. ² Android was tested on a Sony Android TV with Kodi 22; Fire TV and Shield were not tested. Video file spends that time fetching and decoding the stretch of video that leads up to the paused frame; a faster CPU or connection should shorten it, but that hasn't been measured yet. On Android, Surface is what gives smooth 4K and HDR or Dolby Vision; turning it off makes Screen work but can cost playback quality.
+Times are from pressing the key to seeing the cards, with the cast photos already saved, measured on a weak CPU: 2 cores of a 2016 laptop CPU (Intel i5-7200U), on LibreELEC and, for the Android row, on the Debian server the Android TV used. ² Android was tested on a Sony Android TV with Kodi 22; Fire TV and Shield were not tested. Video file spends most of that time decoding the video from the last keyframe up to the paused frame, so a faster CPU should shorten it; the 4K times are for an episode streamed from a web link, and the first X-Ray of a video can take a second or two longer. On Android, Surface is what gives smooth 4K and HDR or Dolby Vision; turning it off makes Screen work but can cost playback quality.
 
 #### Engine on the Kodi device
 
@@ -126,9 +126,9 @@ The score is the similarity between the face on screen and the actor's reference
 
 | Component | Version in this release | How to update |
 |---|---|---|
-| Kodi add-on | **1.0.8** | Through the **Kodi X-Ray Repository** |
-| Face engine and Docker image | **18** (`engine-v18`) | On-device engines update automatically while nothing is playing if enabled. For Docker, pull the new image and recreate the containers. |
-| Windows server | **8** (`server-v8`) | Use **Check for Kodi X-Ray Server Updates** in the Windows Start menu. |
+| Kodi add-on | **1.1.0** | Through the **Kodi X-Ray Repository** |
+| Face engine and Docker image | **19** (`engine-v19`) | On-device engines update automatically while nothing is playing if enabled. For Docker, pull the new image and recreate the containers. |
+| Windows server | **9** (`server-v9`) | Use **Check for Kodi X-Ray Server Updates** in the Windows Start menu. |
 
 Open **Check for Updates and See Changelog** on the Kodi X-Ray start page. It shows the installed changelog when you’re up to date, or what changed in the newer version before asking Kodi to check for the update. If automatic add-on updates are off, open the add-on’s page in Kodi and choose **Update**.
 
@@ -150,7 +150,7 @@ The engine uses your TMDb API credential for metadata lookups, using identifiers
 
 The original add-on (0.1.0) had the server read the same video file over NFS, set up in a Proxmox LXC container. Building on its engine and matching logic, this fork has grown into an add-on anyone can install from a Kodi repository:
 
-- **Works with streams as well as your own files.** Kodi captures the paused picture itself, so streams, debrid links and add-on videos work as well as your own files, and nothing about the stream leaves Kodi. *Picture source: Video file* reads the frame from the video instead: your own files over SMB, NFS, WebDAV, HTTP and FTP, and add-on streams such as debrid links (TorBox tested), up to 4K Dolby Vision. It also works on Android with MediaCodec (Surface) on, where Kodi can't capture the picture.
+- **Works with streams as well as your own files.** Kodi captures the paused picture itself, so streams and add-on videos work as well as your own files, and nothing about the stream leaves Kodi. *Picture source: Video file* reads the frame from the video instead: your own files over SMB, NFS, WebDAV, HTTP and FTP, and add-on streams that play from a web link, up to 4K Dolby Vision, in about 5–8 s for a 4K frame. It also works on Android with MediaCodec (Surface) on, where Kodi can't capture the picture.
 - **No server needed.** On LibreELEC, CoreELEC, Linux and Windows (x86-64) the face engine runs on the Kodi device itself, downloaded and checked by the add-on: face matching takes about 0.3 s per 1080p frame on 2 cores of a 2016 laptop CPU (Intel i5-7200U). 64-bit ARM is experimental.
 - **A server when you want one.** A one-click Windows installer with Start, Stop and Check for Updates in the Start menu, and a Docker image for x86-64 and 64-bit ARM.
 - **A complete panel.** Two styles, four colour themes, X-Ray Info with biography and Known For, All Cast with episode and series casts, crew, page arrows, mouse support, and person pages in POV, Fen, Umbrella, TMDb Helper or your library.
@@ -159,13 +159,13 @@ The original add-on (0.1.0) had the server read the same video file over NFS, se
 
 ## Status
 
-This is add-on 1.0.8 with engine 18. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
+This is add-on 1.1.0 with engine 19. Every release was tested on LibreELEC 13 (Kodi 22, Estuary, x86-64, a virtual machine with 2 cores of an Intel i5-7200U), with the engine both on the device and on a Debian 12 server: both panel styles, all four themes, page arrows, X-Ray Info, All Cast with episode and series casts, person pages in POV, TMDb Helper and the Kodi library, engine and add-on updates, and storage clean-up.
 
-*Picture source: Video file* was tested from Kodi 22 on Windows, on LibreELEC and on a Sony Android TV against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server. A 4K Dolby Vision episode streamed from TorBox through a video add-on was also tested: on LibreELEC with the engine on the device, and on the Sony Android TV with MediaCodec (Surface) on and the engine on the Debian server.
+*Picture source: Video file* was tested from Kodi 22 on Windows, on LibreELEC and on a Sony Android TV against SMB, NFS, WebDAV, HTTP and FTP sources on a Debian server, including 4K Dolby Vision files, with the engine on the device and on the server. A 4K Dolby Vision episode streamed from a web link through a video add-on was also tested: on LibreELEC with the engine on the device, and on the Sony Android TV with MediaCodec (Surface) on and the engine on the Debian server.
 
 On the Sony Android TV (Kodi 22, MediaCodec (Surface) on by default) Screen can't capture the picture, and X-Ray says so; Video file works there, and so does Screen with Surface turned off. The TV's remote colour buttons were tested too.
 
-Not tested yet: a CEC or IR remote's colour buttons (only an Android TV remote and a keyboard), Fen and Umbrella person pages, debrid services other than TorBox, skins other than Estuary (the panel uses Estuary's font names), and any ARM device (the 64-bit ARM engine is experimental: reports are welcome).
+Not tested yet: a CEC or IR remote's colour buttons (only an Android TV remote and a keyboard), Fen and Umbrella person pages, streams from other services, skins other than Estuary (the panel uses Estuary's font names), and any ARM device (the 64-bit ARM engine is experimental: reports are welcome).
 
 
 ## Building and contributing

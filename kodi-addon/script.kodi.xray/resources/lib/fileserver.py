@@ -25,8 +25,8 @@ import xbmcvfs
 
 BLOCK = 1 << 20  # the file is read and kept in blocks of this size, from block boundaries
 IDLE_CLOSE = 60.0  # seconds: a kept handle is closed once the engine has not asked for this long
-# Blocks of the shared video kept in memory: a debrid or other https stream costs about 1.2 s
-# for every seek (a new connection to the CDN; TorBox from CB1, 2026-12-13), and FFmpeg asks for
+# Blocks of the shared video kept in memory: an https stream costs about 1.2 s for every
+# seek (a new connection to the server; CB1, 2026-12-13), and FFmpeg asks for
 # the file's start and its index again for every frame. Dropped when the video changes.
 CACHE_BYTES = 32 << 20
 # A range this far ahead of the kept handle is read through instead of sought: at 13.5 MB/s
@@ -34,7 +34,7 @@ CACHE_BYTES = 32 << 20
 SKIP_FORWARD = 8 << 20
 # Open handles kept between ranges. FFmpeg opens the next range before it closes the last
 # one, so with a single kept handle every seek also paid for opening the file again (0.8 s
-# on a debrid stream).
+# on an https stream).
 KEEP_HANDLES = 3
 SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")  # Tailscale and other VPNs
 
@@ -233,7 +233,7 @@ class FileServer:
         self._token = None
         # Open handles (and the file's size) kept for the video being served: FFmpeg asks for
         # several ranges per frame, and opening the file again for each one costs a round trip to
-        # the NAS (SMB/NFS) or the debrid server every time. A handle is never shared by two
+        # the NAS (SMB/NFS) or the web server every time. A handle is never shared by two
         # requests at once.
         self._idle = []  # (path, reader, size, since), at most KEEP_HANDLES
         self._blocks = collections.OrderedDict()  # (path, index) -> bytes, least recently used first
