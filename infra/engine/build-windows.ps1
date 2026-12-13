@@ -1,4 +1,5 @@
-# Builds the Windows engine (Python + OpenCV + the two face models in one folder).
+# Builds the Windows engine (Python + OpenCV + PyAV + the two face models in one folder).
+# OpenCV and PyAV are the slim wheels of the deps-v1 release (infra/deps).
 # build-windows-setup.ps1 wraps it in the Windows server installer. Run from the
 # repository root with Python 3.12 on PATH as `python`; the GitHub "Engine" workflow runs it on windows-latest.
 #
@@ -12,6 +13,8 @@ Remove-Item -Recurse -Force $work, $out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $work, $out, "$work\models" | Out-Null
 
 python -m venv "$work\venv"
+& "$work\venv\Scripts\python.exe" -I "$root\infra\deps\install_wheels.py"
+if ($LASTEXITCODE) { throw "slim wheels failed" }
 & "$work\venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check . "pyinstaller==6.*"
 if ($LASTEXITCODE) { throw "pip install failed" }
 
@@ -33,6 +36,8 @@ Push-Location $work
   --exclude-module tkinter "$root\infra\engine\entry.py"
 if ($LASTEXITCODE) { throw "pyinstaller failed" }
 Pop-Location
+& "$work\venv\Scripts\python.exe" -I "$root\infra\engine\check_libs.py" "$work\dist\xray-engine"
+if ($LASTEXITCODE) { throw "a library the engine needs is missing" }
 
 # For the add-on: the same tar.gz layout as the Linux build (an xray-engine folder).
 tar -C "$work\dist" -czf "$out\xray-engine-windows-x86_64.tar.gz" xray-engine

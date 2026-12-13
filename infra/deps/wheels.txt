@@ -1,0 +1,10 @@
+# The slim OpenCV and PyAV wheels the engine, the server image and the Windows server install
+# (built by .github/workflows/deps.yml, release deps-v1), pinned by sha256. install_wheels.py picks
+# this platform's two.
+RELEASE=deps-v1
+av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl 7d2d9540f73d7c19e2a8cca9c9eab0cfe88a8eaf8dd5b871831ede859a25bf98
+av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl 3d584c999db4701d53975af22adcf1b99c24b663ec74ecbe8bad45e1d8e49c65
+av-19.1.0-cp312-abi3-win_amd64.whl a903426703243a8e226473c39cfd39ba20f6794b735e85c093c0b940a8da97de
+opencv_python_headless-4.14.0.94-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl 01c3021d1afdb66255346223c1462404158929f4334b2e5fb41fd26710d6b742
+opencv_python_headless-4.14.0.94-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl 16f49b42d10c2079856f271057f496a525d915edf8dfd5cde7f7377544091e7c
+opencv_python_headless-4.14.0.94-cp312-cp312-win_amd64.whl 1c244c8e626da66e6bf3e587e78226857b250d05fb2fbac1018e7fba66e2b0df

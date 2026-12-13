@@ -3,7 +3,9 @@
 Needs no secrets (no TMDb token): the cast is sent with the frame. Its one reference photo
 and a 720p frame of the same person come from the face_recognition project's examples
 (pinned tag; the frame is checked by SHA-256), so the engine's own gallery worker downloads the
-reference, embeds it, and must then name the person in the video frame.
+reference, embeds it, and must then name the person in the video frame. Then the same
+frame is served as a short MJPEG AVI over HTTP (Picture source: Video file), and the engine
+must read the frame from it with its PyAV and name the person again.
 
     python -I infra/engine/smoke_test.py path/to/xray-engine [--timeout 900]
 
@@ -14,13 +16,16 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.server
 import json
 import os
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -46,6 +51,72 @@ def call(url: str, token: str = "", body: dict | None = None, timeout: float = 6
     request = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
+
+
+def jpeg_size(jpeg: bytes) -> tuple[int, int]:
+    """Width and height from a JPEG's start-of-frame marker."""
+    at = 2
+    while at < len(jpeg):
+        marker, length = jpeg[at + 1], struct.unpack(">H", jpeg[at + 2:at + 4])[0]
+        if marker in (0xC0, 0xC1, 0xC2):
+            height, width = struct.unpack(">HH", jpeg[at + 5:at + 9])
+            return width, height
+        at += 2 + length
+    raise ValueError("no frame size in the JPEG")
+
+
+def mjpeg_avi(jpeg: bytes, frames: int, fps: int) -> bytes:
+    """An AVI of `frames` copies of one JPEG (MJPEG, every frame a keyframe, with an index)."""
+    width, height = jpeg_size(jpeg)
+
+    def chunk(fourcc: bytes, data: bytes) -> bytes:
+        return fourcc + struct.pack("<I", len(data)) + data + (b"\0" if len(data) % 2 else b"")
+
+    def riff_list(kind: bytes, fourcc: bytes, data: bytes) -> bytes:
+        return kind + struct.pack("<I", len(data) + 4) + fourcc + data
+
+    avih = struct.pack("<10I16x", 1000000 // fps, 0, 0, 0x10, frames, 0, 1, len(jpeg), width, height)
+    strh = b"vidsMJPG" + struct.pack("<IHHIIIIIIiI4h", 0, 0, 0, 0, 1, fps, 0, frames, len(jpeg), -1, 0,
+                                     0, 0, width, height)
+    strf = struct.pack("<IiiHH4sIiiII", 40, width, height, 1, 24, b"MJPG", width * height * 3, 0, 0, 0, 0)
+    header = riff_list(b"LIST", b"hdrl", chunk(b"avih", avih)
+                       + riff_list(b"LIST", b"strl", chunk(b"strh", strh) + chunk(b"strf", strf)))
+    frame = chunk(b"00dc", jpeg)
+    movi = riff_list(b"LIST", b"movi", frame * frames)
+    index = b"".join(b"00dc" + struct.pack("<III", 0x10, 4 + n * len(frame), len(jpeg)) for n in range(frames))
+    return riff_list(b"RIFF", b"AVI ", header + movi + chunk(b"idx1", index))
+
+
+def serve(data: bytes) -> http.server.ThreadingHTTPServer:
+    """The add-on's file server in miniature: GET with Range on one path."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/smoke/video.avi":
+                self.send_error(404)
+                return
+            start = 0
+            if (self.headers.get("Range") or "").startswith("bytes="):
+                start = int(self.headers["Range"][6:].split("-")[0] or 0)
+                self.send_response(206)
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, len(data) - 1, len(data)))
+            else:
+                self.send_response(200)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(data) - start))
+            self.end_headers()
+            try:
+                self.wfile.write(data[start:])
+            except OSError:
+                pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def main() -> int:
@@ -105,6 +176,24 @@ def main() -> int:
             time.sleep(3)
         if PERSON not in names:
             print("the known face was not recognised", file=sys.stderr)
+            return 1
+
+        # Picture source: Video file, through the engine's PyAV and FFmpeg.
+        server = serve(mjpeg_avi(image, frames=30, fps=10))
+        try:
+            video = dict(request, playback={"position": 2.0},
+                         video_url="http://127.0.0.1:%d/smoke/video.avi" % server.server_address[1])
+            del video["image"]
+            started = time.monotonic()
+            result = call(base + "/api/v1/xray/video", token, video, timeout=args.timeout)
+        finally:
+            server.shutdown()
+            server.server_close()
+        names = [person["actor"]["name"] for person in result["people"] if person["accepted"]]
+        print("video: people=%s source=%s frame=%s took %.1fs" % (
+            names, result.get("source"), result.get("frame"), time.monotonic() - started))
+        if result.get("source") != "file" or PERSON not in names:
+            print("the known face was not recognised in the video file", file=sys.stderr)
             return 1
         print("smoke test passed")
         return 0

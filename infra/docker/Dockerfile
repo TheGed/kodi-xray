@@ -7,7 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
 WORKDIR /opt/xray
 COPY pyproject.toml README.md LICENSE ./
 COPY backend ./backend
-RUN pip install . && useradd --system --uid 10001 --home /var/lib/xray xray \
+# OpenCV and PyAV: the engine's slim wheels (deps-v1 release, infra/deps), pinned by sha256.
+COPY infra/deps ./infra/deps
+RUN python -I infra/deps/install_wheels.py && pip install . && rm -rf infra && useradd --system --uid 10001 --home /var/lib/xray xray \
     && install -d -o xray -g xray -m 0750 /var/lib/xray
 
 # Pinned OpenCV Zoo models, verified like infra/provisioning/install-models.sh.

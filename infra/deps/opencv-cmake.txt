@@ -1,0 +1,50 @@
+# CMake options of the slim OpenCV wheel, one per line (deps.yml joins them into CMAKE_ARGS).
+# Modules: core, imgproc, imgcodecs, dnn and objdetect (FaceDetectorYN, FaceRecognizerSF),
+# with calib3d, features2d and flann that objdetect needs. Everything else is off.
+-DPYTHON3_LIMITED_API=ON
+-DBUILD_opencv_gapi=OFF
+-DBUILD_opencv_highgui=OFF
+-DBUILD_opencv_ml=OFF
+-DBUILD_opencv_photo=OFF
+-DBUILD_opencv_stitching=OFF
+-DBUILD_opencv_video=OFF
+-DBUILD_opencv_videoio=OFF
+-DBUILD_opencv_java=OFF
+-DBUILD_opencv_js=OFF
+-DBUILD_opencv_world=OFF
+-DBUILD_JAVA=OFF
+# No video reading (PyAV reads video), no AVIF, TIFF, JPEG 2000 or OpenEXR images.
+-DWITH_FFMPEG=OFF
+-DWITH_GSTREAMER=OFF
+-DWITH_V4L=OFF
+-DWITH_MSMF=OFF
+-DWITH_DSHOW=OFF
+-DWITH_OBSENSOR=OFF
+-DWITH_AVIF=OFF
+-DWITH_TIFF=OFF
+-DWITH_OPENJPEG=OFF
+-DWITH_JASPER=OFF
+-DWITH_OPENEXR=OFF
+-DBUILD_OPENEXR=OFF
+# JPEG, PNG and WebP from OpenCV's own sources (the stock wheels' libjpeg-turbo 3.1.2), so the
+# wheel needs no image libraries from the system.
+-DBUILD_JPEG=ON
+-DBUILD_PNG=ON
+-DBUILD_WEBP=ON
+-DBUILD_ZLIB=ON
+# No LAPACK/OpenBLAS, OpenCL, Eigen or tracing. IPP keeps its default (on for x86, as in the
+# stock wheels): OpenCV
+# uses it for resizing and colour conversion, so results stay the same.
+-DWITH_LAPACK=OFF
+-DWITH_OPENCL=OFF
+-DWITH_EIGEN=OFF
+-DWITH_ITT=OFF
+-DWITH_QT=OFF
+-DWITH_GTK=OFF
+-DWITH_WIN32UI=OFF
+-DWITH_VA=OFF
+-DWITH_VA_INTEL=OFF
+-DWITH_1394=OFF
+-DWITH_PROTOBUF=ON
+-DBUILD_PROTOBUF=ON
+-DOPENCV_GENERATE_PKGCONFIG=OFF

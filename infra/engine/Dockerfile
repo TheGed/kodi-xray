@@ -1,5 +1,7 @@
 # Builds the self-contained "Internal" engine for the Kodi add-on:
 # Python + OpenCV + PyAV + the two face models in one folder (no Docker needed to run).
+# OpenCV and PyAV are the slim wheels of the deps-v1 release (infra/deps): the stock ones each
+# carry a full FFmpeg.
 # Built on Debian bookworm (glibc 2.36), so it runs on newer glibc systems
 # such as LibreELEC 12/13 and current desktop Linux.
 FROM python:3.12-slim-bookworm AS build
@@ -7,8 +9,10 @@ ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY backend ./backend
-COPY infra/engine/entry.py ./entry.py
+COPY infra/deps ./infra/deps
+COPY infra/engine/entry.py infra/engine/check_libs.py ./
 RUN apt-get update && apt-get install -y --no-install-recommends binutils && rm -rf /var/lib/apt/lists/* \
+ && python -I infra/deps/install_wheels.py \
  && pip install . pyinstaller==6.*
 RUN python - <<'PY'
 import hashlib, pathlib, urllib.request
@@ -30,6 +34,7 @@ RUN pyinstaller --noconfirm --clean --onedir --name xray-engine \
       --add-data /src/models:models \
       --collect-submodules xray --collect-submodules uvicorn --collect-submodules av \
       --exclude-module tkinter entry.py \
+ && python -I check_libs.py dist/xray-engine \
  && tar -C dist -czf /xray-engine-linux-$(uname -m).tar.gz xray-engine
 
 FROM scratch

@@ -1,0 +1,138 @@
+# Builds the slim OpenCV and PyAV wheels the engine and the server image install, and puts
+# them with their sha256 files in the release deps-v1 (or the tag given). Run by hand, once
+# per new OpenCV or PyAV version (infra/deps/versions.txt), then pin the new files in
+# infra/deps/wheels.txt.
+#
+# The stock wheels each carry a full FFmpeg (OpenCV for its video reading, PyAV with encoders,
+# TLS and fonts), so the engine was 390 MB installed. These keep what the engine uses:
+# OpenCV core, imgproc, imgcodecs, dnn and objdetect; PyAV with a decode-only FFmpeg.
+name: Slim wheels
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to upload to
+        default: deps-v1
+      from_run:
+        description: Reuse the wheels of an earlier run (its id) instead of building them again
+        default: ""
+permissions:
+  contents: write
+  actions: read
+env:
+  TAG: ${{ inputs.tag || 'deps-v1' }}
+jobs:
+  linux:
+    if: inputs.from_run == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in manylinux_2_28
+        run: |
+          docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_${{ matrix.arch }} \
+            bash infra/deps/build-linux.sh /io/wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.arch }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+  windows:
+    if: inputs.from_run == ''
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: >-
+            base-devel
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-zlib
+      - name: FFmpeg (MinGW)
+        shell: msys2 {0}
+        run: bash infra/deps/build-ffmpeg.sh /c/deps/work /c/deps/ffmpeg
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Wheels (MSVC)
+        shell: pwsh
+        run: ./infra/deps/build-windows.ps1 -FFmpeg C:\deps\ffmpeg -Out wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-x86_64
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+  # Each wheel must import and do its job before anything is uploaded: OpenCV loads the
+  # face models and finds no face in a blank image; PyAV decodes a few frames.
+  check:
+    needs: [linux, windows]
+    if: ${{ !failure() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-latest
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - name: windows-x86_64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels-${{ matrix.name }}
+          path: wheelhouse
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Install and check
+        shell: bash
+        run: |
+          python -m pip install -q wheelhouse/*.whl
+          python -I infra/deps/check_wheels.py
+  release:
+    needs: check
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: wheelhouse
+          merge-multiple: true
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - run: |
+          cd wheelhouse
+          for f in *.whl; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Slim OpenCV and PyAV wheels (${{ env.TAG }})
+          make_latest: false
+          body: |
+            OpenCV and PyAV wheels for Python 3.12 that the X-Ray engine and server image install
+            (built by the "Slim wheels" workflow). OpenCV keeps core, imgproc, imgcodecs, dnn and
+            objdetect; PyAV is linked against an FFmpeg that only decodes and reads files and http.
+          files: |
+            wheelhouse/*.whl
+            wheelhouse/*.whl.sha256

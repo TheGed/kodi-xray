@@ -1,0 +1,13 @@
+# Sources of the slim OpenCV and PyAV wheels (deps.yml). KEY=VALUE, read by bash and PowerShell.
+# The wheels keep the upstream names and versions, so pyproject's ranges accept them.
+OPENCV_VERSION=4.14.0.94
+OPENCV_SDIST_SHA256=4afa2ea1214453648be88259f035712454faa9039b686de7753569ba8eec1577
+AV_VERSION=19.1.0
+AV_SDIST_SHA256=ad3b5d28670c1fe1ea8d4754f723ed9a05748fc882ff1af41455c9c76e6262b8
+# The FFmpeg that the stock av 19.1.0 wheels carry, and their dav1d.
+FFMPEG_VERSION=9.1
+FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+DAV1D_VERSION=1.5.5
+DAV1D_SHA256=afc5378daba30eafd11d7b4f0ec863270d7b175f38393a2e1e0ff76f3a45c8b9
+NASM_VERSION=3.02
+NASM_SHA256=87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d

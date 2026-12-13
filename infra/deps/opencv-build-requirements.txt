@@ -1,0 +1,9 @@
+# Build tools of the OpenCV wheel (installed before it, built without isolation): what
+# opencv-python 4.14 asks for, with scikit-build below 1.0 (December 2026), which dropped the
+# API its setup.py uses.
+scikit-build<1
+setuptools<70
+numpy==2.0.2
+packaging
+cmake<4
+wheel

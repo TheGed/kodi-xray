@@ -72,19 +72,13 @@ def frame_from_url(url: str, position: float) -> np.ndarray:
     """One BGR frame at `position` seconds: the frame shown at that moment, i.e. the last
     frame whose timestamp is not after it.
 
-    PyAV when it is installed: it seeks once to the keyframe before the position and decodes
-    from there, about four times faster on a 4K HEVC remux than OpenCV, whose seek goes back
-    further and decodes more (0.9 s against 3.5-4.9 s on two cores of an i5-7200U,
-    2026-12-13). Both pick the same frame. OpenCV's own FFmpeg otherwise."""
+    PyAV seeks once to the keyframe before the position and decodes from there: about four
+    times faster on a 4K HEVC remux than OpenCV's video reading, whose seek went back further
+    and decoded more (0.9 s against 3.5-4.9 s on two cores of an i5-7200U, 2026-12-13). The
+    engine's OpenCV is built without video reading (engine 19)."""
     started = time.monotonic()
-    try:
-        import av  # noqa: F401
-    except ImportError:
-        image = _frame_with_opencv(url, position)
-        logger.info("video frame read with OpenCV in %.2f s", time.monotonic() - started)
-        return image
     image = _frame_with_pyav(url, position)
-    logger.info("video frame read with PyAV in %.2f s", time.monotonic() - started)
+    logger.info("video frame read in %.2f s", time.monotonic() - started)
     return image
 
 
@@ -165,29 +159,6 @@ def _read_with_pyav(url: str, position: float, skip_nonref: bool) -> np.ndarray:
         return image
     finally:
         container.close()
-
-
-def _frame_with_opencv(url: str, position: float) -> np.ndarray:
-    import cv2
-
-    params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, OPEN_TIMEOUT_MS, cv2.CAP_PROP_READ_TIMEOUT_MSEC, READ_TIMEOUT_MS]
-    capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
-    try:
-        if not capture.isOpened():
-            raise VideoReadError("the video could not be opened from Kodi")
-        if position > 0 and not capture.set(cv2.CAP_PROP_POS_MSEC, position * 1000.0):
-            raise VideoReadError("the video could not be wound to this position")
-        ok, frame = capture.read()
-        if not ok or frame is None or frame.size == 0:
-            raise VideoReadError("no picture could be read at this position")
-        # A seek that silently failed reads on from where the stream was (the film's start):
-        # never analysed, nor cached, as this moment (review #11). Keyframes and timestamps are
-        # never this far apart.
-        if position >= SEEK_SLACK_SEC and capture.get(cv2.CAP_PROP_POS_MSEC) < (position - SEEK_SLACK_SEC) * 1000.0:
-            raise VideoReadError("the video could not be wound to this position")
-        return frame
-    finally:
-        capture.release()
 
 
 def decoded_color(image: np.ndarray, color: str) -> np.ndarray:

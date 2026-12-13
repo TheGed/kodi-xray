@@ -17,14 +17,21 @@ FPS = 10
 
 @pytest.fixture(scope="module")
 def video(tmp_path_factory):
-    """8 s at 10 fps; frame n is filled with grey level 20 + 2n, so a frame tells its time."""
-    import cv2
+    """8 s at 10 fps; frame n is filled with grey level 20 + 2n, so a frame tells its time.
+    Written with the development PyAV (the engine's own FFmpeg has no encoders)."""
+    import av
 
     path = tmp_path_factory.mktemp("video") / "film.avi"
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), FPS, (320, 240))
-    for n in range(8 * FPS):
-        writer.write(np.full((240, 320, 3), 20 + 2 * n, dtype=np.uint8))
-    writer.release()
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("mjpeg", rate=FPS)
+        stream.width, stream.height, stream.pix_fmt = 320, 240, "yuvj420p"
+        for n in range(8 * FPS):
+            frame = av.VideoFrame.from_ndarray(np.full((240, 320, 3), 20 + 2 * n, dtype=np.uint8), format="bgr24")
+            frame.pts = n
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
     return path
 
 
@@ -71,14 +78,10 @@ def level(frame):
     return float(frame.mean())
 
 
-READERS = [stream_module._frame_with_opencv, stream_module._frame_with_pyav]
-
-
-@pytest.mark.parametrize("read", READERS, ids=["opencv", "pyav"])
-def test_frame_at_the_paused_position(served, read):
+def test_frame_at_the_paused_position(served):
     url, _seen = served
     for seconds in (0.0, 2.0, 5.5):
-        frame = read(url, seconds)
+        frame = frame_from_url(url, seconds)
         assert frame.shape == (240, 320, 3)
         assert abs(level(frame) - (20 + 2 * round(seconds * FPS))) < 3  # the right frame
 
@@ -89,29 +92,6 @@ def test_pyav_reads_the_frame_on_screen_at_that_moment(served, seconds, shown):
     position to whole milliseconds), never the next one."""
     url, _seen = served
     assert abs(level(stream_module._frame_with_pyav(url, seconds)) - (20 + 2 * shown)) < 3
-
-
-def test_pyav_is_used_when_installed(served, monkeypatch):
-    url, _seen = served
-    used = []
-    monkeypatch.setattr(stream_module, "_frame_with_pyav", lambda *a: used.append(a) or np.zeros((2, 2, 3), np.uint8))
-    frame_from_url(url, 1.0)
-    assert used == [(url, 1.0)]
-
-
-def test_without_pyav_opencv_reads_the_frame(served, monkeypatch):
-    import builtins
-
-    real_import = builtins.__import__
-
-    def no_av(name, *args, **kwargs):
-        if name == "av":
-            raise ImportError(name)
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", no_av)
-    url, _seen = served
-    assert abs(level(frame_from_url(url, 2.0)) - 60) < 3
 
 
 def test_pyav_unreadable_video_is_a_read_error(served):
@@ -214,45 +194,6 @@ def test_switching_the_picture_source_reads_the_frame_again(tmp_path, served):
     hdr.color = "hdr"  # another colour handling is another picture
     assert analyzer.analyze_video(hdr)["cache_hit"] is False
     assert analyzer.analyze_video(request(url))["cache_hit"] is True
-
-
-class Capture:
-    """cv2.VideoCapture whose seek did not happen: it reads on from the start."""
-    def __init__(self, set_ok, pos_ms):
-        self.set_ok, self.pos_ms = set_ok, pos_ms
-
-    def isOpened(self):
-        return True
-
-    def set(self, *_):
-        return self.set_ok
-
-    def read(self):
-        return True, np.zeros((24, 32, 3), np.uint8)
-
-    def get(self, _prop):
-        return self.pos_ms
-
-    def release(self):
-        pass
-
-
-@pytest.mark.parametrize("set_ok,pos_ms", [(False, 2_550_000.0), (True, 40.0)])
-def test_a_failed_seek_is_a_read_error_not_the_wrong_frame(monkeypatch, set_ok, pos_ms):
-    """Review #11: VideoCapture.set's answer was ignored; a source that can't seek gave the
-    film's first frame for 42:30, and that was analysed and cached as 42:30."""
-    import cv2
-
-    monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(set_ok, pos_ms))
-    with pytest.raises(VideoReadError):
-        stream_module._frame_with_opencv("http://127.0.0.1:1/token/video", 2550.0)
-
-
-def test_a_seek_that_lands_near_the_position_is_fine(monkeypatch):
-    import cv2
-
-    monkeypatch.setattr(cv2, "VideoCapture", lambda *_a: Capture(True, 2_548_000.0))
-    assert stream_module._frame_with_opencv("http://127.0.0.1:1/token/video", 2550.0).shape == (24, 32, 3)
 
 
 def test_answers_saved_before_engine_18_are_never_served():
