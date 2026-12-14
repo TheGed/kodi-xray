@@ -6,15 +6,14 @@ engine, server) and walks the user through the next step; otherwise it is
 """
 import json
 import os
-import urllib.error
 import urllib.request
 
 import xbmc
 import xbmcaddon
 import xbmcgui
 
-from .engine import MONITOR, default_engine_path, engine_asset, internal_supported
-from . import maintenance, updates
+from .engine import MONITOR, default_engine_path, engine_asset, engine_version_number, internal_supported
+from . import external_engine, maintenance, updates
 from .keymap import current_key
 
 HELP = (
@@ -24,16 +23,16 @@ HELP = (
     "All Cast shows the whole cast in billing order. For an episode it is Episode Cast, and Whole "
     "Series lists everyone in the show (press Up from the first row to switch).\n\n"
     "The panel has two styles: Cards (a strip of cards) and Faces (a card next to each face). "
-    "The Style button or Menu (C on a keyboard) switches between them. The Score button turns the match "
-    "score on or off; percent or statistics is chosen in Settings.\n\n"
+    "The Style button or Menu (C on a keyboard) switches between them. Match details shows or hides "
+    "the score and labels together. Choose the score format in Settings.\n\n"
     "While the panel is open, F1, F2 and F3 (or the red, green and yellow buttons on a remote) "
-    "work the buttons next to X-RAY: the cast list, Style and Score; in the cast list they switch "
+    "work the buttons next to X-RAY: the cast list, Style and Match details. In the cast list they switch "
     "between Episode Cast and Whole Series.\n\n"
     "The first time you open a title, X-Ray fetches the cast and their photos. The main actors are "
     "ready after a few seconds; a whole film cast takes about a minute. Press X-Ray earlier and a bar "
     "shows the progress.\n\n"
-    "The score shows how similar the face is to the actor\u2019s photos. \u201cPossible\u201d (in amber) means "
-    "it looks most like that cast member, but not enough to be sure.\n\n"
+    "The score shows how similar the face is to the actor\u2019s photos. Labels above the name explain "
+    "why a match is uncertain. Older engines show \u201cPossible\u201d instead.\n\n"
     "Frames are checked on this device or on your own server. Nothing is sent to a cloud service."
 )
 
@@ -52,27 +51,11 @@ def _health(url):
     return (checks.get("model") or {}).get("ready") is not False and checks.get("db") is not False
 
 
-def _token_rejected(url, token):
-    """True when the server refuses the token (/api/v1/ping needs it; /health does not)."""
-    request = urllib.request.Request(url.rstrip("/") + "/api/v1/ping",
-                                     headers={"Authorization": "Bearer " + token, "User-Agent": "Kodi-XRay/0.1"})
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *_args, **_kwargs):
-            return None  # the token never follows a redirect to another host
-
-    try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=2):
-            return False
-    except urllib.error.HTTPError as exc:
-        return exc.code in (401, 403)  # 404: an older server without /ping, so the token can't be checked
-    except Exception:
-        return False
-
-
-def check(addon):
-    """Return (step, text): step is None when ready, else what to do next."""
+def check(addon, server=None):
+    """Check local setup and show the external server's last observed connection."""
     mode = addon.getSetting("engine_mode") or "internal"
-    if xbmcgui.Window(10000).getProperty("XRay.Downloading") == "true":
+    home = xbmcgui.Window(10000)
+    if home.getProperty("XRay.Downloading") == "true":
         return "starting", "Downloading the face engine\u2026"
     if mode == "internal" and not internal_supported():
         return "server", "On Android, choose External engine (your home server)."
@@ -85,12 +68,13 @@ def check(addon):
         if not os.path.isfile(path):
             return ("engine", "Download the face engine (about 110 MB).") if engine_asset() else (
                 "server", "No engine for this device yet: choose External engine (your home server).")
-        health = _health("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789))
-        if health is None and xbmcgui.Window(10000).getProperty("XRay.EngineIdle") == "true":
+        if home.getProperty("XRay.EngineIdle") == "true":
             # 1.2.0: stopped while nothing plays. Its models were checked when it last ran.
-            health = xbmcgui.Window(10000).getProperty("XRay.EngineModels") != "missing"
+            health = home.getProperty("XRay.EngineModels") != "missing"
             if health:
                 return None, "Ready \u00b7 Internal engine (this device). It starts when you play a video."
+        else:
+            health = _health("http://127.0.0.1:{}".format(addon.getSetting("engine_port") or 8789))
         if health:
             return None, "Ready \u00b7 Internal engine (this device)."
         if health is False:
@@ -99,17 +83,46 @@ def check(addon):
     url = (addon.getSetting("backend_url") or "").strip()
     if not url:
         return "server", "Enter your server address."
-    health = _health(url)
-    if health is None:
-        return "server", "Can\u2019t reach your X-Ray server. Check the server address."
-    if health is False:
-        return "server", "Your X-Ray server can\u2019t recognise faces yet: its face models are missing."
     token = addon.getSetting("api_token")
     if not token or token == "__not_configured__":
         return "server", "Enter your server\u2019s access token in Settings."
-    if _token_rejected(url, token):
-        return "server", "Server found, but the access token is wrong."
-    return None, "Ready \u00b7 External engine (your home server)."
+    connection = (external_engine.snapshot(url) if server is None else server).get("connection")
+    if connection == "unavailable":
+        return "server", "Couldn\u2019t reach your X-Ray server during playback. Check the server address."
+    if connection == "token":
+        return "server", "The server rejected the access token during playback."
+    text = "External engine (your home server)."
+    if connection is None:
+        return None, text + " Connection checked during playback."
+    return None, text + " Last connection succeeded."
+
+
+def version_summary(addon, server):
+    addon_text = "Add-on {}".format(addon.getAddonInfo("version"))
+    offered = None
+    if (addon.getSetting("engine_mode") or "internal") == "internal":
+        custom_path = addon.getSetting("engine_path")
+        if not os.path.isfile(custom_path or default_engine_path()):
+            engine_text = "Internal engine not installed"
+        else:
+            version = engine_version_number(custom_path)
+            engine_text = "Internal engine {}".format(version) if version else "Internal engine version not reported"
+    else:
+        version = server.get("version")
+        connection = server.get("connection")
+        if connection == "unavailable":
+            engine_text = "External engine unavailable"
+        elif type(version) is int and 1 <= version <= 999999:
+            engine_text = "External engine {}".format(version)
+            offered = external_engine.newer_offer(server)
+        elif connection == "connected":
+            engine_text = "External engine version not reported"
+        else:
+            engine_text = "External engine version not checked"
+    summary = "{} \u00b7 {}".format(addon_text, engine_text)
+    if offered:
+        summary += "\nExternal engine {} available".format(offered)
+    return summary
 
 
 def ask_key(addon):
@@ -159,7 +172,7 @@ def wait_for_engine_download(start=0.6, step=100):
 MENU_ROWS = 5  # Estuary's select dialog shows five detailed rows (630 px list, 125 px rows): no scrolling
 
 
-def menu_rows(step, status, key, storage, version):
+def menu_rows(step, status, key, storage, versions):
     """The start page rows (owner, 2026-12-12: no scrolling). The X-Ray button is set in
     Settings \u2192 Playback; the help row says which button it is."""
     return [
@@ -168,7 +181,7 @@ def menu_rows(step, status, key, storage, version):
          else "Set your X-Ray button in Settings \u2192 Playback."),
         ("settings", "Settings", "Change recognition, controls or the panel."),
         ("storage", "Storage", storage),
-        ("updates", "Check for Updates and See Changelog", "Installed {} \u00b7 Kodi installs updates.".format(version)),
+        ("updates", "Check for Updates and See Changelog", versions),
     ]
 
 
@@ -176,9 +189,10 @@ def show():
     while True:
         addon = xbmcaddon.Addon()
         icon = addon.getAddonInfo("icon")
-        step, status = check(addon)
+        server = external_engine.snapshot(addon.getSetting("backend_url")) if addon.getSetting("engine_mode") == "external" else {}
+        step, status = check(addon, server)
         key = current_key()
-        rows = menu_rows(step, status, key, maintenance.summary(), addon.getAddonInfo("version"))
+        rows = menu_rows(step, status, key, maintenance.summary(), version_summary(addon, server))
         items = []
         for _id, label, label2 in rows:
             item = xbmcgui.ListItem(label, label2)

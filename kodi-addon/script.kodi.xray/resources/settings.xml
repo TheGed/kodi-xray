@@ -99,6 +99,12 @@
         </setting>
       </group>
       <group id="3" label="32162">
+        <setting id="diagnostics" type="action" label="32172" help="32173">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,diagnostics)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>false</close></control>
+        </setting>
         <setting id="debug_logging" type="boolean" label="32033" help="32105"><level>1</level><default>false</default><control type="toggle"/></setting>
       </group>
       <group id="4" label="32093">
@@ -239,6 +245,14 @@
       </group>
       <group id="3" label="32160">
         <setting id="show_score" type="boolean" label="32135" help="32136"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="match_details_show" type="string" label="32167" help="32168">
+          <level>0</level>
+          <default>both</default>
+          <constraints>
+            <options><option label="32169">both</option><option label="32170">score</option><option label="32171">labels</option></options>
+          </constraints>
+          <control type="list" format="string"/>
+        </setting>
         <setting id="match_score" type="string" label="32112" help="32113">
           <level>0</level>
           <default>percentage</default>

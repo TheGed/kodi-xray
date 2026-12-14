@@ -263,12 +263,12 @@ msgid "Match score format"
 msgstr "Match score format"
 
 msgctxt "#32113"
-msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor). The Score button on the panel turns the score on or off."
-msgstr "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor). The Score button on the panel turns the score on or off."
+msgid "Show the score as a percentage or as statistics (similarity and the gap to the next actor). Match details controls visibility."
+msgstr "Show the score as a percentage or as statistics (similarity and the gap to the next actor). Match details controls visibility."
 
 msgctxt "#32114"
-msgid "Percent"
-msgstr "Percent"
+msgid "Percentage"
+msgstr "Percentage"
 
 msgctxt "#32115"
 msgid "Statistics"
@@ -307,16 +307,16 @@ msgid "Choose panel style button"
 msgstr "Choose panel style button"
 
 msgctxt "#32124"
-msgid "Current match score button"
-msgstr "Current match score button"
+msgid "Current Match details button"
+msgstr "Current Match details button"
 
 msgctxt "#32125"
-msgid "Changes the match score while X-Ray is open. The Score button on the panel always works too."
-msgstr "Changes the match score while X-Ray is open. The Score button on the panel always works too."
+msgid "Choose another button to switch Match details on or off. F3 and the yellow button still work."
+msgstr "Choose another button to switch Match details on or off. F3 and the yellow button still work."
 
 msgctxt "#32126"
-msgid "Choose match score button"
-msgstr "Choose match score button"
+msgid "Choose Match details button"
+msgstr "Choose Match details button"
 
 msgctxt "#32127"
 msgid "Panel opacity"
@@ -351,12 +351,12 @@ msgid "Pine Shadow"
 msgstr "Pine Shadow"
 
 msgctxt "#32135"
-msgid "Show match score"
-msgstr "Show match score"
+msgid "Match details"
+msgstr "Match details"
 
 msgctxt "#32136"
-msgid "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
-msgstr "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
+msgid "Turn match details on or off. Press F3 or the yellow button while the panel is open to switch this setting."
+msgstr "Turn match details on or off. Press F3 or the yellow button while the panel is open to switch this setting."
 
 msgctxt "#32139"
 msgid "Clear saved data"
@@ -469,3 +469,31 @@ msgstr "Cache size on the server (MB)"
 msgctxt "#32166"
 msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
 msgstr "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
+
+msgctxt "#32167"
+msgid "Show"
+msgstr "Show"
+
+msgctxt "#32168"
+msgid "Choose which information appears on the cards when Match details is on."
+msgstr "Choose which information appears on the cards when Match details is on."
+
+msgctxt "#32169"
+msgid "Score and labels"
+msgstr "Score and labels"
+
+msgctxt "#32170"
+msgid "Score only"
+msgstr "Score only"
+
+msgctxt "#32171"
+msgid "Labels only"
+msgstr "Labels only"
+
+msgctxt "#32172"
+msgid "Diagnostics"
+msgstr "Diagnostics"
+
+msgctxt "#32173"
+msgid "View versions, connection, cache and analysis times."
+msgstr "View versions, connection, cache and analysis times."

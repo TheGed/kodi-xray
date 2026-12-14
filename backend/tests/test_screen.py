@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import sqlite3
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -249,6 +250,39 @@ def test_frame_endpoint_and_session_start_without_file(client, caplog):
     assert SECRET not in everything
 
 
+def test_session_start_reports_the_packaged_server_version_only_on_authentication(client, monkeypatch):
+    from xray.api import app as app_module
+
+    http, _ = client
+    monkeypatch.setenv("XRAY_DOCKER_ENGINE_RELEASE", "engine-v22")
+    app_module.external_engine.cache_clear()
+    payload = {"client_id": "cb1", "media": {"title": "Test", "unique_ids": {"tmdb": "238"}}}
+    try:
+        assert http.post("/api/v1/session/start", json=payload).status_code == 401
+        response = http.post("/api/v1/session/start", headers=AUTH, json=payload)
+        assert response.status_code == 202
+        assert response.json()["external_engine"] == {"version": 22, "distribution": "docker"}
+    finally:
+        app_module.external_engine.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows runtime reads the installer marker")
+def test_windows_runtime_reports_the_version_next_to_the_running_binary(tmp_path, monkeypatch):
+    from xray.api import app as app_module
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "xray-engine.exe"))
+    monkeypatch.setenv("XRAY_DOCKER_ENGINE_RELEASE", "engine-v99")
+    app_module.external_engine.cache_clear()
+    try:
+        assert app_module.external_engine() is None
+        (tmp_path / "server-engine-release.txt").write_text("engine-v22\n", encoding="ascii")
+        app_module.external_engine.cache_clear()
+        assert app_module.external_engine() == {"version": 22, "distribution": "windows"}
+    finally:
+        app_module.external_engine.cache_clear()
+
+
 def test_ping_needs_the_token_and_counts_as_activity(client):
     import xray.api.app as app_module
 
@@ -450,6 +484,7 @@ def test_low_score_face_is_returned_as_possible_match(tmp_path):
     result = analyzer.analyze_frame(request, png())
     assert [p["actor"]["name"] for p in result["people"]] == ["Marlon Brando"]
     assert result["people"][0]["accepted"] is False
+    assert result["people"][0]["match_reasons"] == ["low_similarity"]
     assert abs(result["people"][0]["similarity"] - 0.3) < 0.01
     assert result["unknown_faces"] == 0
 
@@ -475,6 +510,86 @@ def test_small_face_is_only_a_possible_match(tmp_path):
     result = analyzer.analyze_frame(request, png())
     assert [p["actor"]["name"] for p in result["people"]] == ["Marlon Brando"]
     assert result["people"][0]["accepted"] is False
+    assert result["people"][0]["match_reasons"] == ["small_region"]
+
+
+@pytest.mark.parametrize("best, second, size, expected", [
+    (0.5, 0.375, 80, []),  # equal to all three thresholds
+    (0.5, 0.4, 80, ["close_candidates"]),
+    (0.49999, 0.1, 81, ["small_region", "low_similarity"]),  # rounds to 0.5
+    (0.4, 0.38, 81, ["small_region", "low_similarity", "close_candidates"]),
+])
+def test_match_reasons_follow_unrounded_active_checks(tmp_path, best, second, size, expected):
+    from xray.api.schemas import PersonResponse
+
+    settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    two_actors(database, media_id, best, second)
+    settings.recognition.match_threshold = 0.5
+    settings.recognition.match_margin = 0.125
+    settings.recognition.confident_face_pixels = size
+    result = analyzer.analyze_frame(request, png())
+    person = PersonResponse.model_validate(result["people"][0])
+    assert person.match_reasons == expected
+    assert person.accepted == (not expected)
+    cached = analyzer.analyze_frame(request, png())
+    assert cached["cache_hit"]
+    assert PersonResponse.model_validate(cached["people"][0]).match_reasons == expected
+
+
+def test_only_legacy_possible_results_need_a_fresh_analysis(tmp_path):
+    settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    settings.recognition.confident_face_pixels = 90
+    result = analyzer.analyze_frame(request, png())
+    del result["people"][0]["match_reasons"]
+    with database.connect() as connection:
+        connection.execute("UPDATE analyses SET response_json=?", (json.dumps(result),))
+    fresh = analyzer.analyze_frame(request, png())
+    assert not fresh["cache_hit"] and fresh["people"][0]["match_reasons"] == ["small_region"]
+    assert analyzer.analyze_frame(request, png())["cache_hit"]
+
+
+def test_no_close_candidates_without_a_runner_up(tmp_path):
+    settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    person = database.upsert_person("tmdb:3084", "Marlon Brando")
+    database.set_roles(media_id, person, ["Don Vito Corleone"])
+    database.add_embedding(person, np.asarray([0.6, 0.8], dtype=np.float32), "test-model", "1", "t", 1.0)
+    settings.recognition.match_margin = 1.9
+    result = analyzer.analyze_frame(request, png())
+    assert result["people"][0]["accepted"] is False
+    assert result["people"][0]["match_reasons"] == []
+    assert analyzer.analyze_frame(request, png())["cache_hit"]
+
+
+@pytest.mark.parametrize("short_side, similarity, expected", [
+    (32.4, 0.488, ["small_region"]),
+    (41.4, 0.55, ["small_region"]),
+    (42.4, 0.39, []),
+])
+def test_both_picture_sources_use_the_same_size_check(tmp_path, monkeypatch, short_side, similarity, expected):
+    from xray.api.schemas import VideoXRayRequest
+    from xray.media import stream
+
+    settings, database, analyzer = build(tmp_path)
+    settings.recognition.match_threshold = 0.36
+    settings.recognition.confident_face_pixels = 42
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    two_actors(database, media_id, similarity, 0.1)
+    face = replace(analyzer.recognizer.detect(None)[0], bbox=(100.0, 50.0, short_side, 100.0))
+    monkeypatch.setattr(analyzer.recognizer, "detect", lambda *a, **kw: [face])
+    monkeypatch.setattr(stream, "frame_from_url", lambda *a: np.zeros((360, 640, 3), dtype=np.uint8))
+    video = VideoXRayRequest(client_id=request.client_id, media=request.media, playback=request.playback,
+                             video_url="http://127.0.0.1:8000/example")
+    for result in (analyzer.analyze_frame(request, png()), analyzer.analyze_video(video)):
+        assert result["people"][0].get("match_reasons", []) == expected
+        assert result["people"][0]["accepted"] == (not expected)
 
 
 @pytest.mark.parametrize(

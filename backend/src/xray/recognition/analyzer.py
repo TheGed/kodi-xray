@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hmac
 import logging
+import secrets
 import shutil
 import time
 from dataclasses import replace
@@ -42,6 +44,7 @@ class SceneAnalyzer:
         self.extractor = extractor
         self.recognizer = recognizer
         self.metadata = metadata
+        self._video_share_key = secrets.token_bytes(32)
 
     @property
     def _cache_id(self) -> str:
@@ -180,17 +183,32 @@ class SceneAnalyzer:
         )
 
     def analyze_video(self, request: VideoXRayRequest) -> dict[str, Any]:
-        """Picture source: Video file. The frame is read from the add-on's file server only
-        when it is not already in the cache (an X-Ray at the same moment reads nothing)."""
+        """Picture source: Video file. Only reuse an exact time on the same video share."""
         from xray.media.stream import decoded_color, frame_from_url
 
+        # After 1.2.1 (Form 5): two cuts of a movie can show different people at
+        # the same time. Even the first Video file add-on gives each share a
+        # random URL. Keep only a keyed digest, unusable after an engine restart.
+        share = hmac.digest(self._video_share_key, request.video_url.encode(), "sha256").hex()
         return self._analyze_image(
             request,
             lambda: decoded_color(frame_from_url(request.video_url, request.playback.position), request.color),
             "file",
+            video_share=share,
         )
 
-    def _analyze_image(self, request: XRayRequest, load_frame, source: str) -> dict[str, Any]:
+    def _analyze_image(
+        self, request: XRayRequest, load_frame, source: str, *, video_share: str | None = None
+    ) -> dict[str, Any]:
+        try:
+            return self._analyze_picture(request, load_frame, source, video_share=video_share)
+        except Exception:
+            progress.discard(getattr(request, "progress_id", None))
+            raise
+
+    def _analyze_picture(
+        self, request: XRayRequest, load_frame, source: str, *, video_share: str | None = None
+    ) -> dict[str, Any]:
         started = time.monotonic()
         media_id, media_key = self.register_screen_media(request.media)
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
@@ -202,6 +220,12 @@ class SceneAnalyzer:
         cache_id = self._picture_cache_id(source, getattr(request, "color", "sdr"))
         cacheable = not queued and getattr(request, "use_cache", True)
         cached = self.database.get_cached(media_id, bucket, cache_id) if cacheable else None
+        if cached and video_share is not None and cached.pop("_video_share", None) != video_share:
+            cached = None  # Also covers legacy rows with no share.
+        # After 1.2.1: refresh only a legacy Possible result missing the checks.
+        # Reuse all other exact frames, including a deliberate empty reason list.
+        if cached and any(p.get("accepted") is False and "match_reasons" not in p for p in cached.get("people", [])):
+            cached = None
         crew = self.crew_for(media_id, request.media)
         scope = self.database.cast_scope_by_id(media_id)
         pid, kind = getattr(request, "progress_id", None), "file" if source == "file" else "screen"
@@ -226,10 +250,20 @@ class SceneAnalyzer:
         people = []
         unknown_boxes: list[dict[str, float]] = []
         faces = list(self._frame_faces(frame))
-        progress.report(pid, kind, "matching", 0, len(faces))
+        # Form 1: the same upright coordinates as the final answer. The
+        # transient progress entry never gets identities, crops or weak hits.
+        boxes = []
+        if pid:
+            for face, view, _ in faces:
+                if face.detector_confidence >= rec.detector_threshold:
+                    boxes.append(self._box(view, frame.shape))
+                    if len(boxes) == progress.MAX_BOXES:
+                        break
+        geometry = dict(pending_boxes=boxes, frame={"width": frame.shape[1], "height": frame.shape[0]}, source=source)
+        progress.report(pid, kind, "matching", 0, len(faces), **geometry)
         for index, (face, view, image) in enumerate(faces):
             vector = self.recognizer.embed(self.recognizer.align(image, face))
-            progress.report(pid, kind, "matching", index + 1, len(faces))
+            progress.report(pid, kind, "matching", index + 1, len(faces), **geometry)
             match = match_embedding(vector, gallery, rec.match_threshold, rec.match_margin)
             weak = face.detector_confidence < rec.detector_threshold
             logger.info(
@@ -250,7 +284,18 @@ class SceneAnalyzer:
                     match.candidate_person, match.best, match.second, match.margin, False,
                     match.candidate, match.candidate_person,
                 )
-                people.append(self._person(view, possible, frame.shape))
+                # A1 (owner): report each failed check before rounding. An old engine's
+                # similarity alone cannot tell the add-on why a match is uncertain.
+                person = self._person(view, possible, frame.shape)
+                reasons = []
+                if small:
+                    reasons.append("small_region")
+                if match.best < rec.match_threshold:
+                    reasons.append("low_similarity")
+                if match.second > -1.0 and match.margin < rec.match_margin:
+                    reasons.append("close_candidates")
+                person["match_reasons"] = reasons
+                people.append(person)
             else:
                 unknown_boxes.append(self._box(view, frame.shape))
         people.sort(key=lambda person: (not person["accepted"], -person["similarity"]))
@@ -268,7 +313,7 @@ class SceneAnalyzer:
         unknown = len(unknown_boxes)
         response = self._store_response(
             request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
-            store=cacheable, cache_id=cache_id,
+            store=cacheable, cache_id=cache_id, video_share=video_share,
         )
         response["source"] = source
         response["crew"] = crew
@@ -400,6 +445,7 @@ class SceneAnalyzer:
         unknown_boxes: list[dict[str, float]] | None = None,
         store: bool = True,
         cache_id: str | None = None,
+        video_share: str | None = None,
     ) -> dict[str, Any]:
         latency = round((time.monotonic() - started) * 1000, 2)
         response = {
@@ -413,12 +459,15 @@ class SceneAnalyzer:
             "latency_ms": latency,
         }
         if store:
+            # Keep the existing bucket and replace its row across playbacks.
+            # The share belongs only in the cached copy, never in the API result.
+            stored = dict(response, _video_share=video_share) if video_share is not None else response
             self.database.put_analysis(
                 media_id,
                 request.playback.position,
                 bucket,
                 cache_id or self._cache_id,
-                response,
+                stored,
                 latency,
             )
         return response

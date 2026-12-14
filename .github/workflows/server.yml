@@ -27,6 +27,7 @@ jobs:
         with:
           name: Kodi X-Ray Server for Windows ${{ github.ref_name }}
           make_latest: true
+          fail_on_unmatched_files: true
           body: |
             **KodiXRayServerSetup.exe** runs the X-Ray face engine on a Windows 10/11 PC for the Kodi devices
             on your home network (Android TV, Fire TV, Shield, Apple TV, other Kodi boxes).
@@ -34,3 +35,4 @@ jobs:
           files: |
             out/KodiXRayServerSetup.exe
             out/KodiXRayServerSetup.exe.sha256
+            out/windows-engine-v*.txt

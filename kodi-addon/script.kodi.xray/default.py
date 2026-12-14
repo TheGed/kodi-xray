@@ -21,6 +21,10 @@ if __name__ == "__main__":
         from resources.lib.controller import run_manual
 
         run_manual()
+    elif len(sys.argv) > 1 and sys.argv[1] == "diagnostics":
+        from resources.lib.diagnostics import show
+
+        show()
     else:
         import xbmc
         import xbmcaddon

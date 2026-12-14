@@ -1,8 +1,10 @@
 # Screenshot-mode backend: no media mounts and no ffmpeg needed.
 FROM python:3.12-slim
 
+ARG XRAY_DOCKER_ENGINE_RELEASE
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
-    XRAY_CONFIG=/etc/xray/xray.yaml XRAY_WORKER_IN_ENGINE=1
+    XRAY_CONFIG=/etc/xray/xray.yaml XRAY_WORKER_IN_ENGINE=1 \
+    XRAY_DOCKER_ENGINE_RELEASE=${XRAY_DOCKER_ENGINE_RELEASE}
 
 WORKDIR /opt/xray
 COPY pyproject.toml README.md LICENSE ./

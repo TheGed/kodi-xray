@@ -166,13 +166,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.2.1** | Through the Kodi X-Ray Repository |
-| Face engine and Docker image | **21** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **11** | **Check for Kodi X-Ray Server Updates** in the Start menu |
+| Kodi add-on | **1.2.2** | Through the Kodi X-Ray Repository |
+| Face engine and Docker image | **22** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **12** | **Check for Kodi X-Ray Server Updates** in the Start menu |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**In 1.2.1**, Video file checks the exact pause time before reusing a saved result. If a TV show's guest cast arrives late, X-Ray can finish matching faces without another press. Choose **Show Now** to see the matches already available. [Full changelog](CHANGELOG.md).
+**In 1.2.2**, X-Ray shows the first matches while it checks the remaining faces. New cards appear in the same panel. Open **Settings → Setup → Troubleshooting → Diagnostics** to see the last analysis times. [Full changelog](CHANGELOG.md).
 
 ## Privacy
 

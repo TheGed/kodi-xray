@@ -15,7 +15,7 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
-from . import space
+from . import diagnostics, external_engine, space
 from .api import ApiError, XRayApi, close_all
 from .keymap import current_key, install_default_key, set_panel_keys, sync_key_name
 from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
@@ -35,6 +35,7 @@ from .kodi import (
     playback_position,
 )
 from .overlay import create_overlay
+from .result_motion import MAX_SWEEPS, pending_faces
 from .theme import load_adapter
 
 
@@ -52,6 +53,9 @@ class Controller:
         self.addon = xbmcaddon.Addon()
         self.client_id = self._client_id()
         self.generation = 0
+        self._finished_generation = None
+        self._analysing = None
+        self._analysis_requested = None
         self._panel_keys = None  # unknown at start: the first tick removes a keymap left behind
         self._reload_keys_at = time.monotonic() + 10
         self.playback_generation = 0  # one per playback: session results of an earlier one are ignored
@@ -78,6 +82,7 @@ class Controller:
         self._source_settings = self._source_signature()
         self._server_limit = self._cache_mb("cache_server_mb")
         self._server_limit_edited = False
+        self._external_offer_checking = False
         self.next_ping = 0.0
         self.retry_generation = None  # X-Ray request already retried once (never twice)
         self.retry_pending = False    # repeat it once the restarted engine answers
@@ -113,6 +118,7 @@ class Controller:
             "panel_style": self.addon.getSetting("panel_style") or "bottom",
             "match_score": self.addon.getSetting("match_score") or "percentage",
             "show_score": self._bool_setting("show_score", True),
+            "match_details_show": self.addon.getSetting("match_details_show") or "both",
             "panel_opacity": self._int_setting("panel_opacity", 90, 50, 100),
             "colours": self.addon.getSetting("colours") or "estuary",
             "show_character": self._bool_setting("show_character", True),
@@ -228,6 +234,7 @@ class Controller:
             fresh = xbmcaddon.Addon()
             if not still_current(fresh):
                 return
+            diagnostics.record_cache(fresh, mode, limit, (answer or {}).get("used_mb"))
             shown = limit + photos_mb
             shown = min(self.MAX_CACHE_MB, max(self.MIN_DEVICE_CACHE_MB if mode == "internal"
                                                else self.MIN_CACHE_MB, shown))
@@ -443,9 +450,10 @@ class Controller:
                 self._request_scene()
 
     def _active_analysis(self):
-        state = getattr(self, "_analysing", None)
+        state = self._analysing
         return (state and state.get("generation") == self.generation and not state.get("close_at")
-                and state.get("phase") != "capture" and self._analysing_overlay() is not None)
+                and state.get("phase") != "capture" and self.overlay is not None and not self.overlay.closed
+                and not stopping() and xbmc.getCondVisibility("Player.Paused"))
 
     # -- the internal engine only while it is needed (owner, 2026-12-13) -------------------------
     # Kodi starts it once (its face models are checked), and it stops ENGINE_IDLE_STOP seconds
@@ -559,6 +567,8 @@ class Controller:
         path = xbmc.getInfoLabel("Player.FilenameAndPath") or ""
         return path.lower().startswith("pvr://") or bool(xbmc.getInfoLabel("VideoPlayer.ChannelName"))
 
+    SESSION_TIMEOUT_MIN = 30.0
+
     def session_start(self):
         settings = self.settings()
         if self.engine_mode() == "external" and not (settings["backend_url"] and settings["api_token"]):
@@ -577,6 +587,9 @@ class Controller:
             "media": media,
         }
         self._session_pending = True
+        # Local 2: a web episode's guest cast arrived after the old eight-second
+        # cutoff. Keep the partial panel interactive while this request can answer.
+        self._session_deadline = time.monotonic() + max(settings["timeout"], self.SESSION_TIMEOUT_MIN)
         self._spawn("session", self.playback_generation, "/api/v1/session/start", payload)
 
     def pause(self, manual=False):
@@ -589,7 +602,9 @@ class Controller:
             return
         self.generation += 1
         debounce = 0 if manual else int(self.addon.getSetting("pause_debounce_ms") or 350)
-        self.due_at = time.monotonic() + debounce / 1000.0
+        now = time.monotonic()
+        self._analysis_requested = self.generation, now
+        self.due_at = now + debounce / 1000.0
         self._set_state("waiting", active=False, count=0)
 
     def resume(self):
@@ -1021,6 +1036,10 @@ class Controller:
         xbmc.executebuiltin('ActivateWindow(Videos,"{}",return)'.format(url))
 
     PHOTOS_EVERY, LEGACY_EVERY, PHOTOS_GIVE_UP = 0.5, 3.0, 120.0
+    # Form 1: a whole response is already one batch. Only group across responses
+    # if credits can trigger another match before the next gallery poll.
+    GROUP_SECONDS = 0.2
+    MAX_MATCHES = 3  # first answer, optional intermediate batch and a final pass
 
     def tick(self):
         self._sync_panel_keys()
@@ -1086,6 +1105,9 @@ class Controller:
                     # A successful restart invalidates the old reply. Resolve the
                     # waiting press even if the health check noticed the loss first.
                     waiting = self._active_analysis()
+                    if waiting and self._analysing["last"] is not None:
+                        self._show(self._analysing["last"])
+                        waiting = False
                     self._engine_failed()
                     restarted = self._restart_engine("not answering ({})".format(result))
                     if waiting and restarted and self.retry_generation != self.generation:
@@ -1099,6 +1121,8 @@ class Controller:
                 if generation != self.playback_generation:
                     continue  # about an earlier playback
                 pending, self._session_pending = self._session_pending, False
+                if owner and owner[0][1] == "external":
+                    self._record_external_engine(owner[0][2], result, error)
                 if error:
                     xbmc.log("Kodi X-Ray: session start failed: {}".format(error), xbmc.LOGWARNING)
                     if not self.session_warned and not stopping():
@@ -1115,10 +1139,18 @@ class Controller:
             if kind == "gallery":
                 self._gallery_answer(generation, result, error)
                 continue
-            if generation != self.generation or not xbmc.getCondVisibility("Player.Paused"):
+            if generation != self.generation or generation == self._finished_generation \
+                    or stopping() or not xbmc.getCondVisibility("Player.Paused"):
                 continue
+            state = self._analysing
+            if state and state["phase"] != "match":
+                continue  # a duplicate callback while waiting for the gallery
+            self._progress = None  # this request has ended, including portrait work
             if error:
                 xbmc.log("Kodi X-Ray: request failed: {}".format(error), xbmc.LOGWARNING)
+                if state and state["last"] is not None:
+                    self._show(state["last"])
+                    continue
                 restarted = None
                 if self.engine_mode() == "internal" and self.retry_generation != self.generation \
                         and self._engine_lost(error):
@@ -1145,14 +1177,83 @@ class Controller:
                     self._problem(self.engine_message or "Engine not available: see Settings")
                 continue
             # The panel itself says who was found.
+            if not self._active_analysis():
+                continue
             self.session_warned = False
-            if self._waiting_for_credits(result or {}):
+            last = state["last"]
+            if last is not None and not self._same_picture(last, result):
+                self._show(last)
                 continue
-            self._remember_media(self.playback_generation, result or {}, session=False)
-            if int((result or {}).get("gallery_queued") or 0) and self._photos_missing(result):
-                continue
+            # A repeated row is not a second face. Keep different boxes even
+            # for one actor, as well as different actors sharing a name.
+            people = []
+            for person in result.get("people", []):
+                if person not in people:
+                    people.append(person)
+            result["people"] = people
             self._took()
+            state["unknown"] = pending_faces(result, "unknown_boxes")
+            if self._waiting_for_credits(result):
+                continue
+            self._remember_media(self.playback_generation, result, session=False)
+            if result.get("gallery_queued") and self._photos_missing(result):
+                continue
             self._show(result)
+
+        # Drain replies first. An answer that arrived at 180 ms can already
+        # be queued when the 40 ms service tick crosses the 200 ms deadline.
+        state = self._analysing
+        if state and "reveal_at" in state and self._active_analysis():
+            self._partial(state)
+        if state and state.get("visible") and state["generation"] == self.generation and self.overlay is not None:
+            self.overlay.set_partial_progress(self._partial_fraction(state))
+        if state and state is self._analysing and state["generation"] == self.generation:
+            self._pending_tick(state)
+
+    @staticmethod
+    def _same_picture(last, result):
+        return (isinstance(result, dict) and isinstance(result.get("people"), list)
+                and all(last.get(k) is None or result.get(k) == last[k] for k in ("media_key", "timestamp", "source")))
+
+    def _pending_tick(self, state):
+        """Consume worker snapshots only after draining results. A fast answer
+        goes straight to the panel, never through an artificial scanning step."""
+        window = self.overlay
+        if window is None or not hasattr(window, "motion") or window.closed or stopping():
+            return
+        if "reveal_at" in state and not state.get("close_at") and not self.retry_pending:
+            return  # keep any current sweep steady during the short grouping window
+        progress = self._progress
+        pending = state.get("unknown")
+        if state["phase"] == "match" and progress and progress["generation"] == self.generation \
+                and progress.get("id") and progress["id"] == state.get("progress_id"):
+            pending = progress.get("pending") or pending
+            portraits = progress.get("portrait_faces")
+            if portraits and time.monotonic() - portraits[0] >= 0.08:
+                pending = portraits[1]
+        if state.get("close_at") or self.retry_pending:
+            pending = None
+        window.motion.replace(window, pending)
+
+    def _record_external_engine(self, url, result, error):
+        if error:
+            if getattr(error, "status", None) in (401, 403):
+                external_engine.remember(url, connection="token")
+            elif getattr(error, "kind", None) in ("refused", "unreachable"):
+                external_engine.remember(url, connection="unavailable")
+            return
+        record = external_engine.remember(url, (result or {}).get("external_engine"))
+        if self._external_offer_checking or not external_engine.refresh_needed(record):
+            return
+        self._external_offer_checking = True
+
+        def work():
+            try:
+                external_engine.refresh_offers(record["distribution"])
+            finally:
+                self._external_offer_checking = False
+
+        self._thread(work, "kodi-xray-external-updates")
 
     # -- automatic engine update ---------------------------------------------------
     ENGINE_CHECK_FIRST, ENGINE_CHECK_EVERY = 120.0, 24 * 3600.0
@@ -1273,8 +1374,10 @@ class Controller:
     def _open_analysing(self, endpoint):
         """The dock the moment X-Ray is pressed, before the picture is taken."""
         now = time.monotonic()
+        request = self._analysis_requested
+        requested_at = request[1] if request and request[0] == self.generation else now
         expected = self.__dict__.setdefault("_expected", dict(self.EXPECTED)).get(endpoint, 5.0)
-        self._analysing = {"started": now, "endpoint": endpoint, "expected": expected,
+        self._analysing = {"started": now, "requested_at": requested_at, "endpoint": endpoint, "expected": expected,
                            "generation": self.generation, "close_at": None, "steps": 1, "phase": "capture",
                            "last": None, "next_at": None, "shown": 0.0}
         self._progress = None
@@ -1336,23 +1439,41 @@ class Controller:
 
     def _gallery_answer(self, generation, result, error):
         state = getattr(self, "_analysing", None)
-        if generation != self.generation or not state or state.get("generation") != generation \
-                or state.get("phase") not in ("check", "photos") or self._analysing_overlay() is None:
+        if generation != self.generation or not self._active_analysis() or state["phase"] not in ("check", "photos"):
             return
         if error or not isinstance(result, dict):
             xbmc.log("Kodi X-Ray: cast photo count unavailable: {}".format(error), xbmc.LOGINFO)
-            self._match()
+            if state["last"] is not None:
+                self._show(state["last"])
+            else:
+                self._match()
             return
         ready, queued = int(result.get("gallery_ready") or 0), int(result.get("gallery_queued") or 0)
         info = self._media_now()
         if info:
             info.update(ready=ready, queued=queued)
         now = time.monotonic()
+        # Form 1: one slow photo can block an otherwise useful batch. Allow
+        # one intermediate pass on growth, pacing Video file more conservatively
+        # because each match may decode the same exact frame again.
+        last = state["last"]
+        if last is None and ready:
+            self._match()
+            return
         if queued <= 0 or now - state.get("photos_at", now) > self.PHOTOS_GIVE_UP:
+            if last is not None and ready <= int(last.get("gallery_ready") or 0):
+                self._show(last)
+            else:
+                self._match()
+            return
+        delay = 5.0 if state["endpoint"].endswith("/video") else 2.0
+        if last is not None and state["requests"] == 1 and ready > int(last.get("gallery_ready") or 0) \
+                and now - state["answered_at"] >= delay and (not last.get("people") or self._needs_matches(last)):
             self._match()
             return
         if state["phase"] != "photos":
-            state.update(phase="photos", steps=2, photos_at=now, shown=0.0)
+            state.setdefault("photos_at", now)
+            state.update(phase="photos", steps=2, shown=0.0)
         ready, total = self._photo_count(state, ready, queued)
         state["next_at"] = now + self.PHOTOS_EVERY
         self._step("1/2 Getting cast photos · {} of {}".format(ready, total))
@@ -1373,6 +1494,7 @@ class Controller:
         if state is None:
             return
         state.update(phase="match", started=time.monotonic(), next_at=None, shown=0.0)
+        state["requests"] = state.get("requests", 0) + 1
         self._progress = None  # nothing of the request before
         overlay = self._analysing_overlay()
         if state["steps"] == 2:  # the engine starts again from the picture
@@ -1384,23 +1506,36 @@ class Controller:
 
     def _credits_arrived(self, session):
         state = getattr(self, "_analysing", None)
-        if not self._active_analysis() or not xbmc.getCondVisibility("Player.Paused"):
+        if not self._active_analysis():
             return
         if state["phase"] == "credits":
             self._after_credits(state, session)
+        elif state["phase"] == "legacy" and session and "crew" in session \
+                and session.get("media_key") == state["last"].get("media_key"):
+            # A press can beat session/start. We now know /gallery is available.
+            state["next_at"] = None
+            state["phase"] = "check"
+            self._ask_gallery()
         elif state["phase"] == "match" and session:
             state["late_credits"] = session
+
+    def _credits_deadline(self, now):
+        # The deadline belongs to playback, not to each successive match.
+        # Retain the short fallback for missing session timing and old engines.
+        pending_until = getattr(self, "_session_deadline", 0.0) if self._session_pending else 0.0
+        return max(now + 8.0, pending_until)
 
     def _waiting_for_credits(self, result):
         # 1.2.1 (CB1): an early answer can precede the guest cast itself. Zero
         # queued photos then says nothing about the faces still unidentified.
-        if not result.get("unknown_faces") or result.get("gallery_queued") or not self._active_analysis():
-            return False
         state = self._analysing
         late = state.pop("late_credits", None)
-        if not (self._session_pending or late) or state.get("checked_credits"):
+        if result.get("gallery_queued") or not self._needs_matches(result):
             return False
-        state.update(phase="credits", last=result, checked_credits=True, next_at=time.monotonic() + 8.0)
+        if not (self._session_pending or late) or state.get("checked_credits") or state["requests"] >= self.MAX_MATCHES:
+            return False
+        state.update(phase="credits", last=result, checked_credits=True, next_at=self._credits_deadline(time.monotonic()))
+        self._partial(state, imminent=True)
         if late:
             self._after_credits(state, late)
         else:
@@ -1420,12 +1555,33 @@ class Controller:
         else:
             self._show(result)
 
+    @staticmethod
+    def _needs_matches(result):
+        return (result.get("unknown_faces") or result.get("unknown_boxes")
+                or any(p.get("accepted") is not True for p in result.get("people", [])))
+
+    def _partial(self, state, imminent=False):
+        """Keep the latest whole snapshot, including corrections and removals.
+        A short wait for a racing credits reply never restarts on another arrival."""
+        if not state["last"].get("people") and not state.get("visible"):
+            state.pop("reveal_at", None)
+            return  # the loading dock still offers Show Now
+        now = time.monotonic()
+        if imminent:
+            state.setdefault("reveal_at", now + self.GROUP_SECONDS)
+        if now >= state.get("reveal_at", now):
+            state.pop("reveal_at", None)
+            self._show(state["last"], partial=True)
+
     def _photos_missing(self, result):
         """An answer while cast photos are still coming. True while X-Ray waits for them (the
         answer stays ready for OK: Show Now); False to show it now."""
         state = getattr(self, "_analysing", None)
         overlay = self._analysing_overlay()
-        if state is None or overlay is None or state.get("generation") != self.generation:
+        if state["requests"] >= self.MAX_MATCHES:
+            return False
+        # Old engines without explicit face counts still get a chance to fill gaps.
+        if "unknown_faces" in result and not self._needs_matches(result):
             return False
         now = time.monotonic()
         state["last"] = result
@@ -1437,17 +1593,21 @@ class Controller:
         if info and info.get("gallery") and info.get("media_key"):
             state.update(phase="photos", steps=2, shown=0.0, next_at=now + self.PHOTOS_EVERY)
             self._step("1/2 Getting cast photos · {} of {}".format(*self._photo_count(state, ready, queued)))
-        else:  # an engine before 15: the whole request again every few seconds, one step
-            state.update(phase="legacy", shown=0.0, next_at=now + self.LEGACY_EVERY)
+        else:  # before v15, or session/start has not yet advertised gallery support
+            # Leave room for guest credits instead of spending both retries
+            # on the same incomplete list while session/start is in flight.
+            deadline = self._credits_deadline(now) if self._session_pending else now + self.LEGACY_EVERY
+            state.update(phase="legacy", shown=0.0, next_at=deadline)
             self._step("Getting cast photos · {} of {}".format(*self._photo_count(state, ready, queued)))
         if hasattr(overlay, "set_show_now"):
             overlay.set_show_now(True)
+        self._partial(state)
         return True
 
     def _show_now(self):
         """OK while the cast photos are still coming: what there is."""
         state = getattr(self, "_analysing", None)
-        if state and state.get("last") is not None:
+        if self._active_analysis() and state.get("last") is not None:
             xbmc.log("Kodi X-Ray: Show Now", xbmc.LOGINFO)
             self._show(state["last"])
 
@@ -1463,6 +1623,8 @@ class Controller:
     def _problem(self, message, advice=None):
         """What went wrong, in the dock the user is looking at; otherwise said at the next press."""
         overlay = self._analysing_overlay()
+        if overlay and hasattr(overlay, "motion") and not stopping():
+            overlay.motion.replace(overlay, None)
         if overlay is not None and overlay.show_problem(message, advice):
             self._told(message)
             xbmc.log("Kodi X-Ray: dock problem: {}{}".format(message, " | " + advice if advice else ""),
@@ -1481,7 +1643,8 @@ class Controller:
         if not state or state.get("generation") != self.generation or state.get("close_at") \
                 or state.get("phase") != "match":
             return
-        took = time.monotonic() - state["started"]
+        state["answered_at"] = time.monotonic()
+        took = state["answered_at"] - state["started"]
         expected = self.__dict__.setdefault("_expected", dict(self.EXPECTED))
         old = expected.get(state["endpoint"], took)
         expected[state["endpoint"]] = min(60.0, max(0.5, old * 0.5 + took * 0.5))
@@ -1490,13 +1653,15 @@ class Controller:
         """Every service step (40 ms while the panel is up): the bar, the step, the next look."""
         state = getattr(self, "_analysing", None)
         overlay = self._analysing_overlay()
-        if not state or overlay is None:
+        if not state:
             return
         now = time.monotonic()
         if state.get("close_at"):
             if now >= state["close_at"]:
                 self._analysing = None
                 self.close_overlay()
+            return
+        if not self._active_analysis():
             return
         if state.get("next_at") is not None and now >= state["next_at"]:
             state["next_at"] = None  # until this answer is back
@@ -1506,7 +1671,9 @@ class Controller:
             if state["phase"] == "photos":
                 self._ask_gallery()
             elif state["phase"] == "legacy":
-                self._spawn("xray", self.generation, self.last_endpoint or "/api/v1/xray/frame", self.last_payload)
+                self._match()
+        if overlay is None:
+            return
         if state["phase"] in ("photos", "legacy") and state.get("photos"):
             ready, total = state["photos"]
             fraction = max(state.get("shown", 0.0), ready / float(max(1, total)))
@@ -1629,6 +1796,7 @@ class Controller:
             return
         if active_video_player_id() is None or not xbmc.getCondVisibility("VideoPlayer.IsFullscreen"):
             return
+        pressed_at = time.monotonic()
         if self.engine_failures >= 2:
             self._engine_reset()  # automatic restarts had stopped: the user asks, one more attempt
         self.close_overlay()
@@ -1636,6 +1804,7 @@ class Controller:
         self._close_osd()
         screen = self.screen_mode()
         self.generation += 1
+        self._analysis_requested = self.generation, pressed_at
         self.due_at = None
         # Video file: the dock the instant the key is pressed (owner, 2026-12-12). Screen: the dock
         # right after the picture is taken, 20 ms on CB1 (0.15 s more when the video still played):
@@ -1908,6 +2077,11 @@ class Controller:
         if not self._can_send():
             if kind == "session":
                 return
+            if kind == "xray" and self._analysing and self._analysing.get("requests"):
+                self._analysing["requests"] -= 1  # readiness gate, no request was sent
+            if self._analysing and self._analysing["last"] is not None:
+                self._show(self._analysing["last"])
+                return
             if self.engine_starting or (not self.engine_message and self._restart_engine("not ready", quiet=True)):
                 self.retry_generation, self.retry_pending = self.generation, True
                 self._step("Starting face engine…")
@@ -1922,6 +2096,8 @@ class Controller:
             payload = dict(payload, progress_id=uuid.uuid4().hex[:16])
             self._progress = {"generation": generation, "engine": None, "portraits": None,
                               "id": payload["progress_id"]}
+            if self._analysing:
+                self._analysing["progress_id"] = payload["progress_id"]
 
         def work():
             try:
@@ -1932,7 +2108,7 @@ class Controller:
                 # Session start looks up TMDb credits and aliases (several
                 # seconds on a new title); the pause request itself is fast.
                 # Video file: decoding one 4K HEVC frame on a small CPU takes several seconds.
-                timeout = max(settings["timeout"], 30) if kind == "session" or path == "/api/v1/xray/video" \
+                timeout = max(settings["timeout"], self.SESSION_TIMEOUT_MIN) if kind == "session" or path == "/api/v1/xray/video" \
                     else (min(settings["timeout"], 5) if kind == "gallery" else settings["timeout"])
                 api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
                 result = api.get(path) if payload is None else api.post(path, payload)
@@ -1943,8 +2119,23 @@ class Controller:
                          for p in result.get("people", [])]), xbmc.LOGINFO)
                 done.set()  # the engine has answered: no more looks at its progress
                 if kind == "xray" and settings["show_portrait"]:
-                    self._add_portraits(api, result, settings["photo_cache_bytes"],
-                                        lambda got, total: self._photo_progress(generation, got, total))
+                    # A short analysis can beat the first progress poll. Use its
+                    # actual boxes while the matching portraits are in flight.
+                    state = self._progress
+                    previous = (self._analysing or {}).get("last")
+                    if state and state.get("id") == payload["progress_id"] and generation == self.generation \
+                            and owner == self._request_owner() and (not previous or self._same_picture(previous, result)):
+                        boxes = [p.get("bbox") for p in result.get("people", [])[:MAX_SWEEPS]]
+                        if result.get("gallery_queued") or self._session_pending:
+                            boxes.extend((result.get("unknown_boxes") or [])[:MAX_SWEEPS])
+                        state["portrait_faces"] = (time.monotonic(), pending_faces(dict(result, pending_boxes=boxes)))
+                    try:
+                        self._add_portraits(api, result, settings["photo_cache_bytes"],
+                                            lambda got, total: self._photo_progress(generation, payload["progress_id"],
+                                                                                   got, total))
+                    finally:
+                        if state is not None and state.get("id") == payload["progress_id"]:
+                            state.pop("portrait_faces", None)
                 self.results.put((kind, generation, result, None, owner))
             except Exception as exc:
                 self.results.put((kind, generation, None, exc, owner))  # the error itself: see _engine_lost
@@ -1973,8 +2164,8 @@ class Controller:
             state = getattr(self, "_progress", None)
             # Only this request's own progress (a slow look from the one before must not land
             # here), and never a step back: reading, finding faces, matching (CB1, 2026-12-12).
-            if state and state["generation"] == generation and state.get("id", progress_id) == progress_id \
-                    and isinstance(answer, dict):
+            if state and state["generation"] == generation == self.generation and state.get("id") == progress_id \
+                    and isinstance(answer, dict) and not done.is_set():
                 try:
                     step = (str(answer.get("step") or ""), int(answer.get("faces_done") or 0),
                             int(answer.get("faces_total") or 0))
@@ -1982,12 +2173,13 @@ class Controller:
                         continue
                     state["engine"] = (float(answer["fraction"]), float(answer["next"]), time.monotonic())
                     state["step"] = step
+                    state["pending"] = pending_faces(answer) if step[0] == "matching" else None
                 except (KeyError, TypeError, ValueError):
                     pass
 
-    def _photo_progress(self, generation, got, total):
+    def _photo_progress(self, generation, progress_id, got, total):
         state = getattr(self, "_progress", None)
-        if state is not None and state.get("generation") == generation:
+        if state is not None and state.get("generation") == generation and state.get("id") == progress_id:
             state["portraits"] = (got, total)
 
     @classmethod
@@ -2023,23 +2215,52 @@ class Controller:
             if xbmc.getCondVisibility("Window.IsActive({})".format(osd)):
                 xbmc.executebuiltin("Dialog.Close({},true)".format(osd))
 
-    def _show(self, result):
+    def _partial_fraction(self, state):
+        """Form 1 A: use only counts or progress already reported for this step.
+        The loading dock's time estimate is not a measurement."""
+        if state["phase"] in ("photos", "legacy"):
+            info = self._media_now() or {}
+            ready, queued = info.get("ready", 0), info.get("queued", 0)
+            if queued > 0:
+                return ready / float(ready + queued)
+        if state["phase"] == "match":
+            progress = self._progress or {}
+            if progress.get("generation") == state["generation"]:
+                if progress.get("portraits"):
+                    got, total = progress["portraits"]
+                    return got / float(total) if total else None
+                if progress.get("engine"):
+                    return progress["engine"][0]
+        return None
+
+    def _show(self, result, partial=False):
         dock = self._analysing_overlay()
-        self._analysing = None
+        analysis = self._analysing
         if stopping():
             self.close_overlay()
             return  # never open a window while Kodi is stopping the service
+        if analysis and not self._active_analysis() and analysis["phase"] != "capture":
+            return
+        if analysis and not partial:
+            self._finished_generation = self.generation
+            self._progress = None
+            self._analysing = None
+        result["crew"] = result.get("crew", []) if self._bool_setting("show_crew", True) else []
+        progress = self._partial_fraction(analysis) if partial else None
+        if analysis and analysis.get("visible"):
+            # Form 1: never replace the input dialog or jump out of All Cast / Info.
+            if self.overlay.refresh_result(result, partial=partial, progress=progress):
+                self._shown(result, analysis, partial)
+            return
         # A mouse moved while the faces were checked opens Kodi's OSD over the video (the owner,
         # 2026-12-12: no panel then): close it again before drawing.
         self._close_osd()
-        people = result.get("people", [])
-        crew = result.get("crew", []) if self._bool_setting("show_crew", True) else []
-        result["crew"] = crew
         media_key = result.get("media_key", "")
         loader = (lambda fresh=False: self._load_cast(media_key, fresh)) if media_key else None
-        if dock is not None and hasattr(dock, "show_result") and \
-                dock.show_result(result, loader, info_loader=self.load_person_info, on_title=self.open_title):
-            self._shown(result)  # the answer grew into the dock opened at the press
+        if dock is not None and hasattr(dock, "show_result"):
+            if dock.show_result(result, loader, info_loader=self.load_person_info, on_title=self.open_title,
+                                partial=partial, progress=progress):
+                self._shown(result, analysis, partial)
             return
         self.close_overlay()
         # Always a panel, even with nobody found: it says so and offers All cast.
@@ -2051,14 +2272,26 @@ class Controller:
             return
         self.overlay.activate(self.open_person, self._overlay_closed, loader,
                               info_loader=self.load_person_info, on_title=self.open_title)
-        self._shown(result)
+        self._shown(result, analysis)
 
-    def _shown(self, result):
+    def _shown(self, result, analysis=None, partial=False):
         self.last_people = result.get("people", [])
         self.last_crew = result.get("crew", [])
         self._last_result = result  # to bring the panel back after a page in Kodi's library
         self._set_state("ready", active=True, count=len(self.last_people))
         HOME.setProperty("XRay.MediaKey", result.get("media_key", ""))
+        if analysis and analysis.get("generation") == self.generation and "requested_at" in analysis:
+            source = "file" if analysis["endpoint"].endswith("/video") else "screen"
+            elapsed = (time.monotonic() - analysis["requested_at"]) * 1000
+            if self._bool_setting("debug_logging", False):
+                xbmc.log("Kodi X-Ray: {} {} panel {:.0f} ms, people={}, analyses={}".format(
+                    source, "partial" if partial else "final", elapsed, len(self.last_people),
+                    analysis.get("requests", 0)), xbmc.LOGINFO)
+            if analysis.get("visible"):
+                return  # Diagnostics measures the first panel, once per press
+            analysis["visible"] = True
+            diagnostics.record_analysis(self.addon, self.engine_mode(), source, elapsed,
+                                        result.get("latency_ms"), result.get("cache_hit"))
 
     def _load_cast(self, media_key, fresh=False):
         """Cast lists for the All cast view (fetched on demand, cached per title): the engine's
@@ -2081,8 +2314,9 @@ class Controller:
             self.overlay = None
             self.last_people = []
             self.last_crew = []
-            self._analysing = None
-            if getattr(overlay, "cancelled", False):
+            pending, self._analysing = self._analysing, None
+            self._progress = None
+            if getattr(overlay, "cancelled", False) or (pending and pending["generation"] == self.generation):
                 self.generation += 1  # Back while the faces were checked: that answer is not shown
                 self.retry_pending = False
             self._set_state("ready", active=False, count=0)

@@ -154,6 +154,66 @@ def test_analyze_video_reads_once_then_uses_the_cache(tmp_path, served):
     assert seen["requests"] == reads  # nothing read from Kodi for a cached moment
 
 
+def test_video_cache_follows_the_shared_video_but_cast_follows_the_title(tmp_path, monkeypatch):
+    """Older add-ons already give each playing source a fresh file server address."""
+    _, db, analyzer = build(tmp_path)
+    one = request("http://127.0.0.1:8765/first/video", 3.9)
+    two = request("http://127.0.0.1:8765/second/video", 3.9)
+    media, key = analyzer.register_screen_media(one.media)
+    seed_actor(db, media)
+    reads = []
+
+    def read(url, position):
+        reads.append((url, position))
+        return np.full((240, 320, 3), 0 if url == one.video_url else 255, np.uint8)
+
+    monkeypatch.setattr(stream_module, "frame_from_url", read)
+    detect = analyzer.recognizer.detect
+    monkeypatch.setattr(analyzer.recognizer, "detect",
+                        lambda image, *args, **kw: detect(image, *args, **kw) if image.mean() < 100 else [])
+    for source in (one, two, one):
+        first = analyzer.analyze_video(source)
+        repeat = analyzer.analyze_video(source)
+        assert not first["cache_hit"] and repeat["cache_hit"]
+        assert first["media_key"] == repeat["media_key"] == key
+        assert first["gallery_ready"] == repeat["gallery_ready"] == 1
+        assert bool(first["people"]) == (source is one)
+        assert repeat["people"] == first["people"]
+    assert reads == [(r.video_url, 3.9) for r in (one, two, one)]
+    with db.connect() as conn:
+        for table in ("media", "embeddings", "analyses", "detections"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
+
+
+def test_legacy_video_cache_without_a_source_is_replaced_privately(tmp_path, monkeypatch, caplog):
+    import json
+    import logging
+
+    caplog.set_level(logging.INFO)
+    _, db, analyzer = build(tmp_path)
+    secret = "private-share-for-this-playback"
+    video = request(f"http://127.0.0.1:8765/{secret}/video")
+    media, key = analyzer.register_screen_media(video.media)
+    seed_actor(db, media)
+    bucket = round(video.playback.position / analyzer.settings.analysis.cache_window_sec)
+    db.put_analysis(media, video.playback.position, bucket, analyzer._picture_cache_id("file", "sdr"),
+                    {"timestamp": video.playback.position, "people": [], "media_key": key}, 10.0)
+    monkeypatch.setattr(stream_module, "frame_from_url", lambda *_: np.zeros((240, 320, 3), np.uint8))
+    fresh = analyzer.analyze_video(video)
+    cached = analyzer.analyze_video(video)
+    assert fresh["people"] and not fresh["cache_hit"]
+    assert cached["people"] == fresh["people"] and cached["cache_hit"]
+    _, _, restarted = build(tmp_path)
+    after_restart = restarted.analyze_video(video)
+    assert not after_restart["cache_hit"] and after_restart["people"] == fresh["people"]
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM analyses").fetchone()[0] == 1
+        dump = "\n".join(conn.iterdump())
+    for content in (dump, caplog.text, json.dumps([fresh, cached, after_restart])):
+        assert secret not in content and "127.0.0.1:8765" not in content
+    assert "_video_share" not in fresh and "_video_share" not in cached
+
+
 def test_video_endpoint(client, served):
     http_client, _svc = client
     url, _seen = served
@@ -161,8 +221,10 @@ def test_video_endpoint(client, served):
     answer = http_client.post("/api/v1/xray/video", headers=AUTH, json=body)
     assert answer.status_code == 200, answer.text
     assert answer.json()["source"] == "file"
+    # Legacy wire format, no new source ID. The same timestamp on another
+    # share must fail if unreadable, even though this one is cached.
+    assert http_client.post("/api/v1/xray/video", headers=AUTH, json=body).json()["cache_hit"]
     body["video_url"] = url.replace("/token/", "/gone/")
-    body["playback"]["position"] = 4.0  # not cached
     assert http_client.post("/api/v1/xray/video", headers=AUTH, json=body).status_code == 502
     body["video_url"] = "http://8.8.8.8:80/x"
     refused = http_client.post("/api/v1/xray/video", headers=AUTH, json=body)

@@ -112,7 +112,7 @@ def capture_key(prompt=None):
 # so nobody is left without a key: Menu (C) for the style, the header buttons for both.
 PANEL_KEYS = {
     "style": ("panel style", "Menu"),
-    "score": ("match score", None),  # no default key: the panel button
+    "score": ("Match details", None),  # optional extra key, alongside F3 and yellow
 }
 NO_KEY_NAME = "Panel button only"  # settings text when a function has neither key
 PANEL_ACTIONS = (1, 2, 3, 4, 7, 10, 92, 12, 68, 79, 229, 13)  # arrows, OK, Back, Play, Stop

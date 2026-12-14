@@ -42,8 +42,10 @@ def build(out: Path) -> None:
             (out / f"{addon_id}.zip").write_bytes(archive.read_bytes())
         entries.append(xml_text.split("?>", 1)[-1].strip())
     addons_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<addons>\n' + "\n".join(entries) + "\n</addons>\n"
-    (out / "addons.xml").write_text(addons_xml, encoding="utf-8")
-    (out / "addons.xml.md5").write_text(hashlib.md5(addons_xml.encode("utf-8")).hexdigest(), encoding="utf-8")
+    # Hash exactly what Kodi downloads, including on Windows where text mode adds CRs.
+    index = addons_xml.encode("utf-8")
+    (out / "addons.xml").write_bytes(index)
+    (out / "addons.xml.md5").write_text(hashlib.md5(index).hexdigest(), encoding="utf-8")
     # Kodi reads this page as the source's file list when someone browses it (Install from zip)
     # and keeps that list in its directory cache; until Kodi restarts, CFile::Open refuses any
     # file of the folder missing from it without asking the server. So the files the repository

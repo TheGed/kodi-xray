@@ -234,10 +234,10 @@ def test_style_and_score_buttons_switch(overlay):
     assert window.style == "faces"
     window._cycle_style()
     assert window.style == "bottom"
-    assert "Score: On" in [t.text for t in labels(window)]
+    assert "Match details: On" in [t.text for t in labels(window)]
     window._cycle_score()  # on/off; Percent or Statistics stays a setting
     assert window.settings["show_score"] is False and window.settings["match_score"] == "percentage"
-    assert "Score: Off" in [t.text for t in labels(window)]
+    assert "Match details: Off" in [t.text for t in labels(window)]
     assert not any(t.text.endswith("%") for t in labels(window))
     window._cycle_score()
     assert window.settings["show_score"] is True and any(t.text.endswith("%") for t in labels(window))
@@ -314,10 +314,10 @@ def test_old_hidden_score_reads_as_off_and_turning_it_on_shows_percent(overlay):
                 "show_character": True, "show_unknown": False, "face_outlines": False, "person_page": "pov",
                 "key_name": "F5"}
     window.configure(RESULT, None, settings)
-    assert "Score: Off" in [t.text for t in labels(window)]
+    assert "Match details: Off" in [t.text for t in labels(window)]
     window._cycle_score()
     assert window.settings["match_score"] == "percentage" and window.settings["show_score"] is True
-    assert "Score: On" in [t.text for t in labels(window)]
+    assert "Match details: On" in [t.text for t in labels(window)]
 
 
 def test_face_cards_never_cover_a_face(overlay):
@@ -658,6 +658,150 @@ def face_cards(window):
     return [e for e in window.selectables if e["kind"] == "person" and e["row"] == 0]
 
 
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_progressive_update_keeps_identity_details_and_ignores_duplicates(overlay, style):
+    w = faces(overlay, THREE[1:]) if style == "faces" else bottom(overlay, THREE[1:], C1_CREW)
+    w._select(next(i for i, e in enumerate(w.selectables) if e["name"] == "Benedict Wong"))
+    w._cycle_score()
+    assert w.refresh_result(dict(w.result, people=THREE))
+    assert w.style == style and not w._score_on() and w.selectables[w.selected]["name"] == "Benedict Wong"
+    if style == "bottom":
+        assert names(w)[:3] == ["Christopher Mintz-Plasse", "Benedict Wong", "Jessica Chastain"]
+    drawn = w._draw_no
+    assert w.refresh_result(dict(w.result, people=THREE[::-1], latency_ms=10, gallery_ready=40))
+    assert w._draw_no == drawn
+    corrected = dict(THREE[2], actor={"name": "Corrected", "id": "new"}, accepted=True)
+    w.refresh_result(dict(w.result, people=[THREE[0], corrected]))
+    assert w.selectables[w.selected]["name"] == "Corrected"
+    w.refresh_result(dict(w.result, people=[]))
+    assert w.style == "bottom" and w.selectables[w.selected]["kind"] == "cast"
+    w.refresh_result(dict(w.result, people=THREE))
+    assert w.style == style and w.selectables[w.selected]["kind"] == "cast" and not w._score_on()
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_progressive_same_actor_in_distinct_boxes(overlay, style):
+    people = [F2[0], dict(F2[1], actor=F2[0]["actor"])]
+    w = faces(overlay, people) if style == "faces" else bottom(overlay, people, [])
+    w._select(next(i for i, e in enumerate(w.selectables) if e.get("bbox") == people[1]["bbox"]))
+    w.refresh_result(dict(w.result, people=[dict(people[1], accepted=True), people[0]]))
+    assert len(w._people) == 2 and w.selectables[w.selected]["bbox"] == people[1]["bbox"]
+
+
+def _face_positions(window):
+    return {p["actor"]["id"]: (side, card) for p, _, side, card, _ in window._face_cards}
+
+
+def _check_face_clearance(window):
+    placed = window._face_cards
+    frames = [window._frame_box(f) for _, f, _, _, _ in placed]
+    occupied = []
+    for i, (_, _, _, card, layout) in enumerate(placed):
+        assert card[2:] == layout[:2] and window._owned(card, i, frames)
+        line = window._line_rects(window._face_lines[card])
+        assert not any(window._hit(card, window._grow(box, window.F_PAD)) for box in window._all_faces())
+        assert not any(window._hit(r, window._grow(f, window.F_LINE_CLEAR))
+                       for r in line for j, f in enumerate(frames) if j != i)
+        assert not any(window._hit(r, other) for r in [card] + line for other in occupied)
+        occupied.extend(window._grow(r, window.F_LINE_CLEAR) for r in [card] + line)
+
+
+def test_progressive_faces_keeps_valid_grid_position_even_when_dock_changes(overlay):
+    boxes = [(1541, 384, 127, 143), (907, 389, 98, 132), (309, 250, 319, 458),
+             (18, 435, 64, 90), (677, 597, 355, 444)]
+    people = [face_person("P" + str(i), box, pid=i) for i, box in enumerate(boxes)]
+    w = faces(overlay, people[:-1], unknown_boxes=boxes[-1:], show_portrait=False)
+    before = _face_positions(w)
+    assert before["tmdb:3"][0] == "line" and not w._faces_top
+    w._select(next(i for i, e in enumerate(w.selectables) if e["id"] == "tmdb:3"))
+    w._cycle_score()
+    w.refresh_result(dict(w.result, people=people, unknown_boxes=[], unknown_faces=0))
+    assert w._faces_top and before.items() <= _face_positions(w).items()
+    assert not w._score_on() and w.selectables[w.selected]["id"] == "tmdb:3"
+    _check_face_clearance(w)
+    w._cycle_style()
+    w._cycle_style()
+    assert w.style == "faces" and before.items() <= _face_positions(w).items()
+    # A different paused picture is free to choose the shorter line again.
+    w.refresh_result(dict(w.result, timestamp=42.125))
+    fresh = faces(overlay, people, show_portrait=False)
+    assert _face_positions(w) == _face_positions(fresh)
+    assert _face_positions(w)["tmdb:3"] != before["tmdb:3"]
+
+
+def test_progressive_faces_ownership_conflict_slides_instead_of_switching_sides(overlay):
+    first = face_person("First", (440, 465, 138, 195))
+    late = (850, 434, 94, 128)
+    people = [first, face_person("Second", late, pid=2)]
+    w = faces(overlay, [first], unknown_boxes=[late], show_portrait=False)
+    side, old = _face_positions(w)["tmdb:1"]
+    assert not w._owned(old, 0, [w._frame_box(f) for f in w._all_faces()])
+    w.refresh_result(dict(w.result, people=people, unknown_boxes=[], unknown_faces=0))
+    new_side, new = _face_positions(w)["tmdb:1"]
+    assert new_side == side == "right" and new[0] == old[0] and 0 < new[1] - old[1] <= 48
+    _check_face_clearance(w)
+
+
+def test_progressive_faces_moves_only_the_conflicting_card(overlay):
+    boxes = [(1406, 500, 45, 56), (1697, 538, 53, 67), (941, 518, 65, 84), (1105, 499, 32, 41)]
+    people = [face_person("P" + str(i), box, pid=i) for i, box in enumerate(boxes)]
+    w = faces(overlay, people[:-1], unknown_boxes=boxes[-1:], show_portrait=False)
+    before = _face_positions(w)
+    w.refresh_result(dict(w.result, people=people[::-1], unknown_boxes=[], unknown_faces=0))
+    after = _face_positions(w)
+    assert [k for k in before if before[k] != after[k]] == ["tmdb:0"]
+    assert all(before[k][0] == after[k][0] for k in before)
+    _check_face_clearance(w)
+
+
+def test_progressive_dock_keeps_height_only_for_an_unchanged_card(overlay):
+    w = faces(overlay, [face_person("Actor", (96, 54, 1728, 800))])
+    _, face, side, old, layout = w._face_cards[0]
+    assert side == "dock"
+    frames = [w._frame_box(face)]
+    compact = [(old[2], old[3] - 8)]
+    assert w._dock_cards([0], frames, compact, {0: (side, old, layout)})[0][0] == old
+    assert w._dock_cards([0], frames, compact, {0: (side, old, None)})[0][0][2:] == compact[0]
+
+
+def test_progressive_keeps_cast_and_crew_pages_by_identity(overlay):
+    w = bottom(overlay, MORE_CAST, MORE_CREW)
+    assert press(w, overlay, "R", "R", "R", "R")["name"] == "Sean Bean"
+    w.refresh_result(dict(w.result, people=MORE_CAST + [cast("New", pid=99)]))
+    assert w._pages["cast"] == 1 and w.selectables[w.selected]["name"] == "Sean Bean"
+    assert press(w, overlay, "R", "R", "R", "R", "R")["name"] == "Andy Weir"
+    w.refresh_result(dict(w.result, people=MORE_CAST, crew=MORE_CREW[::-1]))
+    assert w._pages == {"cast": 1, "crew": 1} and w.selectables[w.selected]["name"] == "Andy Weir"
+    w.refresh_result(dict(w.result, people=MORE_CAST, crew=MORE_CREW[1:]))
+    assert w._pages == {"cast": 1, "crew": 0} and w.selectables[w.selected]["name"] == "Andy Weir"
+
+
+@pytest.mark.parametrize("view", ["cast", "info", "cast_info"])
+def test_progressive_does_not_interrupt_navigation(overlay, view):
+    w = bottom(overlay, THREE[1:], C1_CREW, info_first=True)
+    w.cast_loader = lambda: [{"id": "1", "name": "Visitor", "roles": ["Test"]}]
+    w.info_loader = lambda *_: {}
+    if view.startswith("cast"):
+        w._open_cast()
+    else:
+        w._select(next(i for i, e in enumerate(w.selectables) if e["name"] == "Benedict Wong"))
+    if view.endswith("info"):
+        w._activate()
+    before = w._draw_no, w.selected, w.view
+    w.refresh_result(dict(w.result, people=[THREE[2]]))
+    assert before == (w._draw_no, w.selected, w.view)
+    if view.endswith("info"):
+        assert w.view == "info"
+        w._on_action(10)
+    if view.startswith("cast"):
+        assert w.view == "cast"
+        w._on_action(10)
+        assert w.selectables[w.selected]["kind"] == "cast"
+    else:
+        assert w.selectables[w.selected]["name"] == "Benedict Wong"
+    assert w.view == "strip" and names(w)[0] == "Benedict Wong"
+
+
 def padded(box, pad=12):
     x, y, w, h = box
     return (x - pad, y - pad, w + 2 * pad, h + 2 * pad)
@@ -715,7 +859,7 @@ def test_faces_layout_once_and_order_independent(overlay, monkeypatch):
     window._cycle_style()
     assert window.style == "faces" and len(calls) == 1  # Style keeps the placement
     window._cycle_score()
-    assert window.style == "faces" and len(calls) == 2  # the score line changes the card size
+    assert window.style == "faces" and len(calls) == 1  # A1: Score keeps the same card geometry
 
 
 @pytest.mark.parametrize("case", ["nine", "none", "no-bbox"])
@@ -859,9 +1003,16 @@ def card_texts(window, entry):
             and entry["y"] <= t.y < entry["y"] + entry["h"]]
 
 
+def match_images(window, entry):
+    return [c for c in window.window.controls if isinstance(c, Image) and c.source
+            and Path(c.source).name.startswith("match-")
+            and entry["x"] <= c.x < entry["x"] + entry["w"] and entry["y"] <= c.y < entry["y"] + entry["h"]]
+
+
 def assert_block_centred(window, entry, top_pad=0):
     texts = card_texts(window, entry)
-    top, bottom_ = min(t.y for t in texts), max(t.y + t.h for t in texts)
+    items = texts + match_images(window, entry)
+    top, bottom_ = min(t.y for t in items), max(t.y + t.h for t in items)
     above, below = top - entry["y"], entry["y"] + entry["h"] - bottom_
     assert abs(above - below) <= 2, (entry["name"], above, below)
     return sorted(texts, key=lambda t: t.y)
@@ -974,6 +1125,109 @@ def test_panel_opacity_setting(overlay, style, value, alpha):
 def test_percent_is_floored_without_float_error(overlay, similarity, text):
     window = faces(overlay, F2)
     assert window.score(dict(F2[0], similarity=similarity))[0] == text
+
+
+def test_match_textures_fit_all_skin_palettes(overlay):
+    import struct
+
+    w = overlay.OverlayWindow()
+    for palette in w.PALETTES:
+        w._apply_palette(palette)
+        labels = [(text, colour) for _, text, colour in w.MATCH_LABELS] + [("Possible", w.BOTTOM["possible"])]
+        for text, colour in labels:
+            path = ADDON / "resources" / "media" / ("match-" + text.lower().replace(" ", "-") + ".png")
+            data = path.read_bytes()
+            assert data[:8] == b"\x89PNG\r\n\x1a\n"
+            assert struct.unpack(">IIBB", data[16:26]) == (2 * w.MATCH_WIDTHS[text], 36, 8, 6)
+            assert w._match_width([(text, colour)]) <= w._actor_column(w.B_CAST_W, True)
+            assert w._reason_background(colour).startswith("FF")
+    w._apply_palette("estuary")
+    assert w._reason_background("FFFFD08A") == "FF404342"
+
+
+# A1 (owner): one cast hierarchy, no movement when the viewer hides match details.
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("actor,role", [
+    ("Al Li", "Jo"), ("Kristen Wiig", "Annie Montrose"),
+    ("Maya Elizabeth Harcourt", "Amelia Jane Ravenswood"),
+    ("Cassandra Alexandra Montgomery", "Charlotte Genevieve Abernathy"),
+])
+def test_a1_cast_geometry_and_visibility(overlay, style, actor, role):
+    person = face_person(actor, (850, 248, 136, 200), role=role)
+    reasons = [("small_region", "Small region", "FFFFD08A"),
+               ("low_similarity", "Low similarity", "FFFFAAA0"),
+               ("close_candidates", "Close candidates", "FFCCB9FF")]
+    for count in range(4):
+        person.update(accepted=not count, match_reasons=[code for code, _, _ in reasons[:count]],
+                      similarity=0.32 if count >= 2 else 0.488)
+        window = bottom(overlay, [person], C1_CREW) if style == "bottom" else faces(overlay, [person])
+        assert window.style == style
+        tile = next(e for e in cards(window) if e["name"] == actor)
+        photo = next(c for c in window.window.controls if c.source == "p.jpg")
+        assert (photo.w, photo.h) == (84, 126)
+        assert photo.x + photo.w == tile["x"] + tile["w"] - 12
+        assert abs(2 * (photo.y - tile["y"]) + photo.h - tile["h"]) <= 1
+        lines = assert_block_centred(window, tile)
+        tags = match_images(window, tile)
+        assert [(Path(t.source).stem, t.color) for t in tags] == [
+            ("match-" + code.replace("_", "-"), colour) for code, _, colour in reasons[:count]]
+        boxes = [c for c in window.window.controls if isinstance(c, Image)
+                 and c.color in [window._reason_background(color) for _, _, color in reasons]]
+        assert len(boxes) == count and len({b.w for b in boxes}) <= 1
+        for i, (tag, box) in enumerate(zip(tags, boxes)):
+            assert Path(tag.source).is_file() and tag.h == 18
+            assert box.color == window._reason_background(tag.color) and box.w >= tag.w + 4
+            assert box.color.startswith("FF") and box.color not in (tag.color, window.BOTTOM["card"])
+            assert abs(2 * (tag.x - box.x) + tag.w - box.w) <= 1
+            assert abs(2 * (tag.y - box.y) + tag.h - box.h) <= 1
+            for item in (tag, box):
+                assert tile["x"] + 12 <= item.x and item.x + item.w <= tile["x"] + tile["w"] - 12
+                assert tile["y"] <= item.y and item.y + item.h <= lines[0].y
+                assert not overlaps(item, photo) and not any(overlaps(item, b) for b in boxes[:i])
+        assert " ".join(t.text for t in lines if t.color == window.BOTTOM["primary"]) == actor
+        assert " ".join(t.text for t in lines if t.color == window.BOTTOM["secondary"]) == role
+        assert lines[-1].text == ("32%" if count >= 2 else "48%")
+        assert lines[-1].font == "font_flag"
+        assert all(t.font == "font20_title" for t in lines if t.color == window.BOTTOM["secondary"])
+        if actor == "Al Li":
+            assert lines[0].font == "font25_title"
+        for i, t in enumerate(lines):
+            assert t.align & 2 and window._text_width(t.text, t.font) <= t.w + 1
+            assert tile["x"] <= t.x and t.x + t.w <= tile["x"] + tile["w"]
+            assert tile["y"] <= t.y and t.y + t.h <= tile["y"] + tile["h"]
+            assert not overlaps(t, photo) and not any(overlaps(t, b) for b in lines[:i])
+        geometry = tile["gui"]
+        window._cycle_score()
+        after = next(e for e in cards(window) if e["name"] == actor)
+        assert after["gui"] == geometry
+        hidden = assert_block_centred(window, after)
+        assert " ".join(t.text for t in hidden) == actor + " " + role
+        assert not match_images(window, after)
+        assert not any(b in window.window.controls for b in boxes)
+        assert not window._show_possible(person)
+        assert person["accepted"] is (not count)
+        window._cycle_score()
+        again = next(e for e in cards(window) if e["name"] == actor)
+        assert [c.source for c in match_images(window, again)] == [c.source for c in tags]
+        assert [(t.text, t.color) for t in assert_block_centred(window, again)] == [(t.text, t.color) for t in lines]
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("show", ["both", "score", "labels"])
+def test_score_bands_and_old_engine_fallback(overlay, style, show):
+    person = face_person("Kristen Wiig", (850, 248, 136, 200), False, role="Annie Montrose")
+    for score, colour in [(0.3599, "FFB4C7D4"), (0.36, "FF67C8F5"), (0.4999, "FF67C8F5"), (0.50, "FF81E4C1")]:
+        person["similarity"] = score
+        options = {"match_details_show": show}
+        w = bottom(overlay, [person], C1_CREW, **options) if style == "bottom" else faces(overlay, [person], **options)
+        tile = next(e for e in cards(w) if e["name"] == "Kristen Wiig")
+        lines = assert_block_centred(w, tile)
+        assert [Path(c.source).name for c in match_images(w, tile)] == ([] if show == "score" else ["match-possible.png"])
+        assert [line.color for line in lines if line.text.endswith("%")] == ([] if show == "labels" else [colour])
+        assert w._match_labels(dict(person, match_reasons=["unknown"])) == w._match_labels(person)
+        assert w._match_labels(dict(person, accepted=True, match_reasons=["small_region"])) == []
+        w._cycle_score()
+        assert not match_images(w, tile)
 
 
 # -- the add-on stop never waits on Kodi's GUI thread (the freeze) ----------
@@ -1276,11 +1530,83 @@ def test_episode_cast_button_and_tabs_switch_to_the_whole_series(overlay):
     assert window.cast_list == "main"
 
 
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("shortcut", ["fkeys", "colours"])
+@pytest.mark.parametrize("score_format", ["percentage", "statistics"])
+def test_match_details_keeps_visibility_format_and_focus(overlay, monkeypatch, style, shortcut, score_format):
+    writes = []
+    addon = sys.modules["xbmcaddon"].Addon
+    monkeypatch.setattr(addon, "setSettingBool", lambda _, key, value: writes.append((key, value)), raising=False)
+    monkeypatch.setattr(addon, "getSetting", lambda _, key: score_format if key == "match_score" else "", raising=False)
+    monkeypatch.setattr(addon, "setSetting", lambda _, key, value: writes.append((key, value)))
+    people = [F2[0], dict(F2[1], match_reasons=["small_region", "low_similarity", "close_candidates"],
+                         portrait="candidate.jpg")]
+    options = dict(shortcut_keys=shortcut, match_score=score_format, face_outlines=True)
+
+    def configure(show):
+        settings = dict(options, match_details_show=show)
+        if style == "bottom":
+            return bottom(overlay, people, C1_CREW, **settings)
+        return faces(overlay, people, **settings)
+
+    def geometry(window):
+        return [(entry["kind"], entry["gui"]) for entry in window.selectables]
+
+    initial = geometry(configure("both"))
+    for show in ("both", "score", "labels", ""):
+        window = configure(show)
+        assert window.style == style
+        selected = next(i for i, entry in enumerate(window.selectables) if entry["name"] == "Benedict Wong")
+        window._select(selected)
+        faces_before = window._face_cards
+        writes.clear()
+        for action, key, details_on in ((0, 0, True), (0, 61586, False), (217, 0, True)):
+            if action or key:
+                window._on_action(action, key)
+            texts = {control.text for control in labels(window)}
+            assert ("Match details: On" if details_on else "Match details: Off") in texts
+            show_score = details_on and show != "labels"
+            show_labels = details_on and show != "score"
+            assert any(text.endswith("%") for text in texts) == (show_score and score_format == "percentage")
+            assert any(text.startswith("sim ") for text in texts) == (show_score and score_format == "statistics")
+            entry = window.selectables[selected]
+            tags = {"match-small-region", "match-low-similarity", "match-close-candidates"}
+            assert {Path(c.source).stem for c in match_images(window, entry)} == (tags if show_labels else set())
+            assert_block_centred(window, entry)
+            portrait = next(c for c in window.window.controls if c.source == "candidate.jpg")
+            assert portrait.color == (window.B_DIM if show_labels else "FFFFFFFF")
+            assert any(c.color == window.MARK["possible"] for c in frame_parts(window)) == show_labels
+            assert geometry(window) == initial
+            assert window._face_cards is faces_before and window.selected == selected
+            assert window.settings["match_details_show"] == show and window.settings["match_score"] == score_format
+        assert writes == [("show_score", False), ("show_score", True)]
+
+
+def test_labels_only_stacks_three_boxes_beside_the_portrait(overlay):
+    person = face_person("Cassandra Alexandra Montgomery", (850, 248, 136, 200),
+                         accepted=False, role="Charlotte Genevieve Abernathy")
+    person["match_reasons"] = ["small_region", "low_similarity", "close_candidates"]
+    both = bottom(overlay, [person], C1_CREW)
+    tile = next(e for e in cards(both) if e["name"] == person["actor"]["name"])
+    assert len({c.y for c in match_images(both, tile)}) == 2  # the widest state needs a pair
+
+    window = bottom(overlay, [person], C1_CREW, match_details_show="labels")
+    entry = next(e for e in cards(window) if e["name"] == person["actor"]["name"])
+    assert entry["gui"] == tile["gui"]
+    tags = match_images(window, entry)
+    assert len(tags) == len({c.y for c in tags}) == 3
+    backgrounds = {window._reason_background(tag.color) for tag in tags}
+    boxes = [c for c in window.window.controls if isinstance(c, Image) and c.color in backgrounds]
+    portrait = next(c for c in window.window.controls if c.source == "p.jpg")
+    assert len(boxes) == 3 and not any(overlaps(c, portrait) for c in boxes + tags)
+    assert not any(c.text.endswith("%") for c in assert_block_centred(window, entry))
+
+
 def test_f_keys_and_colour_buttons_work_the_header_row(overlay):
     window, calls = _episode_window(overlay, SERIES_INFO)
-    window._on_action(0, 61586)  # F3: Score
+    window._on_action(0, 61586)  # F3: Match details
     assert window.settings["show_score"] is False
-    window._on_action(217)  # yellow: Score again
+    window._on_action(217)  # yellow: Match details again
     assert window.settings["show_score"] is True
     window._on_action(0, 61584)  # F1: Episode Cast
     assert window.view == "cast" and window.cast_list == "main"
@@ -1759,6 +2085,202 @@ def dock(overlay, style="bottom", crew=C1_CREW, keys="fkeys", key="F4", scope=No
 
 def answer(people=C1_CAST, crew=C1_CREW, scope=None):
     return {"source": "screen", "unknown_faces": 0, "people": list(people), "crew": list(crew), "cast_scope": scope}
+
+
+def _partial_controls(w):
+    title = next(c for c in labels(w) if c.text == "X-RAY")
+    rail, fill = w._partial_line[:2]
+    assert rail in shown(w) and fill in shown(w)
+    assert (rail.x, rail.y, rail.w, rail.h) == (title.x, title.y + title.h + 1, 96, 4)
+    assert (fill.y, fill.h) == (rail.y, rail.h) and rail.x <= fill.x < fill.x + fill.w <= rail.x + rail.w
+    assert not any(overlaps(rail, c) for c in labels(w))
+    return rail, fill
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("photos", [False, True])
+def test_progressive_scan_matches_final_edges_and_underlines_only_arrivals(overlay, monkeypatch, style, photos):
+    clock = [10.0]
+    monkeypatch.setattr(overlay.time, "monotonic", lambda: clock[0])
+    w = dock(overlay, style)
+    w.settings.update(show_portrait=photos, show_unknown=False, face_outlines=False, show_score=False)
+    old = F2[0]
+    late = face_person("Chiwetel Ejiofor", (1406, 500, 45, 56), False, pid=42)
+    first = dict(answer([old]), unknown_faces=1, unknown_boxes=[late["bbox"]])
+    w.show_result(first, partial=True, progress=0.65)
+    rail, fill = _partial_controls(w)
+    assert len(w.motion.sweeps) == 1 and len(w.motion.rails) == 5
+    assert w._frame_box(w._units(w._face_rect(late))) == (1395, 489, 67, 78)
+    top, bottom, left, right, sweep = w.motion.rails
+    assert (top.x, top.y, top.w, bottom.y + bottom.h) == (1395, 489, 67, 567)
+    assert sweep.source.endswith("sweep.png") and sweep.color[:2] != "FF"
+    assert w._unknown == 0 and not w._score_on()
+    selected, batches, draw = w.selected, w.window.batches, w._draw_no
+    xs = []
+    for seconds in (0.0, 0.45, 0.85):
+        clock[0] = 10 + seconds
+        w.animate()
+        xs.append(sweep.x)
+        assert left.x + left.w <= sweep.x < sweep.x + sweep.w <= right.x
+        assert top.y + top.h <= sweep.y < sweep.y + sweep.h <= bottom.y
+        assert (w.selected, w.window.batches, w._draw_no) == (selected, batches, draw)
+    assert xs[0] < xs[1] < xs[2] and not w.motion.lines
+    assert rail in shown(w) and fill in shown(w)
+    final = answer([old, late])
+    w.refresh_result(final)
+    assert not w.motion.sweeps and sweep not in shown(w) and rail not in shown(w)
+    assert w.selectables[w.selected]["name"] == old["actor"]["name"]
+    assert len(w.motion.lines) == 1 and not w._score_on()
+    line = w.motion.lines[0][0]
+    entry = next(e for e in w.selectables if e["name"] == "Chiwetel Ejiofor")
+    x, y, width, height = entry["gui"]
+    assert (line.x, line.y, line.h, line.color) == (x, y + height - 4, 4, "FF8FE0D0")
+    assert bool([c for c in shown(w) if c.source == "p.jpg"]) == photos
+    start = clock[0]
+    for seconds, ratio in ((.12, .5), (.24, 1), (.395, .5)):
+        clock[0] = start + seconds
+        w.animate()
+        assert abs(line.w - round(width * ratio)) <= 1
+        assert line.x == (x if seconds <= .24 else x + width - line.w)
+    clock[0] = start + .56
+    w.animate()
+    assert not w.motion.lines and line not in w.window.controls
+    w.refresh_result(dict(final, latency_ms=123))
+    assert not w.motion.lines
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_progressive_scan_only_unknown_faces_and_silent_duplicate_final(overlay, style):
+    w = dock(overlay, style)
+    w.settings["show_unknown"] = True
+    data = dict(answer(F2[:1]), unknown_faces=1, unknown_boxes=[F2[1]["bbox"]])
+    w.show_result(data, partial=True, info_loader=lambda *_: {})
+    w.motion.replace(w, overlay.pending_faces(dict(data, pending_boxes=[p["bbox"] for p in F2])))
+    assert len(w.motion.sweeps) == 1
+    assert w.motion.rails[0].x == 1180 - 11
+    for button in (61585, 61586):
+        w._on_action(0, button)
+        assert len(w.motion.sweeps) == 1 and not w.motion.lines and w._partial_line
+    w._select(next(i for i, e in enumerate(w.selectables) if e["name"] == F2[0]["actor"]["name"]))
+    w._open_info(w.selectables[w.selected])
+    assert not w.motion.sweeps
+    w._on_action(10)
+    assert len(w.motion.sweeps) == 1
+    before = w._draw_no, w.selected
+    marks = list(w.motion.rails)
+    w.refresh_result(data)
+    assert not w.motion.rails and not w.motion.lines and not w._partial_line
+    assert not set(marks).intersection(w.window.controls)
+    assert before == (w._draw_no, w.selected) and w._unknown == 1
+
+
+def test_progressive_fast_final_without_detection_progress_has_no_motion(overlay):
+    w = dock(overlay, "faces")
+    w.show_result(answer(F2))
+    assert not w.motion.sweeps and not w.motion.lines and not w._partial_line
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_progressive_scan_bounds_budget_invalid_geometry_and_close(overlay, style):
+    w = dock(overlay, style)
+    box = at(0, 730, 200, 280)
+    invalid = [None, {}, dict(box, w=0), dict(box, h=-1), dict(box, x=float("nan")),
+               dict(box, y=float("inf")), dict(box, x=True), dict(box, y="bad")]
+    assert overlay.pending_faces(dict(source="screen", pending_boxes=invalid)) is None
+    assert overlay.pending_faces(dict(source="file", pending_boxes=[box], frame={"width":0, "height":1})) is None
+    w.motion.replace(w, overlay.pending_faces(dict(source="screen", pending_boxes=[box, box])))
+    assert len(w.motion.sweeps) == 1
+    assert all(c.x >= 0 and c.y + c.h <= w._panel_span()[0] for c in w.motion.rails)
+    data = dict(source="file", frame={"width": 1920, "height": 800},
+                pending_boxes=[at(120*i, 0, 80, 100) for i in range(12)])
+    w.motion.replace(w, overlay.pending_faces(data))
+    assert len(w.motion.sweeps) == 8 and len(w.motion.rails) == 40
+    assert w.motion.rails[0].y == 140 - 11
+    w.close()
+    w.animate()
+    assert not w.motion.pending and not w.motion.rails and not w.window.controls
+
+
+def test_progressive_scan_clips_upper_dock_and_avoids_open_face_cards(overlay):
+    w = dock(overlay, "faces")
+    low = face_person("Actor", (95, 800, 120, 220))
+    w.show_result(answer([low]), partial=True)
+    assert w._faces_top
+    rect = next(e["gui"] for e in w.selectables if e.get("name") == "Actor")
+    data = dict(source="screen", pending_boxes=[at(*rect), at(880, 160, 160, 240)])
+    w.motion.replace(w, overlay.pending_faces(data))
+    assert len(w.motion.sweeps) == 1
+    assert all(c.y >= w.T_FACES_H for c in w.motion.rails)
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+@pytest.mark.parametrize("up", [False, True])
+@pytest.mark.parametrize("crew", [[], C1_CREW])
+def test_progressive_line_tracks_header_keys_and_duplicate_final(overlay, style, up, crew):
+    w = dock(overlay, style, crew)
+    assert w._partial_line is None
+    people = [face_person("Actor", (95, 800, 120, 220))] if up else F2
+    result = answer(people, crew)
+    w.show_result(result, partial=True, progress=0.65)
+    for key in (None, 61586, 61585, 61586):
+        if key:
+            w._on_action(0, key)
+        rail, fill = _partial_controls(w)
+        assert (rail.y < 300) == up
+        assert (rail.color, fill.color) == ("FF46606B", "FF8FE0D0")
+        assert fill.x == rail.x and fill.w == 62
+    assert w.style != style and w._score_on() and w.selectables[w.selected]["kind"] == "style"
+    before = w._draw_no, w.selected, w.window.batches
+    w.set_partial_progress(None)
+    assert (fill.x, fill.w) == (rail.x + 36, 24)
+    w.set_partial_progress(0)
+    assert fill.color == rail.color and fill.x == rail.x
+    w.refresh_result(result, partial=True, progress=0.5)
+    assert fill.w == 48 and fill.color == "FF8FE0D0" and fill.x == rail.x
+    controls = [c for c in w.window.controls if c not in (rail, fill)]
+    w.refresh_result(dict(result, latency_ms=300))
+    assert w.window.controls == controls and w._partial_line is None
+    assert before == (w._draw_no, w.selected, w.window.batches)
+    w.set_partial_progress(0.6)
+    assert w.window.controls == controls
+
+
+@pytest.mark.parametrize("page", ["info", "cast"])
+@pytest.mark.parametrize("complete", [False, True])
+def test_progressive_line_browsing_and_back(overlay, page, complete):
+    w = dock(overlay, "faces")
+    w.settings["info_first"] = True
+    w.show_result(answer(F2), cast_loader=lambda: [{"id": "1", "name": "A", "roles": []}],
+                  info_loader=lambda *_: {}, partial=True)
+    rail, fill = _partial_controls(w)
+    if page == "cast":
+        w._on_action(0, 61584)
+    else:
+        w._activate()
+    assert w.view == page and w._partial_line is None
+    assert rail not in w.window.controls and fill not in w.window.controls
+    page_controls = list(w.window.controls)
+    w.set_partial_progress(0.5)
+    w.refresh_result(answer(THREE), partial=not complete, progress=0.75 if not complete else None)
+    assert page_controls == w.window.controls
+    w._on_action(10)
+    assert w.view == "strip"
+    if complete:
+        assert w._partial_line is None
+    else:
+        rail, fill = _partial_controls(w)
+        assert fill.w == 72
+    w._on_action(10)
+    assert w.closed and not w.window.controls and w._partial_line is None
+
+
+@pytest.mark.parametrize("colour", ["arctic", "pine", "violet", "oxblood"])
+def test_progressive_line_uses_selected_colours(overlay, colour):
+    w = dock(overlay)
+    w._apply_palette(colour)
+    w.show_result(answer(), partial=True)
+    rail, fill = _partial_controls(w)
+    assert (rail.color, fill.color) == (w.BOTTOM["rule"], w.BOTTOM["accent"])
 
 
 def shown(window):

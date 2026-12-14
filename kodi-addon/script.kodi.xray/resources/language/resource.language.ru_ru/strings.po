@@ -263,11 +263,11 @@ msgid "Match score format"
 msgstr ""
 
 msgctxt "#32113"
-msgid "How the match score is written: a percentage, or statistics (similarity and the gap to the next actor). The Score button on the panel turns the score on or off."
+msgid "Show the score as a percentage or as statistics (similarity and the gap to the next actor). Match details controls visibility."
 msgstr ""
 
 msgctxt "#32114"
-msgid "Percent"
+msgid "Percentage"
 msgstr ""
 
 msgctxt "#32115"
@@ -307,15 +307,15 @@ msgid "Choose panel style button"
 msgstr ""
 
 msgctxt "#32124"
-msgid "Current match score button"
+msgid "Current Match details button"
 msgstr ""
 
 msgctxt "#32125"
-msgid "Changes the match score while X-Ray is open. The Score button on the panel always works too."
+msgid "Choose another button to switch Match details on or off. F3 and the yellow button still work."
 msgstr ""
 
 msgctxt "#32126"
-msgid "Choose match score button"
+msgid "Choose Match details button"
 msgstr ""
 
 msgctxt "#32127"
@@ -351,11 +351,11 @@ msgid "Pine Shadow"
 msgstr ""
 
 msgctxt "#32135"
-msgid "Show match score"
+msgid "Match details"
 msgstr ""
 
 msgctxt "#32136"
-msgid "Show the match score on the cards. The Score button on the panel switches it. Possible matches are always marked."
+msgid "Turn match details on or off. Press F3 or the yellow button while the panel is open to switch this setting."
 msgstr ""
 
 msgctxt "#32139"
@@ -468,4 +468,32 @@ msgstr ""
 
 msgctxt "#32166"
 msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
+msgstr ""
+
+msgctxt "#32167"
+msgid "Show"
+msgstr ""
+
+msgctxt "#32168"
+msgid "Choose which information appears on the cards when Match details is on."
+msgstr ""
+
+msgctxt "#32169"
+msgid "Score and labels"
+msgstr ""
+
+msgctxt "#32170"
+msgid "Score only"
+msgstr ""
+
+msgctxt "#32171"
+msgid "Labels only"
+msgstr ""
+
+msgctxt "#32172"
+msgid "Diagnostics"
+msgstr ""
+
+msgctxt "#32173"
+msgid "View versions, connection, cache and analysis times."
 msgstr ""

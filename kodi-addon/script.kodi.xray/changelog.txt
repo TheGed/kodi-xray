@@ -4,6 +4,25 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.2.2, engine 22, Windows server 12
+
+- **Cards and Faces.** X-Ray shows the first matches while it checks the remaining
+  faces. A light sweeps across each face being checked. A brief underline marks
+  each new card. You can keep browsing while the guest cast loads.
+- **Match details.** Engine 22 can explain an uncertain match with Small region,
+  Low similarity or Close candidates. In Settings → Panel, choose Score and labels,
+  Score only or Labels only. The Match details button turns your selection on or off.
+- **Diagnostics.** Open Settings → Setup → Troubleshooting → Diagnostics to see
+  versions, connection status, cache use and analysis times. The start page shows
+  the add-on and engine versions. X-Ray learns your External engine version during
+  playback, so opening the menu leaves an idle server asleep.
+- **Video file.** Different cuts of the same movie could share a saved result at the
+  same time. Engine 22 reuses a result only for the same video and position during
+  playback. The cast photos stay available across sessions.
+- **Windows server.** Server 12 includes engine 22. Setup checks permissions and
+  stages the update while the current server keeps running. If the new server fails
+  to start, Setup tries to restore the previous version, settings and database.
+
 ## Add-on 1.2.1, engine 21, Windows server 11
 
 - **Internal engine.** The progress bar follows the download, verification, unpacking and

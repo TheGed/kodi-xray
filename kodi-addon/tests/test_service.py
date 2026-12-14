@@ -8,6 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
+from xml.etree import ElementTree
 
 import pytest
 
@@ -148,6 +149,31 @@ def service(kodi, monkeypatch):
     c.home = controller.HOME
     c.toasts = c.told  # what X-Ray said, on its own panel (Kodi toasts: kodi.toasts, always empty)
     return c
+
+
+def test_match_details_settings_order_and_defaults():
+    settings = ElementTree.parse(ADDON / "resources" / "settings.xml")
+    group = settings.find(".//setting[@id='show_score']/..")
+    assert [setting.get("id") for setting in group][:3] == [
+        "show_score", "match_details_show", "match_score",
+    ]
+    master, show, score = list(group)[:3]
+    assert [setting.findtext("default") for setting in (master, show, score)] == ["true", "both", "percentage"]
+    assert [option.text for option in show.findall("./constraints/options/option")] == ["both", "score", "labels"]
+    assert [option.text for option in score.findall("./constraints/options/option")] == ["percentage", "statistics"]
+
+
+@pytest.mark.parametrize("profile, expected", [
+    ({}, (True, "both", "percentage")),
+    ({"show_score": "false", "match_score": "statistics"}, (False, "both", "statistics")),
+    ({"match_score": "hidden"}, (True, "both", "hidden")),
+    ({"match_details_show": "score", "match_score": "statistics"}, (True, "score", "statistics")),
+    ({"match_details_show": "labels"}, (True, "labels", "percentage")),
+])
+def test_match_details_settings_read_profile(service, kodi, profile, expected):
+    kodi.settings.update(profile)
+    settings = service.settings()
+    assert (settings["show_score"], settings["match_details_show"], settings["match_score"]) == expected
 
 
 def feed(c, *results):

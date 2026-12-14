@@ -44,6 +44,11 @@ class SessionStartRequest(BaseModel):
     media: MediaPayload
 
 
+class ExternalEngine(BaseModel):
+    version: int = Field(ge=1, le=999999)
+    distribution: Literal["docker", "windows"]
+
+
 class SessionStartResponse(BaseModel):
     state: Literal["accepted"] = "accepted"
     media_key: str
@@ -51,6 +56,7 @@ class SessionStartResponse(BaseModel):
     gallery_queued: int = 0
     crew: list["CrewResponse"] = Field(default_factory=list)
     cast_scope: str | None = None  # film, episode or show: the add-on's cast button before any answer
+    external_engine: ExternalEngine | None = None
 
 
 class PlaybackPayload(BaseModel):
@@ -130,6 +136,7 @@ class PersonResponse(BaseModel):
     similarity: float
     top2_margin: float
     accepted: bool
+    match_reasons: list[Literal["small_region", "low_similarity", "close_candidates"]] = Field(default_factory=list)
 
 
 class CrewResponse(BaseModel):

@@ -1,16 +1,21 @@
 # Kodi X-Ray Server for Windows: sets up and controls the face engine's background task.
-# The setup program (KodiXRayServerSetup.exe) runs "setup" and "remove"; the Start menu
+# The setup program (KodiXRayServerSetup.exe) runs "preflight", "setup", "upgrade" and "remove"; the Start menu
 # shortcuts run "start", "stop", "info" and "update".
 param(
-  [Parameter(Position = 0)][ValidateSet("setup", "start", "stop", "info", "remove", "update")][string]$Action = "info",
+  [Parameter(Position = 0)][ValidateSet("preflight", "upgrade", "setup", "start", "stop", "info", "remove", "update")][string]$Action = "info",
+  [string]$InstallDir = "",
   [string]$TmdbKeyFile = "",
   [switch]$Quiet
 )
+# After server 11: a PowerShell 7 parent can put incompatible modules ahead of
+# Windows PowerShell's own Get-Acl. Set this before the first command autoloads.
+if ($PSEdition -eq "Desktop") { $env:PSModulePath = "$PSHOME\Modules" }
 $ErrorActionPreference = "Stop"
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
+  if ($Action -in @("preflight", "setup", "upgrade")) { exit 1 }  # Setup itself must already be elevated.
   # The task runs as SYSTEM and the keys are readable by administrators only: Windows asks once (UAC).
   Start-Process powershell.exe -Verb RunAs -ArgumentList @(
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $Action)
@@ -18,7 +23,7 @@ if (-not $admin) {
 }
 
 $name = "Kodi X-Ray Server"
-$app = $PSScriptRoot
+$app = if ($InstallDir -and $Action -in @("preflight", "upgrade")) { $InstallDir } else { $PSScriptRoot }
 $data = Join-Path $env:ProgramData $name
 $exe = Join-Path $app "xray-engine\xray-engine.exe"
 $envFile = Join-Path $data "server.env"
@@ -57,8 +62,8 @@ function Read-Saved {
 }
 
 function Stop-Server {
-  if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+  if (Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
   }
   Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
   Start-Sleep -Seconds 1
@@ -94,7 +99,7 @@ function Show-Info {
   $token = (Read-Saved)["XRAY_API_TOKEN"]
   $ip = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" } |
     ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1
-  $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+  $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
   $running = [bool](Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
   Write-Host ""
   if ($running) {
@@ -222,7 +227,7 @@ function Hide-TokenInLog($token) {
   }
 }
 
-function Install-Server {
+function Write-ServerKeys {
   # Keys: a new access token on the first install, the same one on updates.
   $saved = Read-Saved
   $token = $saved["XRAY_API_TOKEN"]
@@ -248,11 +253,21 @@ function Install-Server {
   if ([IO.File]::ReadAllText($next) -ne $content) { Remove-Item -LiteralPath $next -Force; throw "Could not write $envFile." }
   Move-Item -LiteralPath $next -Destination $envFile -Force
 
+  return $token
+}
+
+function Install-Server {
+  $token = Write-ServerKeys
   # Firewall: only this program, only from your home network.
   Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Protocol TCP `
     -LocalPort $port -RemoteAddress LocalSubnet -Profile Private | Out-Null
 
+  Register-Server
+  Start-CheckedServer $token
+}
+
+function Register-Server {
   # Start with Windows, before anyone signs in; restart if it stops.
   # 1.2.0: on demand. Only a small listener while nothing is asked; the engine starts at a request.
   $arguments = "--data-dir `"$data`" --listen 0.0.0.0 --port $port --env-file `"$envFile`" --log-file `"$data\server.log`" --on-demand 120"
@@ -263,8 +278,124 @@ function Install-Server {
     -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
   Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
     -Description "Face engine for Kodi X-Ray (https://github.com/TheGed/kodi-xray)" -Force | Out-Null
-  Start-ScheduledTask -TaskName $name
+}
+
+function Start-CheckedServer($token) {
+  Start-ScheduledTask -TaskName $name -TaskPath "\"
   if (-not (Wait-Ready $token)) { throw "The server did not start. See $data\server.log" }
+}
+
+function Test-Setup {
+  # Read-only, also run from the private copy in Setup before it writes anything.
+  Get-Command Get-Acl, Get-ScheduledTask, Stop-ScheduledTask, Start-ScheduledTask, Register-ScheduledTask,
+    Export-ScheduledTask, Disable-ScheduledTask, Get-NetTCPConnection, Get-CimInstance, Invoke-RestMethod | Out-Null
+  if (Test-Path -LiteralPath $data) {
+    $why = Test-Untrusted $data
+    if (-not $why) { $why = Find-Untrusted $data }
+    if ($why) { throw $why }
+  }
+  if (Get-PortOwners | Where-Object { $_ -ne $exe }) { throw "Another program is using port $port." }
+  if (Test-Path -LiteralPath $exe) {
+    # A first install interrupted before task registration must still be repairable.
+    $task = Get-ScheduledTask -TaskPath "\" | Where-Object { $_.TaskName -eq $name }
+    if (-not $task -and $Action -eq "preflight" -and
+        -not (Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+      Write-Host "No previous server task"
+      return
+    }
+    $saved = Read-Saved
+    if (-not $saved["XRAY_API_TOKEN"] -or -not $saved["XRAY_TMDB_TOKEN"]) {
+      throw "Could not read the saved server keys."
+    }
+    if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe) {
+      throw "The scheduled task does not point to this server."
+    }
+  }
+}
+
+function Update-Installation {
+  # Only the staged copy runs this. Keep the old firewall rule (same program and port).
+  $stage = $PSScriptRoot
+  if ((Split-Path -Parent $stage) -ne $app -or -not (Test-Path -LiteralPath "$stage\xray-engine\xray-engine.exe") -or
+      -not (Test-Path -LiteralPath $exe)) { throw "Incomplete server update." }
+  $task = Get-ScheduledTask -TaskName $name -TaskPath "\"
+  $xml = Export-ScheduledTask -TaskName $name -TaskPath "\"
+  if (-not $xml) { throw "Could not save the server task." }
+  $disabled = $task.State -eq "Disabled"
+  $running = $task.State -eq "Running" -or [bool](Get-Process xray-engine -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $exe })
+  $token = (Read-Saved)["XRAY_API_TOKEN"]
+  $id = [guid]::NewGuid().ToString("N")
+  $old = Join-Path $app "previous-$id"
+  $snapshot = Join-Path $data "previous-$id"
+  $files = @("xray.db", "xray.db-wal", "xray.db-shm", "xray.db-journal", "engine.yaml")
+  $stopping = $replaced = $keysSaved = $registered = $keep = $false
+  try {
+    New-Item -ItemType Directory $old | Out-Null
+    New-Item -ItemType Directory $snapshot | Out-Null
+    icacls $snapshot /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
+    if ($LASTEXITCODE) { throw "Could not protect the recovery folder." }
+    $stopping = $true
+    Stop-Server
+    # SQLite and its journal must be copied together with both processes stopped.
+    if (Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
+      throw "The previous engine is still running."
+    }
+    foreach ($file in $files) {
+      if (Test-Path -LiteralPath "$data\$file") { Copy-Item -LiteralPath "$data\$file" -Destination $snapshot }
+    }
+    foreach ($file in @("xray-engine", "server.ps1")) {
+      Move-Item -LiteralPath "$app\$file" -Destination $old
+      Move-Item -LiteralPath "$stage\$file" -Destination $app
+    }
+    $replaced = $true
+    if ($TmdbKeyFile -and [IO.File]::ReadAllText($TmdbKeyFile).Trim()) {
+      Copy-Item -LiteralPath $envFile -Destination $snapshot
+      $keysSaved = $true
+      $token = Write-ServerKeys
+    }
+    $registered = $true
+    Register-Server
+    Start-CheckedServer $token
+    if ($disabled -or -not $running) { Stop-Server }
+    if ($disabled) {
+      Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
+    }
+  } catch {
+    $failure = $_
+    if (-not $stopping) { throw }
+    try {
+      if ($registered) { Stop-Server }
+      foreach ($file in @("xray-engine", "server.ps1")) {
+        if (Test-Path -LiteralPath "$old\$file") {
+          if (Test-Path -LiteralPath "$app\$file") { Move-Item -LiteralPath "$app\$file" -Destination $stage }
+          Move-Item -LiteralPath "$old\$file" -Destination $app
+        }
+      }
+      if ($replaced) {
+        foreach ($file in $files) {
+          if (Test-Path -LiteralPath "$snapshot\$file") {
+            Copy-Item -LiteralPath "$snapshot\$file" -Destination $data -Force
+          } elseif (Test-Path -LiteralPath "$data\$file") {
+            Remove-Item -LiteralPath "$data\$file" -Force
+          }
+        }
+        if ($keysSaved) {
+          [IO.File]::Replace("$snapshot\server.env", $envFile, "$snapshot\failed.env")
+        }
+      }
+      if ($registered) { Register-ScheduledTask -TaskName $name -TaskPath "\" -Xml $xml -Force | Out-Null }
+      if ($running) { Start-CheckedServer (Read-Saved)["XRAY_API_TOKEN"] }
+    } catch {
+      $keep = $true
+      throw "Recovery failed. Check $old and $snapshot. $($_.Exception.Message)"
+    }
+    throw "Restored the previous server. $($failure.Exception.Message)"
+  } finally {
+    if (-not $keep) {
+      Remove-Item -LiteralPath $old, $snapshot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
 }
 
 function ConvertTo-Version($text) {
@@ -322,22 +453,26 @@ function Update-Server {
     if ((Read-Saved)["XRAY_TMDB_TOKEN"]) { $arguments = @("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART") }
     $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Setup ended with code $($process.ExitCode). See $data\control.log" }
+    if ((ConvertTo-Version (Get-InstalledVersion)) -ne $latest) { throw "Setup did not install the requested version." }
   } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
   }
   Write-Host ""
-  Write-Host "  Updated to $($release.tag_name). The server is running." -ForegroundColor Green
+  Write-Host "  Updated to $($release.tag_name)." -ForegroundColor Green
   Write-Host ""
 }
 
 function Remove-Server {
   Stop-Server
-  if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+  if (Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $name -Confirm:$false
   }
   Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
 
+if ($Action -eq "preflight") {
+  try { Test-Setup; exit 0 } catch { Write-Host "Failed: $($_.Exception.Message)"; exit 1 }
+}
 $code = 0
 $transcript = $false
 if ($Action -ne "info") {
@@ -345,6 +480,7 @@ if ($Action -ne "info") {
   # on screen: Show-Info runs only after the transcript stops.
   try {
     if ($Action -eq "setup") { Initialize-Data }
+    if ($Action -eq "upgrade") { Test-Setup }
     Hide-TokenInLog (Read-Saved)["XRAY_API_TOKEN"]
   } catch {
     Write-Host ""
@@ -360,7 +496,8 @@ if ($Action -ne "info") {
 }
 try {
   switch ($Action) {
-    "setup" { Stop-Server; Install-Server }
+    "setup" { Install-Server }
+    "upgrade" { Update-Installation }
     "remove" { Remove-Server }
     "stop" {
       Stop-Server
@@ -372,12 +509,12 @@ try {
     }
     "start" {
       Enable-ScheduledTask -TaskName $name | Out-Null
-      Start-ScheduledTask -TaskName $name
+      Start-ScheduledTask -TaskName $name -TaskPath "\"
       Write-Host "Starting..."
       if (-not (Wait-Ready (Read-Saved)["XRAY_API_TOKEN"])) { throw "The server did not start. See $data\server.log" }
       Stop-Transcript | Out-Null
       $transcript = $false
-      Show-Info
+      if (-not $Quiet) { Show-Info }
     }
     "info" { Show-Info }
     "update" {

@@ -16,6 +16,7 @@ from typing import Any
 
 KEEP_SEC = 60.0
 MAX_ENTRIES = 32
+MAX_BOXES = 8  # Form 1: Kodi's maximum simultaneous Faces cards
 
 # Where each step starts and ends, as a share of the whole request. Reading the frame from a video
 # file is most of the work there (decoding up to a keyframe's worth of 4K frames); a captured
@@ -36,7 +37,9 @@ def _prune(now: float) -> None:
         del _entries[min(_entries, key=lambda k: _entries[k]["at"])]
 
 
-def report(progress_id: str | None, kind: str, step: str, done: int = 0, total: int = 0) -> None:
+def report(progress_id: str | None, kind: str, step: str, done: int = 0, total: int = 0, *,
+           pending_boxes: list[dict[str, float]] | None = None, frame: dict[str, int] | None = None,
+           source: str | None = None) -> None:
     """The request ``progress_id`` is at ``step`` (with ``done`` of ``total`` faces matched)."""
     if not progress_id:
         return
@@ -51,8 +54,17 @@ def report(progress_id: str | None, kind: str, step: str, done: int = 0, total: 
     with _lock:
         if progress_id not in _entries:
             _prune(now)
-        _entries[progress_id] = {"at": now, "step": step, "fraction": round(start, 3), "next": round(end, 3),
-                                 "faces_done": done, "faces_total": total}
+        entry = {"at": now, "step": step, "fraction": round(start, 3), "next": round(end, 3),
+                 "faces_done": done, "faces_total": total}
+        if step == "matching" and pending_boxes:
+            entry.update(pending_boxes=pending_boxes, frame=frame, source=source)
+        _entries[progress_id] = entry  # done replaces the entire transient snapshot
+
+
+def discard(progress_id: str | None) -> None:
+    if progress_id:
+        with _lock:
+            _entries.pop(progress_id, None)
 
 
 def get(progress_id: str) -> dict[str, Any] | None:

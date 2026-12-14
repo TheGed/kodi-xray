@@ -5,12 +5,13 @@
 #
 #   ./infra/engine/build-windows-setup.ps1 -Version 2 [-EngineDir build-windows\dist\xray-engine]
 #
-# Output in .\out: KodiXRayServerSetup.exe (+ .sha256)
+# Output in .\out: KodiXRayServerSetup.exe (+ .sha256 and the downloaded engine release marker)
 param([Parameter(Mandatory = $true)][string]$Version, [string]$EngineDir = "")
 $ErrorActionPreference = "Stop"
 $root = (Get-Location).Path
 $out = Join-Path $root "out"
 New-Item -ItemType Directory -Force $out | Out-Null
+$engineRelease = $null
 
 if (-not $EngineDir) {
   $work = Join-Path $root "build-windows-setup"
@@ -39,6 +40,8 @@ if (-not $EngineDir) {
   tar -C $work -xzf "$work\$asset"
   if ($LASTEXITCODE) { throw "tar failed" }
   $EngineDir = Join-Path $work "xray-engine"
+  $engineRelease = $tag
+  [IO.File]::WriteAllText((Join-Path $EngineDir "server-engine-release.txt"), "$engineRelease`n")
 }
 $EngineDir = (Resolve-Path $EngineDir).Path
 if (-not (Test-Path "$EngineDir\xray-engine.exe")) { throw "no xray-engine.exe in $EngineDir" }
@@ -56,4 +59,7 @@ if ($LASTEXITCODE) { throw "ISCC failed" }
 $file = Get-Item "$out\KodiXRayServerSetup.exe"
 $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$($file.FullName).sha256", "$hash  $($file.Name)`n")
+if ($engineRelease) {
+  [IO.File]::WriteAllText((Join-Path $out "windows-$engineRelease.txt"), "$engineRelease`n")
+}
 $file | Select-Object Name, Length

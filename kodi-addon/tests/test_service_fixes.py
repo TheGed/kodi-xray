@@ -4,10 +4,13 @@ import importlib
 import io
 import json
 import os
+import runpy
 import time
 import sys
 import tarfile
 import urllib.parse
+from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -20,6 +23,12 @@ class AnalysingPanel:
         self.result, self.closed, self.cancelled = result, False, False
         self.view = "analysing" if result.get("analysing") else ("loading" if result.get("loading") else "strip")
         self.progress, self.on_closed, self.notices, self.show_now = [], None, [], False
+        self.motion = self
+        self.pending = None
+
+    def replace(self, window, pending):
+        assert self is window and not self.closed
+        self.pending = pending
 
     def show(self):
         pass
@@ -52,6 +61,17 @@ class AnalysingPanel:
 
     def show_result(self, result, *_args, **_kwargs):
         self.result, self.view = result, "strip"
+        self.partial = _kwargs.get("partial", False)
+        self.fraction = _kwargs.get("progress")
+        return True
+
+    def set_partial_progress(self, fraction):
+        assert self.partial and not self.closed
+        self.fraction = fraction
+
+    def refresh_result(self, result, partial=False, progress=None):
+        self.partial, self.fraction = partial, progress
+        self.result = result
         return True
 
     def close(self):
@@ -266,14 +286,14 @@ def test_all_cast_uses_a_short_timeout(service, kodi, controller, monkeypatch):
 
 # -- 9. the X-Ray press opens our own panel at once, with a bar; no toast ------------
 
-def _press(c, kodi, controller, monkeypatch, capture=lambda: (b"\0" * 16, 2, 2)):
+def _press(c, kodi, controller, monkeypatch, capture=lambda: (b"\0" * 16, 2, 2), spawn=None):
     kodi.true |= {"VideoPlayer.IsFullscreen", "Player.Paused"}
     monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
     monkeypatch.setattr(controller, "capture_video", capture)
     monkeypatch.setattr(controller, "current_media", lambda **_: {"title": "Film"})
     monkeypatch.setattr(controller, "playback_position", lambda: 1.0)
     monkeypatch.setattr(controller, "video_color", lambda: "sdr")
-    c._spawn = lambda *_: None
+    c._spawn = spawn or (lambda *_: None)
     c.manual_trigger()
 
 
@@ -742,10 +762,10 @@ def test_missing_photos_are_step_one_then_the_same_bar_matches(service, kodi, co
     c.manual_trigger()
     panel, g = panels[0], c.generation
     assert spawned == [("gallery", "/api/v1/media/k1/gallery")]  # a quick look before the faces
-    feed(c, ("gallery", g, {"gallery_ready": 6, "gallery_queued": 3}, None))
-    assert panel.result["analysing"]["text"] == "1/2 Getting cast photos \u00b7 6 of 9"
+    feed(c, ("gallery", g, {"gallery_ready": 0, "gallery_queued": 9}, None))
+    assert panel.result["analysing"]["text"] == "1/2 Getting cast photos \u00b7 0 of 9"
     c._analysing_tick()
-    assert panel.progress[-1] == pytest.approx(6 / 9.0)
+    assert panel.progress[-1] == 0
     clock[0] += 0.6
     c._analysing_tick()
     assert spawned[-1] == ("gallery", "/api/v1/media/k1/gallery") and len(spawned) == 2
@@ -769,17 +789,17 @@ def test_photos_in_by_the_press_mean_one_step_without_a_counter(service, kodi, c
     assert not panels[0].result["analysing"]["text"].startswith(("1/2", "2/2"))
 
 
-def test_an_answer_short_of_photos_waits_and_offers_show_now(service, kodi, controller, panels, monkeypatch):
+def test_empty_answer_short_of_photos_waits_and_offers_show_now(service, kodi, controller, panels, monkeypatch):
     c, clock = service, [100.0]
     _session(c, crew=CREW, gallery_queued=0)
     spawned = _press_recording(c, kodi, controller, monkeypatch, clock)
     g = c.generation
-    feed(c, ("xray", g, {"people": [{"name": "B"}], "gallery_ready": 5, "gallery_queued": 4}, None))
+    feed(c, ("xray", g, {"people": [], "unknown_faces": 1, "gallery_ready": 5, "gallery_queued": 4}, None))
     panel = panels[0]
     assert panel.view == "analysing" and panel.show_now
     assert panel.result["analysing"]["text"] == "1/2 Getting cast photos \u00b7 5 of 9"
     panel.on_show_now()
-    assert panel.view == "strip" and panel.result["people"] == [{"name": "B"}]
+    assert panel.view == "strip" and panel.result["people"] == []
 
 
 def test_an_engine_before_15_asks_again_every_few_seconds(service, kodi, controller, panels, monkeypatch):
@@ -808,6 +828,434 @@ def test_back_while_photos_come_drops_every_late_answer(service, kodi, controlle
     panels[0].close()
     feed(c, ("gallery", g, {"gallery_ready": 9, "gallery_queued": 0}, None))
     assert [s for s in spawned if s[0] == "xray"] == [] and c.overlay is None
+
+
+@pytest.fixture
+def progressive(service, kodi, controller, monkeypatch):
+    c = service
+    c.clock, c.calls, c.timings, c.captures = [100.0], [], [], []
+    monkeypatch.setattr(controller.time, "monotonic", lambda: c.clock[0])
+    monkeypatch.setattr(controller.diagnostics, "record_analysis", lambda *a: c.timings.append(a[1:]))
+
+    def start(**session):
+        c.playback_generation = 1
+        if session:
+            _session(c, crew=CREW, **session)
+        else:
+            c._session_pending = True
+        _press(c, kodi, controller, monkeypatch,
+               capture=lambda: c.captures.append(c.overlay) or (b"\0" * 16, 2, 2),
+               spawn=lambda kind, g, path, payload: c.calls.append((kind, path, payload)))
+        return c.generation
+
+    c.press = start
+    return c
+
+
+def _answer(count=1, unknown=0, queued=0, ready=3):
+    return {"media_key": "k1", "people": [{"actor": {"id": str(i)}, "accepted": True} for i in range(count)],
+            "unknown_faces": unknown, "gallery_queued": queued, "gallery_ready": ready, "latency_ms": 123}
+
+
+def test_progressive_complete_early_match_ends_even_when_more_photos_are_due(progressive, panels):
+    c = progressive
+    g = c.press(gallery_queued=18)
+    feed(c, ("gallery", g, {"gallery_ready": 26, "gallery_queued": 18}, None))
+    c.clock[0] += 3.012
+    feed(c, ("xray", g, _answer(queued=18, ready=26), None))
+    assert panels[0].view == "strip" and c._analysing is None
+    assert c.timings[0][2] == pytest.approx(3012)
+    c.clock[0] += 10
+    feed(c, ("gallery", g, {"gallery_ready": 44}, None), ("xray", g, _answer(2), None),
+         ("xray", g, None, RuntimeError("late")))
+    assert len(c.last_people) == len(c.timings) == 1
+    assert [x[0] for x in c.calls] == ["gallery", "xray"]
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.15, 0.2, 0.25])
+@pytest.mark.parametrize("arrival", [0.12, 0.6])
+def test_progressive_guest_grouping(progressive, panels, delay, arrival):
+    c = progressive
+    c.GROUP_SECONDS = delay
+    g = c.press()
+    c.clock[0] = 108.275
+    feed(c, ("xray", g, _answer(3, unknown=1), None))
+    c.clock[0] += 0.05
+    feed(c, ("session", 1, dict(_answer(ready=4), crew=CREW), None))
+    if delay and arrival > delay:
+        c.clock[0] = 108.275 + delay
+        c.tick()
+        assert len(c.last_people) == 3
+    c.clock[0] = 108.275 + arrival
+    feed(c, ("xray", g, _answer(4, ready=4), None))
+    assert len(c.last_people) == 4 and c._analysing is None and len(c.timings) == len(panels) == 1
+    assert c.timings[0][2] == pytest.approx(8275 + 1000 * min(delay, arrival))
+    assert len(c.calls) == 2 and c.calls[0][2] is c.calls[1][2] and c.captures == [None]
+
+
+@pytest.mark.parametrize("finish", ["stable", "empty", "failed", "gallery_error", "other", "invalid", "flat"])
+def test_progressive_follow_up_after_possible(progressive, panels, finish):
+    c = progressive
+    g = c.press(gallery_queued=0)
+    first = _answer(queued=5)
+    first["people"][0]["accepted"] = False
+    feed(c, ("xray", g, first, None))
+    assert panels[0].view == "strip" and c.last_people == first["people"]
+    assert panels[0].partial and panels[0].fraction == 3 / 8
+    c.clock[0] += 0.6
+    c.tick()
+    if finish == "gallery_error":
+        feed(c, ("gallery", g, None, RuntimeError("offline")))
+    else:
+        feed(c, ("gallery", g, {"gallery_ready": 3 if finish == "flat" else 8, "gallery_queued": 0}, None))
+        if finish != "flat":
+            result = {"stable": dict(first, gallery_queued=0), "empty": _answer(0),
+                      "other": dict(_answer(3), media_key="other"), "invalid": {}}.get(finish)
+            feed(c, ("xray", g, result, RuntimeError("offline") if finish == "failed" else None))
+    assert c._analysing is None and len(c.timings) == len(panels) == 1
+    assert not panels[0].partial
+    assert c.last_people == ([] if finish == "empty" else first["people"])
+    assert len(c.calls) == (2 if finish in ("flat", "gallery_error") else 3)
+    assert c.home.getProperty("XRay.State") == "ready" and c.captures == [None]
+
+
+@pytest.mark.parametrize("end", ["back", "stop", "seek", "resume", "generation", "switch", "shutdown", "unpaused"])
+def test_progressive_partial_never_reopens(progressive, kodi, controller, monkeypatch, panels, end):
+    c = progressive
+    g = c.press()
+    feed(c, ("xray", g, _answer(3, unknown=1), None))
+    c.clock[0] += 0.3
+    feed(c, ("session", 1, dict(_answer(ready=4), crew=CREW), None))
+    assert panels[0].view == "strip" and len(c.calls) == 2
+    if end == "back":
+        panels[0].close()  # cancelled is False after the strip has appeared
+    elif end == "generation":
+        c.generation += 1
+    elif end == "shutdown":
+        kodi.aborting = True
+    elif end == "unpaused":
+        kodi.true.remove("Player.Paused")
+    elif end == "switch":
+        monkeypatch.setattr(c, "_engine_for_playback", lambda: False)
+        c.playback_started()
+    else:
+        getattr(c, end)()
+    feed(c, ("xray", g, _answer(4), None), ("gallery", g, {"gallery_ready": 9}, None))
+    assert len(panels) == len(c.timings) == 1 and len(panels[0].result["people"]) == 3
+
+
+@pytest.mark.parametrize("source,delay", [("frame", 2), ("video", 5)])
+def test_progressive_slow_photo_allows_one_intermediate_batch(progressive, source, delay):
+    c = progressive
+    if source == "frame":
+        g = c.press(gallery_queued=0)
+    else:
+        _session(c, crew=CREW, gallery_queued=0)
+        c.last_endpoint = "/api/v1/xray/video"
+        c.last_payload = {"video_url": "test", "playback": {"position": 401.318}}
+        c._spawn = lambda kind, g, path, payload: c.calls.append((kind, path, payload))
+        c._open_analysing(c.last_endpoint)
+        c._dispatch()
+        g = c.generation
+
+    def analyses():
+        return [call for call in c.calls if call[0] == "xray"]
+
+    def poll(elapsed, ready, queued):
+        c.clock[0] = 100.0 + elapsed
+        c.tick()
+        assert c.calls[-1][0] == "gallery"
+        feed(c, ("gallery", g, {"gallery_ready": ready, "gallery_queued": queued}, None))
+
+    feed(c, ("xray", g, _answer(0, unknown=4, queued=8), None))
+    poll(0.5, 4, 7)
+    poll(delay - 0.5, 10, 1)
+    assert len(analyses()) == 1 and not c.timings
+    poll(delay, 10, 1)
+    assert len(analyses()) == 2
+    feed(c, ("xray", g, _answer(3, unknown=1, queued=1, ready=10), None))
+    assert len(c.last_people) == 3 and c.timings[0][2] == pytest.approx(delay * 1000)
+    poll(12, 11, 1)
+    assert len(analyses()) == 2
+    poll(30, 12, 0)
+    feed(c, ("xray", g, _answer(4, ready=12), None))
+    assert len(c.last_people) == 4 and c._analysing is None and len(c.timings) == 1
+    assert len(analyses()) == 3 and all(call[2] is c.last_payload for call in analyses())
+    assert c.captures == ([None] if source == "frame" else [])
+
+
+def test_progressive_line_uses_only_current_reports_and_never_adds_requests(progressive):
+    c = progressive
+    g = c.press()
+    feed(c, ("xray", g, _answer(3, unknown=1), None))
+    c.clock[0] += 0.25
+    c.tick()
+    panel = c.overlay
+    assert panel.partial and panel.fraction is None  # no credits yet
+    feed(c, ("session", 1, dict(_answer(ready=4, queued=2), crew=CREW), None),
+         ("gallery", g, {"gallery_ready": 4, "gallery_queued": 2}, None))
+    assert panel.fraction == 4 / 6
+    c.clock[0] += 0.6
+    feed(c, ("gallery", g, {"gallery_ready": 6, "gallery_queued": 2}, None))
+    assert panel.fraction == 6 / 8  # more jobs arrived, the loading dock count is capped at six
+    c.clock[0] += 0.6
+    feed(c, ("gallery", g, {"gallery_ready": 8, "gallery_queued": 0}, None))
+    assert panel.partial and panel.fraction is None
+    c._progress = {"generation": g, "engine": (0.45, 0.70, c.clock[0])}
+    for _ in range(5):
+        c.clock[0] += 0.5
+        c.tick()
+        assert panel.fraction == 0.45
+    c._progress["portraits"] = (1, 4)
+    c.tick()
+    assert panel.fraction == 0.25
+    feed(c, ("xray", g, _answer(4, ready=8), None))
+    assert not panel.partial and len(c.timings) == 1
+    assert [call[0] for call in c.calls] == ["xray", "gallery", "gallery", "gallery", "xray"]
+
+
+@pytest.mark.parametrize("change", ["none", "done", "generation", "id", "legacy", "invalid"])
+def test_progressive_sweep_poll_only_reaches_current_press(progressive, controller, monkeypatch, change):
+    c = progressive
+    g = c.press()
+    c.engine_live = True
+    pid = "current1"
+    c._analysing["progress_id"] = pid
+    c._progress = {"id": pid, "generation": g}
+    box = {"x": .1, "y": .2, "w": .3, "h": .4}
+    calls = []
+
+    class Poll:
+        def get(self, path):
+            calls.append(path)
+            if change == "id":
+                c._progress = {"id": "different", "generation": g}
+            if change == "generation":
+                c.generation += 1
+            data = dict(step="matching", fraction=.45, next=.9, faces_total=1, faces_done=0)
+            if change != "legacy":
+                data.update(pending_boxes=[box if change != "invalid" else dict(box, x=float("nan"))],
+                            source="screen")
+            return data
+
+    class Done:
+        def wait(self, _delay):
+            return bool(calls)
+
+        def is_set(self):
+            return change == "done"
+
+    monkeypatch.setattr(controller, "XRayApi", lambda *_: Poll())
+    c._watch_progress(c.settings(), pid, g, Done())
+    assert c.overlay.pending is None  # worker has no UI calls
+    c.tick()
+    assert calls == ["/api/v1/xray/progress/current1"]
+    if change == "none":
+        assert c.overlay.pending["boxes"] == [box]
+        c._analysing["progress_id"] = "next"
+        c.tick()
+        assert c.overlay.pending is None
+    else:
+        assert c.overlay.pending is None
+    c.overlay.close()
+    assert c._progress is None
+
+
+@pytest.mark.parametrize("slow,photos", [(True, True), (False, True), (False, False)])
+def test_progressive_sweep_while_portraits_load_even_if_poll_missed_matching(
+        progressive, controller, monkeypatch, kodi, slow, photos):
+    c = progressive
+    g = c.press(gallery_queued=0)
+    c.engine_live = True
+    kodi.settings["show_portrait"] = "true" if photos else "false"
+    box = {"x": .1, "y": .2, "w": .3, "h": .4}
+    response = dict(_answer(), source="screen", unknown_boxes=[])
+    response["people"][0]["bbox"] = box
+    calls, snapshots = [], []
+
+    class Api:
+        def post(self, path, payload):
+            calls.append(path)
+            return response
+
+    def portraits(api, data, size, on_photo):
+        on_photo(0, 1)
+        c.clock[0] += 0.15 if slow else 0.01
+        c.tick()
+        snapshots.append(c.overlay.pending)
+        data["people"][0]["portrait"] = "ready.jpg"
+
+    monkeypatch.setattr(controller, "XRayApi", lambda *_: Api())
+    monkeypatch.setattr(c, "_add_portraits", portraits)
+    monkeypatch.setattr(c, "_thread", lambda target, name: target() if name.startswith("kodi-xray-xray") else None)
+    monkeypatch.setattr(c, "_ping_engine", lambda: None)
+    controller.Controller._spawn(c, "xray", g, c.last_endpoint, c.last_payload)
+    assert calls == ["/api/v1/xray/frame"]
+    if slow:
+        assert snapshots[0]["boxes"] == [box]
+    else:
+        assert snapshots == ([None] if photos else [])
+    c.tick()
+    assert c._progress is None and c.overlay.view == "strip"
+    assert ("portrait" in c.last_people[0]) == photos and len(c.timings) == 1
+
+
+def test_progressive_grouped_guest_never_flashes_an_unknown_marker(progressive):
+    c = progressive
+    g = c.press()
+    box = {"x": .1, "y": .2, "w": .3, "h": .4}
+    feed(c, ("xray", g, dict(_answer(3, unknown=1), source="screen", unknown_boxes=[box]), None))
+    assert c.overlay.pending is None
+    c.clock[0] += 0.04
+    feed(c, ("session", 1, dict(_answer(ready=4), crew=CREW), None))
+    assert c.overlay.pending is None
+    c.clock[0] += 0.08
+    feed(c, ("xray", g, dict(_answer(4, ready=4), source="screen"), None))
+    assert c.overlay.pending is None and len(c.last_people) == 4 and not c.overlay.partial
+
+
+def test_progressive_empty_answer_scans_unknowns_until_cancel(progressive):
+    c = progressive
+    g = c.press(gallery_queued=0)
+    box = {"x": .1, "y": .2, "w": .3, "h": .4}
+    feed(c, ("xray", g, dict(_answer(0, unknown=1, queued=2), source="screen", unknown_boxes=[box]), None))
+    assert c.overlay.pending["boxes"] == [box] and c.overlay.show_now
+    c.overlay.close()
+    feed(c, ("gallery", g, {"gallery_ready": 5}, None))
+    assert c.overlay is None and c._progress is None
+
+
+def test_progressive_growth_without_a_settled_session_switches_to_gallery(progressive):
+    c = progressive
+    g = c.press()
+    feed(c, ("xray", g, _answer(3, unknown=1, queued=5), None))
+    feed(c, ("session", 1, dict(_answer(ready=4, queued=4), crew=CREW), None))
+    assert [x[0] for x in c.calls] == ["xray", "gallery"]
+    feed(c, ("gallery", g, {"gallery_ready": 4, "gallery_queued": 4}, None))
+    c.clock[0] += 2.1
+    feed(c, ("gallery", g, {"gallery_ready": 7, "gallery_queued": 1}, None))
+    feed(c, ("xray", g, _answer(4, ready=7, queued=1), None))
+    assert len(c.last_people) == 4 and c._analysing is None
+    assert [x[0] for x in c.calls] == ["xray", "gallery", "gallery", "xray"]
+
+
+def test_progressive_no_growth_times_out_without_reanalysis(progressive):
+    c = progressive
+    g = c.press(gallery_queued=0)
+    feed(c, ("xray", g, _answer(unknown=1, queued=5), None))
+    for elapsed in (3, 60, 121):
+        c.clock[0] = 100 + elapsed
+        feed(c, ("gallery", g, {"gallery_ready": 3, "gallery_queued": 1}, None))
+    assert len(c.last_people) == 1 and c._analysing is None
+    assert [x[0] for x in c.calls] == ["xray", "gallery", "gallery", "gallery"]
+
+
+def test_progressive_queued_final_wins_on_deadline_tick(progressive):
+    c = progressive
+    g = c.press()
+    feed(c, ("xray", g, _answer(3, unknown=1), None))
+    c.clock[0] += 0.05
+    feed(c, ("session", 1, dict(_answer(ready=4), crew=CREW), None))
+    c.clock[0] = 100.18
+    c.results.put(("xray", g, dict(_answer(4, ready=4), latency_ms=456), None))
+    c.clock[0] = 100.2
+    c.tick()
+    assert len(c.last_people) == 4 and len(c.timings) == 1 and c.timings[0][3] == 456
+
+
+def test_progressive_same_deadline_when_second_partial_replaces_first(progressive):
+    c = progressive
+    g = c.press()
+    feed(c, ("xray", g, _answer(1, unknown=2), None))
+    c.clock[0] += 0.05
+    feed(c, ("session", 1, dict(_answer(ready=4), crew=CREW), None))
+    c.clock[0] += 0.1
+    feed(c, ("xray", g, _answer(2, unknown=1, queued=1, ready=4), None))
+    assert not c.timings
+    c.clock[0] = 100.2
+    c.tick()
+    assert len(c.last_people) == 2 and c.timings[0][2] == pytest.approx(200)
+    c.clock[0] += 1
+    feed(c, ("gallery", g, {"gallery_ready": 5, "gallery_queued": 0}, None))
+    feed(c, ("xray", g, _answer(3, ready=5, queued=1, unknown=1), None))
+    assert c._analysing is None and len(c.last_people) == 3 and len(c.timings) == 1
+
+
+def test_progressive_legacy_bounded_repeats_and_distinct_faces(progressive):
+    c = progressive
+    g = c.press()
+    feed(c, ("session", 1, {"media_key": "k1"}, None))  # older engine, no /gallery
+    result = _answer(queued=5)
+    person = result["people"][0]
+    result["people"].extend([dict(person), dict(person, bbox={"x": 0.3})])
+    result.pop("unknown_faces")
+    for i in range(3):
+        feed(c, ("xray", g, dict(result), None))
+        c.clock[0] += 3.1
+        c.tick()
+    assert len(c.calls) == 3 and c._analysing is None and c.captures == [None]
+    assert len(c.last_people) == 2 and len(c.timings) == 1
+
+
+def test_progressive_no_faces_is_complete_even_if_gallery_grows(progressive):
+    c = progressive
+    g = c.press(gallery_queued=0)
+    feed(c, ("xray", g, _answer(0, queued=5), None))
+    assert c.overlay.view == "strip" and c._analysing is None and len(c.calls) == 1
+
+
+@pytest.mark.parametrize("queued", [0, 2])
+def test_guest_cast_after_eight_seconds_updates_the_same_panel(progressive, queued):
+    # Local 2: CB1, Windows server, Screen capture. The initial panel was
+    # usable, but the fourth guest was added ten seconds after the response.
+    c = progressive
+    g = c.press()
+    c._session_deadline = 130.0
+    c.clock[0] = 106.0
+    feed(c, ("xray", g, _answer(3, unknown=1, queued=queued), None))
+    c.clock[0] = 106.3
+    c.tick()
+    panel = c.overlay
+    assert len(c.last_people) == 3
+    c.clock[0] = 116.0
+    c.tick()
+    assert len(c.calls) == 1 and c._analysing is not None
+    feed(c, ("session", 1, dict(_answer(ready=8), crew=CREW), None))
+    if queued:
+        feed(c, ("gallery", g, {"gallery_ready": 8, "gallery_queued": 0}, None))
+    feed(c, ("xray", g, _answer(4, ready=8), None))
+    assert c.overlay is panel and len(c.last_people) == 4
+    assert c._analysing is None and len(c.timings) == 1
+    assert c.captures == [None] and [x[0] for x in c.calls].count("xray") == 2
+
+
+def test_wait_for_guest_cast_still_has_a_deadline(progressive):
+    c = progressive
+    g = c.press()
+    c._session_deadline = 130.0
+    feed(c, ("xray", g, _answer(3, unknown=1), None))
+    c.clock[0] = 100.3
+    c.tick()
+    c.clock[0] = 130.1
+    c.tick()
+    assert len(c.last_people) == 3 and c._analysing is None and len(c.calls) == 1
+    feed(c, ("session", 1, dict(_answer(ready=8), crew=CREW), None))
+    assert len(c.calls) == 1 and len(c.timings) == 1
+
+
+def test_progressive_slow_guest_credits_keep_the_final_pass(progressive):
+    c = progressive
+    g = c.press()
+    feed(c, ("xray", g, _answer(3, unknown=1, queued=5), None))
+    for seconds in (3.1, 6.2, 7.5):
+        c.clock[0] = 100 + seconds
+        c.tick()
+    assert len(c.calls) == 1 and len(c.last_people) == 3
+    feed(c, ("session", 1, dict(_answer(ready=8), crew=CREW), None),
+         ("gallery", g, {"gallery_ready": 8, "gallery_queued": 0}, None),
+         ("xray", g, _answer(4, ready=8), None))
+    assert len(c.last_people) == 4 and c._analysing is None
+    assert [x[0] for x in c.calls] == ["xray", "gallery", "xray"]
 
 
 @pytest.mark.parametrize("step, steps, video, text", [
@@ -1883,10 +2331,10 @@ def test_the_update_thread_never_writes_kodi_properties(service, controller, kod
 
 @pytest.mark.parametrize("answer, step", [
     ({"status": "ok", "checks": {"db": True, "model": {"ready": True}}}, None),
-    ({"status": "ok", "checks": {"db": True, "model": {"ready": False, "error": "model files are missing"}}}, "server"),
-    ({"status": "ok", "checks": {"db": False, "model": {"ready": True}}}, "server"),
+    ({"status": "ok", "checks": {"db": True, "model": {"ready": False, "error": "model files are missing"}}}, "engine"),
+    ({"status": "ok", "checks": {"db": False, "model": {"ready": True}}}, "engine"),
 ])
-def test_the_start_page_says_ready_only_when_faces_can_be_recognised(kodi, monkeypatch, answer, step):
+def test_the_start_page_says_ready_only_when_faces_can_be_recognised(kodi, monkeypatch, tmp_path, answer, step):
     """Review #21: /health says "ok" without its face models; the page said Ready."""
     home = importlib.import_module("resources.lib.home")
 
@@ -1898,11 +2346,148 @@ def test_the_start_page_says_ready_only_when_faces_can_be_recognised(kodi, monke
             return False
 
     monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: Response(json.dumps(answer).encode()))
-    monkeypatch.setattr(home, "_token_rejected", lambda *_a: False)
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "t"})
+    binary = tmp_path / "engine"
+    binary.touch()
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    kodi.settings.update({"engine_path": str(binary), "tmdb_token": "t"})
     monkeypatch.setattr(sys.modules["xbmcgui"].Window, "getProperty", lambda self, _n: "", raising=False)
     found, text = home.check(sys.modules["xbmcaddon"].Addon())
     assert found == step, text
+
+
+def test_external_version_is_learned_in_playback_and_home_uses_only_the_snapshot(kodi, service, monkeypatch):
+    home = importlib.import_module("resources.lib.home")
+    external = home.external_engine
+    url = "http://srv:8787"
+    kodi.settings.update({"engine_mode": "external", "backend_url": url, "api_token": "t"})
+    addon = home.xbmcaddon.Addon()
+    monkeypatch.setattr(type(addon), "getAddonInfo", lambda *_: "1.2.1")
+    monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: pytest.fail("unexpected network call"))
+    tasks = []
+    monkeypatch.setattr(service, "_thread", lambda work, name: tasks.append((work, name)))
+    service.results.put(("session", service.playback_generation,
+                         {"external_engine": {"version": 21, "distribution": "docker"}}, None, service._request_owner()))
+    service.tick()
+
+    assert home.check(addon) == (None, "External engine (your home server). Last connection succeeded.")
+    assert home.version_summary(addon, external.snapshot(url)) == "Add-on 1.2.1 · External engine 21"
+    assert len(tasks) == 1 and tasks[0][1] == "kodi-xray-external-updates"
+    external.write_state(external._offers_file("docker"), {"checked": time.time(), "version": 22})
+    assert home.version_summary(addon, external.snapshot(url)).endswith("\nExternal engine 22 available")
+
+    class Item:
+        def __init__(self, label, label2):
+            self.label, self.label2 = label, label2
+
+        def setArt(self, _art):
+            pass
+
+    def select(_dialog, heading, items, useDetails):
+        assert heading == "Kodi X-Ray" and len(items) == 5 and useDetails
+        assert items[-1].label2 == "Add-on 1.2.1 · External engine 21\nExternal engine 22 available"
+        return -1
+
+    monkeypatch.setattr(home.xbmcgui, "ListItem", Item, raising=False)
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert external.snapshot("http://other:8787") == {}
+    assert external.snapshot(url + "/") == external.snapshot(url)
+
+    service._record_external_engine(url, {}, None)  # An older engine answered normally.
+    assert home.version_summary(addon, external.snapshot(url)).endswith("External engine version not reported")
+    service._record_external_engine(url, None, service.api.ApiError("connection refused", refused=True))
+    assert home.check(addon)[0] == "server"
+    assert home.version_summary(addon, external.snapshot(url)).endswith("External engine unavailable")
+    assert "unavailable" not in home.version_summary(addon, {})
+
+
+def test_external_update_offer_requires_a_published_artifact_for_the_server(kodi):
+    external = importlib.import_module("resources.lib.external_engine")
+
+    def release(tag, *assets, **extra):
+        return dict(extra, tag_name=tag, assets=[{"name": asset, "state": "uploaded"} for asset in assets])
+
+    offers = [release("engine-v24", "xray-engine-windows-x86_64.tar.gz"),
+              release("engine-v23", "docker-engine-v23.txt", prerelease=True),
+              release("engine-v22", "docker-engine-v22.txt"),
+              release("server-v13", "KodiXRayServerSetup.exe", "windows-engine-v23.txt"),
+              release("server-v12", "KodiXRayServerSetup.exe", "KodiXRayServerSetup.exe.sha256", "windows-engine-v21.txt")]
+    assert external._published_offer(offers, "docker") == 22
+    assert external._published_offer(offers, "windows") == 21
+    assert external._published_offer([offers[-2]], "windows") is None
+
+
+def test_internal_version_summary_comes_from_the_selected_local_engine(kodi, monkeypatch, tmp_path):
+    home = importlib.import_module("resources.lib.home")
+    binary = tmp_path / "engine.exe"
+    binary.touch()
+    addon = home.xbmcaddon.Addon()
+    monkeypatch.setattr(type(addon), "getAddonInfo", lambda *_: "1.2.1")
+    monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
+    engine = importlib.import_module("resources.lib.engine")
+    monkeypatch.setattr(engine, "installed_version", lambda: "engine-v21")
+    assert home.version_summary(addon, {"version": 20}) == "Add-on 1.2.1 · Internal engine 21"
+    kodi.settings["engine_path"] = str(binary)
+    assert home.version_summary(addon, {"version": 20}).endswith("Internal engine version not reported")
+
+
+def test_diagnostics_settings_action_reads_only_saved_data(kodi, service, controller, monkeypatch):
+    diagnostics = controller.diagnostics
+    home = importlib.import_module("resources.lib.home")
+    addon_dir = Path(home.__file__).parents[2]
+    settings = ElementTree.parse(addon_dir / "resources/settings.xml")
+    action = settings.find(".//group[@label='32162']/setting[@id='diagnostics']")
+    assert action.findtext("data") == "RunScript(script.kodi.xray,diagnostics)"
+    assert action.findtext("control/close") == "false"
+    url = "http://srv:8787"
+    token = "secret-access-token"
+    kodi.settings.update({"engine_mode": "external", "backend_url": url, "api_token": token})
+    diagnostics.external_engine.remember(url, {"version": 22, "distribution": "docker"})
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 150, "used_mb": 42, "free_mb": 9000, "max_mb": 9000})
+    _sync(service)
+    assert len(calls) == 1
+
+    addon = home.xbmcaddon.Addon()
+    monkeypatch.setattr(type(addon), "getAddonInfo", lambda *_: "1.2.1")
+    monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: pytest.fail("unexpected network call"))
+    monkeypatch.setattr(home.xbmc, "getInfoLabel", lambda name: "22.0-RC2" if name == "System.BuildVersion" else "")
+    rendered = []
+    monkeypatch.setattr(home.xbmcgui.Dialog, "textviewer", lambda self, title, body: rendered.append((title, body)),
+                        raising=False)
+    diagnostics.show()
+    assert "No analysis recorded yet." in rendered[-1][1]
+
+    diagnostics.record_analysis(addon, "external", "screen", 124, 80, False)
+    for panel, engine in zip((1000, 2000, 10000, 4000, 5000, 6000), (120, 200, 300, 800, 400, None)):
+        diagnostics.record_analysis(addon, "external", "file", panel, engine, True)
+    monkeypatch.setattr(sys, "argv", [str(addon_dir / "default.py"), "diagnostics"])
+    runpy.run_path(str(addon_dir / "default.py"), run_name="__main__")
+    title, text = rendered[-1]
+    assert title == "Diagnostics"
+    assert "Add-on 1.2.1 · External engine 22" in text and "Kodi 22.0-RC2" in text
+    assert "Last connection succeeded" in text and "42 MB used · Limit 150 MB" in text
+    assert "Picture source · Video file" in text and "Panel 6.00 s · Cache hit" in text
+    assert "Median (n=5) · Engine 0.35 s (n=4) · Panel 5.00 s" in text
+    assert token not in text and url not in text
+    assert len(calls) == 1
+
+    kodi.settings["backend_url"] = "http://different:8787"
+    diagnostics.show()
+    assert "No analysis recorded yet." in rendered[-1][1] and "42 MB" not in rendered[-1][1]
+
+
+def test_displaying_a_result_records_analysis_but_reopening_it_does_not(service, kodi, controller, monkeypatch):
+    timings = []
+    monkeypatch.setattr(controller.diagnostics, "record_analysis", lambda *_args: timings.append(_args[1:]))
+    service._analysis_requested = (service.generation, time.monotonic() - 1)
+    service._open_analysing("/api/v1/xray/frame")
+    result = {"people": [], "crew": [], "latency_ms": 321, "cache_hit": False}
+    service._show(result)
+    service._show(result)
+    assert len(timings) == 1
+    mode, source, panel_ms, engine_ms, cached = timings[0]
+    assert (mode, source, engine_ms, cached) == ("internal", "screen", 321, False)
+    assert panel_ms >= 1000
 
 
 def test_the_paused_frame_is_let_go_when_playback_goes_on(service):

@@ -5,7 +5,10 @@ import binascii
 import hmac
 import json
 import logging
+import os
+import re
 import shutil
+import sys
 import time
 import uuid
 from functools import lru_cache
@@ -155,6 +158,21 @@ def ready():
     return JSONResponse(status_code=200 if okay else 503, content=payload)
 
 
+@lru_cache(maxsize=1)
+def external_engine() -> dict | None:
+    """Packaged server identity, reported on an ordinary authenticated playback request."""
+    tag = os.environ.get("XRAY_DOCKER_ENGINE_RELEASE", "")
+    distribution = "docker"
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        distribution = "windows"
+        try:
+            tag = Path(sys.executable).with_name("server-engine-release.txt").read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            return None
+    match = re.fullmatch(r"engine-v([1-9][0-9]{0,5})", tag)
+    return {"version": int(match[1]), "distribution": distribution} if match else None
+
+
 @app.post(
     "/api/v1/session/start",
     response_model=SessionStartResponse,
@@ -191,6 +209,7 @@ def session_start(request: SessionStartRequest) -> dict:
             # engine-v15: the add-on shows the crew from the X-Ray press on, before any answer
             "crew": crew,
             "cast_scope": svc.database.cast_scope_by_id(media_id),
+            "external_engine": external_engine(),
         }
     resolved = svc.resolver.resolve(request.media.file)
     probe = svc.extractor.probe(resolved.path)
@@ -214,6 +233,7 @@ def session_start(request: SessionStartRequest) -> dict:
         "gallery_queued": gallery_queued,
         "crew": svc.analyzer.crew_for(media_id, request.media),
         "cast_scope": svc.database.cast_scope_by_id(media_id),
+        "external_engine": external_engine(),
     }
 
 

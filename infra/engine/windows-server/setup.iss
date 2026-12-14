@@ -35,10 +35,11 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
 CloseApplications=no
+SetupMutex=KodiXRayServerSetup
 
 [Files]
-Source: "{#EngineDir}\*"; DestDir: "{app}\xray-engine"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "server.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "server.ps1"; DestDir: "{code:PayloadDir}"; Flags: ignoreversion
+Source: "{#EngineDir}\*"; DestDir: "{code:PayloadDir}\xray-engine"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "xray.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
@@ -47,12 +48,16 @@ Type: files; Name: "{app}\install.ps1"
 Type: files; Name: "{app}\uninstall.ps1"
 Type: files; Name: "{app}\Install X-Ray Server.cmd"
 Type: files; Name: "{app}\Uninstall X-Ray Server.cmd"
-Type: filesandordirs; Name: "{app}\xray-engine"
 ; Shortcut names before they all said "Kodi X-Ray" (Windows search finds them by name).
 Type: files; Name: "{group}\Address and Token.lnk"
 Type: files; Name: "{group}\Start Server.lnk"
 Type: files; Name: "{group}\Stop Server.lnk"
 Type: files; Name: "{group}\Server Log.lnk"
+
+[UninstallDelete]
+; Updates move staged files into place after Inno has logged the staging paths.
+Type: filesandordirs; Name: "{app}\xray-engine"
+Type: files; Name: "{app}\server.ps1"
 
 [Icons]
 Name: "{group}\Kodi X-Ray Server Address and Token"; Filename: "powershell.exe"; Parameters: "{#PS} info"; IconFilename: "{app}\xray.ico"; Comment: "What to enter in Kodi"
@@ -71,6 +76,7 @@ Filename: "powershell.exe"; Parameters: "{#PS} remove -Quiet"; Flags: runhidden 
 [Code]
 const
   EM_SETCUEBANNER = $1501;
+  UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{5B7E0C4A-8F21-4D3B-9A6E-2C1F0D9E7A41}_is1';
 
 function SendTextMessage(Wnd: HWND; Msg: Cardinal; WParam: Longint; LParam: String): Longint;
   external 'SendMessageW@user32.dll stdcall';
@@ -78,7 +84,13 @@ function SendTextMessage(Wnd: HWND; Msg: Cardinal; WParam: Longint; LParam: Stri
 var
   KeyPage: TInputQueryWizardPage;
   HasSavedKey: Boolean;
-  ServerFailed: Boolean;
+  ServerFailed, Extracted, Upgrading: Boolean;
+  Stage, PreviousVersion: String;
+
+function PayloadDir(Param: String): String;
+begin
+  if Upgrading then Result := Stage else Result := ExpandConstant('{app}');
+end;
 
 function ServerStarted: Boolean;
 begin
@@ -137,58 +149,88 @@ begin
   end;
 end;
 
-function RunPowerShell(Command: String): Integer;
+function RunScript(Script, Args: String; var Output: TExecOutput): Boolean;
+var
+  Code: Integer;
 begin
-  if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "' + Command + '"', '',
-              SW_HIDE, ewWaitUntilTerminated, Result) then
-    Result := -1;
+  Result := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" ' + Args +
+    ' -Quiet -InstallDir "' + ExpandConstant('{app}') + '"', '',
+    SW_HIDE, ewWaitUntilTerminated, Code, Output) and (Code = 0);
+end;
+
+function FailureReason(Output: TExecOutput): String;
+var
+  I: Integer;
+begin
+  Result := 'See ' + ExpandConstant('{commonappdata}\{#AppName}\control.log') + ' and server.log next to it.';
+  for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+    if Pos('Failed: ', Output.StdOut[I]) > 0 then
+      Result := Trim(Copy(Output.StdOut[I], Pos('Failed: ', Output.StdOut[I]) + 8, MaxInt));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  I: Integer;
+  Output: TExecOutput;
 begin
   Result := '';
-  // An update: stop the running server so its files can be replaced. Only this program's
-  // engine: Kodi's own engine (On this device) has the same file name.
-  RunPowerShell('Stop-ScheduledTask -TaskName ''{#AppName}'' -ErrorAction SilentlyContinue; ' +
-    'Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ''' +
-    ExpandConstant('{app}') + '\*'' } | Stop-Process -Force; Start-Sleep -Seconds 1');
+  if not Extracted then
+  begin
+    ExtractTemporaryFile('server.ps1');
+    Extracted := True;
+  end;
+  // Never stop a running server while checking permissions or copying the new build.
+  Upgrading := FileExists(ExpandConstant('{app}\xray-engine\xray-engine.exe'));
+  if not RunScript(ExpandConstant('{tmp}\server.ps1'), 'preflight', Output) then
+  begin
+    Result := FailureReason(Output);
+    exit;
+  end;
+  for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+    if Trim(Output.StdOut[I]) = 'No previous server task' then Upgrading := False;
+  if Upgrading then
+  begin
+    Stage := ExpandConstant('{app}\update-') + ExtractFileName(ExpandConstant('{tmp}'));
+    if DirExists(Stage) or not RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', PreviousVersion) then
+    begin
+      Result := 'Could not prepare the server update.';
+      exit;
+    end;
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  KeyFile, Reason: String;
-  Code, I: Integer;
+  KeyFile, Action: String;
   Output: TExecOutput;
 begin
-  if CurStep <> ssPostInstall then
-    exit;
-  // The key goes to the setup script through a file in Setup's private temporary folder,
-  // not on a command line other programs can read.
+  if CurStep <> ssPostInstall then exit;
   KeyFile := ExpandConstant('{tmp}\tmdb.txt');
-  SaveStringToFile(KeyFile, Trim(KeyPage.Values[0]), False);
+  if Upgrading then Action := 'upgrade' else Action := 'setup';
   WizardForm.StatusLabel.Caption := 'Starting the X-Ray server...';
-  // What the script prints also goes to Setup's log; it never prints the keys.
-  if not ExecAndCaptureOutput('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' +
-              ExpandConstant('{app}\server.ps1') + '" setup -Quiet -TmdbKeyFile "' + KeyFile + '"', '',
-              SW_HIDE, ewWaitUntilTerminated, Code, Output) or (Code <> 0) then
-  begin
-    ServerFailed := True;
-    Reason := '';
-    for I := 0 to GetArrayLength(Output.StdOut) - 1 do
-      if Pos('Failed: ', Output.StdOut[I]) > 0 then
-        Reason := Trim(Copy(Output.StdOut[I], Pos('Failed: ', Output.StdOut[I]) + 8, MaxInt));
-    if Reason = '' then
-      Reason := 'See ' + ExpandConstant('{commonappdata}\{#AppName}\control.log') + ' and server.log next to it.';
-    SuppressibleMsgBox('The X-Ray server did not start.' + #13#10#13#10 + Reason + #13#10#13#10 +
-      'Run Setup again once it is fixed.', mbError, MB_OK, IDOK);
+  ServerFailed := True;
+  try
+    if SaveStringToFile(KeyFile, Trim(KeyPage.Values[0]), False) then
+      ServerFailed := not RunScript(PayloadDir('') + '\server.ps1', Action + ' -TmdbKeyFile "' + KeyFile + '"', Output);
+  finally
+    DeleteFile(KeyFile);
+    if Upgrading then
+    begin
+      if ServerFailed and not RegWriteStringValue(HKLM64, UninstallKey, 'DisplayVersion', PreviousVersion) then
+        Log('Could not restore the previous server version in the registry.');
+      DelTree(Stage, True, True, True);
+    end;
   end;
-  DeleteFile(KeyFile);
+  if ServerFailed then
+    SuppressibleMsgBox('The X-Ray server did not start.' + #13#10#13#10 + FailureReason(Output),
+      mbError, MB_OK, IDOK);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and ServerFailed then
-    WizardForm.FinishedLabel.Caption := 'The X-Ray server is installed but did not start. ' +
+    WizardForm.FinishedLabel.Caption := 'The X-Ray server did not start. ' +
       'Run Setup again once the problem is fixed.';
 end;
 
