@@ -187,7 +187,7 @@ msgid "Show how many faces weren’t identified."
 msgstr ""
 
 msgctxt "#32090"
-msgid "Screen capture: Kodi captures the paused picture. Video file: the face engine reads the paused frame from the video file or web link, which X-Ray hands it from Kodi (any source Kodi plays from, with the passwords saved in Kodi). Use Video file where Kodi can't capture the picture."
+msgid "Screen capture takes a screenshot. Video file opens the video at its source. Automatic tries Screen capture first, including with MediaCodec (Surface). If capture is unavailable, X-Ray tries Video file."
 msgstr ""
 
 msgctxt "#32091"
@@ -496,4 +496,8 @@ msgstr ""
 
 msgctxt "#32173"
 msgid "View versions, connection, cache and analysis times."
+msgstr ""
+
+msgctxt "#32174"
+msgid "Automatic"
 msgstr ""

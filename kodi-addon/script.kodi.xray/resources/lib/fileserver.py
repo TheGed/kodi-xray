@@ -8,7 +8,7 @@ gets a random address (192 random bits), valid for this video while it plays, an
 else is served. Callers from public internet addresses are refused outright. The address is
 the key, not the caller's IP: the engine's requests can arrive from another address than the
 one in Settings (Docker, Tailscale subnet routes, several network cards).
-The server runs only while Picture source is Video file and a video plays (1.2.0).
+The server runs only during playback. Automatic starts it on demand for a Video file request.
 """
 import collections
 import hmac

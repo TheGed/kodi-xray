@@ -11,11 +11,11 @@ import xbmcgui
 from . import external_engine
 from .diagnostic_state import read_state, server_key, write_state
 from .engine import default_engine_path
+from .kodi import PICTURE_SOURCES, picture_source
 
 CACHE_STATE = "diagnostic-cache.json"
 ANALYSIS_STATE = "diagnostic-analysis.json"
 HISTORY_SIZE = 5
-PICTURE_SOURCES = {"screen": "Screen capture", "file": "Video file"}
 _history_lock = threading.Lock()
 
 
@@ -43,7 +43,7 @@ def _duration(value):
 
 def record_analysis(addon, mode, source, panel_ms, engine_ms, cache_hit):
     """Keep only numeric timings for the last five shown results per picture source."""
-    if source not in PICTURE_SOURCES or _duration(panel_ms) is None:
+    if source not in ("screen", "file") or _duration(panel_ms) is None:
         return
     sample = {"panel_ms": panel_ms, "engine_ms": _duration(engine_ms), "cache_hit": cache_hit is True}
     scope = _scope(addon, mode)
@@ -73,9 +73,14 @@ def _analysis_lines(addon, mode, scope):
     history = _scoped(read_state(ANALYSIS_STATE), mode, scope)
     source = history.get("last")
     samples = _samples(history, source) if source in ("screen", "file") else []
+    selected = picture_source(addon)
     if not samples:
-        source = "file" if addon.getSetting("frame_source") == "file" else "screen"
-        return ["Picture source · " + PICTURE_SOURCES[source], "No analysis recorded yet."]
+        return ["Picture source · " + PICTURE_SOURCES[selected], "No analysis recorded yet."]
+    # Automatic is a preference. Keep timing history grouped by the actual endpoint.
+    if selected == "auto":
+        heading = ["Picture source · " + PICTURE_SOURCES[selected], "Last used · " + PICTURE_SOURCES[source]]
+    else:
+        heading = ["Picture source · " + PICTURE_SOURCES[source]]
     last = samples[-1]
     engine_ms = _duration(last.get("engine_ms"))
     engine_times = [_duration(sample.get("engine_ms")) for sample in samples]
@@ -85,8 +90,7 @@ def _analysis_lines(addon, mode, scope):
                    if engine_times else "Engine time not reported")
     if engine_times and len(engine_times) != len(samples):
         median_text += " (n={})".format(len(engine_times))
-    return [
-        "Picture source · " + PICTURE_SOURCES[source],
+    return heading + [
         "Last · {} · Panel {:.2f} s{}".format(engine_text, last["panel_ms"] / 1000,
                                              " · Cache hit" if last.get("cache_hit") else ""),
         "Median (n={}) · {} · Panel {:.2f} s".format(len(samples), median_text,

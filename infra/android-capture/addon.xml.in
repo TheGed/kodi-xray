@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="vfs.xray.surface" name="Kodi X-Ray Screen capture" version="1.0.0" provider-name="Kodi X-Ray">
+  <requires>
+    <import addon="kodi.binary.global.main" minversion="2.0.3" version="2.0.4"/>
+    <import addon="kodi.binary.global.filesystem" version="1.1.11"/>
+    <import addon="kodi.binary.instance.vfs" version="3.0.1"/>
+  </requires>
+  <extension point="kodi.vfs" protocols="xraysnapshot" files="true" directories="false" library_android="libxraysnapshot-{abi}.so"/>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Screen capture for Kodi X-Ray on Android</summary>
+    <description lang="en_GB">Takes a screenshot of the paused video with MediaCodec (Surface) on.</description>
+    <platform>{abi}</platform>
+    <license>GPL-2.0-or-later</license>
+    <source>https://github.com/TheGed/kodi-xray/tree/main/infra/android-capture</source>
+  </extension>
+</addon>

@@ -92,8 +92,12 @@ timeout*, *Custom engine file* and *Local engine port*.
 
 **Playback → Picture**
 
-- *Picture source* offers **Screen capture** (the default), where Kodi captures the paused
-  picture, and **Video file**, where the engine reads the paused frame through Kodi
+- *Picture source* defaults to **Automatic** on new installs. Updating keeps your choice.
+  **Screen capture** takes a screenshot, including with MediaCodec (Surface) on supported
+  Android devices. If capture fails, Automatic tries **Video file**. After two failed
+  screenshots it remembers Video file for that decoder and those Kodi and add-on versions.
+  Network errors, engine errors and the number of matches have no effect on this choice.
+  With **Video file**, the engine reads the paused frame through Kodi
   from a seekable library file. Kodi uses its saved passwords for sources such as
   SMB, NFS and WebDAV. The engine gets a random, private address for the playing
   video. The add-on keeps up to three Kodi file handles open and up to 32 MB of the

@@ -1,11 +1,14 @@
 # Installing Kodi X-Ray
 
 When you press the X-Ray button, Kodi pauses and the engine checks the paused
-frame against the title's cast. With **Screen capture** (the default), Kodi captures the
-picture. With **Video file**, the engine reads the paused frame through Kodi
-from a seekable library file. On Android with MediaCodec (Surface) enabled,
-use Video file for those files or turn Surface off to use Screen capture. See
-[the Android capture options](troubleshooting.md#add-on-messages).
+frame against the title’s cast. **Automatic** is the default for new installs.
+**Screen capture** takes a screenshot. If capture is unavailable, X-Ray tries
+**Video file**, which opens the video at its source through Kodi.
+
+On supported Android devices you can leave **MediaCodec (Surface)** on.
+If you used Video file before, your choice is preserved. To try the new capture
+method, open **Settings → Playback → Picture source** and choose **Screen capture**
+or **Automatic**. See [Android capture options](troubleshooting.md#add-on-messages).
 
 ## Most users: nothing to install but the add-on
 

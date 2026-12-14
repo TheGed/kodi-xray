@@ -172,6 +172,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I: Integer;
+  Preflight: String;
   Output: TExecOutput;
 begin
   Result := '';
@@ -182,7 +183,9 @@ begin
   end;
   // Never stop a running server while checking permissions or copying the new build.
   Upgrading := FileExists(ExpandConstant('{app}\xray-engine\xray-engine.exe'));
-  if not RunScript(ExpandConstant('{tmp}\server.ps1'), 'preflight', Output) then
+  Preflight := 'preflight';
+  if Trim(KeyPage.Values[0]) <> '' then Preflight := Preflight + ' -ReplacingTmdb';
+  if not RunScript(ExpandConstant('{tmp}\server.ps1'), Preflight, Output) then
   begin
     Result := FailureReason(Output);
     exit;

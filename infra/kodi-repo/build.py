@@ -5,7 +5,6 @@ Output layout (Kodi's standard):
   zips/<addon id>/<addon id>-<version>.zip, repository.kodi-xray.zip
 """
 import hashlib
-import os
 import sys
 import zipfile
 import xml.etree.ElementTree as ET
@@ -16,42 +15,81 @@ ADDONS = [ROOT / "kodi-addon" / "script.kodi.xray", ROOT / "infra" / "kodi-repo"
 SKIP = {"__pycache__", ".pytest_cache"}
 
 
+NATIVE = ROOT / "infra" / "android-capture"
+PORTABLE = "linux freebsd windows windowsstore darwin_embedded osx android-i686 android-x86_64"
+ARM = ("android-armv7", "android-aarch64")
+
+
+def index(out, name, entries):
+    root = ET.Element("addons")
+    root.extend(entries)
+    data = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+    (out / name).write_bytes(data)
+    (out / (name + ".md5")).write_bytes(hashlib.md5(data).hexdigest().encode("ascii"))
+
+
+def package(zips, root, files, variant=""):
+    addon, version = root.get("id"), root.get("version")
+    dest = zips / addon / variant
+    dest.mkdir(parents=True, exist_ok=True)
+    archive = dest / f"{addon}-{version}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+        handle.writestr(addon + "/addon.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        for name, path in files.items():
+            handle.write(path, addon + "/" + name)
+    if variant:
+        metadata = root.find("extension[@point='xbmc.addon.metadata']")
+        ET.SubElement(metadata, "path").text = archive.relative_to(zips).as_posix()
+    for asset in root.iter():
+        if asset.tag in ("icon", "fanart") and asset.text in files:
+            target = dest / asset.text
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(files[asset.text].read_bytes())
+    return archive
+
+
+def content(folder):
+    return {p.relative_to(folder).as_posix(): p for p in sorted(folder.rglob("*"))
+            if p.is_file() and not SKIP.intersection(p.parts) and p.suffix != ".pyc" and p.name != "addon.xml"}
+
+
 def build(out: Path) -> None:
     zips = out / "zips"
-    zips.mkdir(parents=True, exist_ok=True)
-    entries = []
-    for folder in ADDONS:
-        xml_text = (folder / "addon.xml").read_text(encoding="utf-8")
-        root = ET.fromstring(xml_text)
-        addon_id, version = root.get("id"), root.get("version")
-        target = zips / addon_id
-        target.mkdir(exist_ok=True)
-        archive = target / f"{addon_id}-{version}.zip"
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
-            for path in sorted(folder.rglob("*")):
-                if path.is_dir() or SKIP & set(path.parts) or path.suffix == ".pyc":
-                    continue
-                handle.write(path, Path(addon_id) / path.relative_to(folder))
-        # Kodi loads art from <datadir>/<id>/<path in addon.xml>, so keep the path.
-        for asset in root.iter():
-            if asset.tag in ("icon", "fanart") and asset.text and (folder / asset.text.strip()).is_file():
-                dest = target / asset.text.strip()
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes((folder / asset.text.strip()).read_bytes())
-        if addon_id.startswith("repository."):
-            (out / f"{addon_id}.zip").write_bytes(archive.read_bytes())
-        entries.append(xml_text.split("?>", 1)[-1].strip())
-    addons_xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<addons>\n' + "\n".join(entries) + "\n</addons>\n"
-    # Hash exactly what Kodi downloads, including on Windows where text mode adds CRs.
-    index = addons_xml.encode("utf-8")
-    (out / "addons.xml").write_bytes(index)
-    (out / "addons.xml.md5").write_text(hashlib.md5(index).hexdigest(), encoding="utf-8")
+    script, repository = ADDONS
+    repo = ET.parse(repository / "addon.xml").getroot()
+    archive = package(zips, repo, content(repository))
+    (out / f"{repo.get('id')}.zip").write_bytes(archive.read_bytes())
+    files = content(script)
+    portable = ET.parse(script / "addon.xml").getroot()
+    package(zips, portable, files)
+    index(out, "portable.xml", [portable, repo])
+
+    # Old repositories update themselves before offering the ARM package.
+    # Other devices keep their existing package URL and Python entry point.
+    portable.find(".//platform").text = PORTABLE
+    index(out, "addons.xml", [portable, repo])
+    android = ET.parse(script / "addon.xml").getroot()
+    android.find(".//platform").text = " ".join(ARM)
+    helpers = []
+    for abi in ARM:
+        template = (NATIVE / "addon.xml.in").read_text(encoding="utf-8")
+        helper = ET.fromstring(template.format(abi=abi))
+        library = helper.find("extension").get("library_android")
+        binary = NATIVE / "build" / library
+        header = binary.read_bytes()[:20]
+        if header[:4] != b"\x7fELF" or int.from_bytes(header[18:20], "little") != (40 if abi == ARM[0] else 183):
+            raise ValueError("Wrong ABI for " + library)
+        package(zips, helper, {library: binary, "COPYING": NATIVE / "COPYING"}, abi)
+        helpers.append(helper)
+    ET.SubElement(android.find("requires"), "import", addon=helper.get("id"), version=helper.get("version"))
+    package(zips, android, files, "android")
+    index(out, "piers.xml", [portable, android, *helpers, repo])
     # Kodi reads this page as the source's file list when someone browses it (Install from zip)
     # and keeps that list in its directory cache; until Kodi restarts, CFile::Open refuses any
     # file of the folder missing from it without asking the server. So the files the repository
     # reads right after its install, addons.xml and addons.xml.md5, must be listed here too, or
     # Kodi says "Could not connect to repository" (seen on Windows and Tizen, 2026-12-12).
-    files = [out / "addons.xml", out / "addons.xml.md5"] + sorted(out.rglob("*.zip"))
+    files = sorted(out.glob("*.xml*")) + sorted(out.rglob("*.zip"))
     links = "".join(f'<li><a href="{p.relative_to(out).as_posix()}">{p.name}</a></li>' for p in files)
     (out / "index.html").write_text(
         "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Kodi X-Ray Repository</title></head><body>"

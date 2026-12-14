@@ -120,8 +120,8 @@
       <group id="1" label="32154">
         <setting id="frame_source" type="string" label="32013" help="32090">
           <level>0</level>
-          <default>screen</default>
-          <constraints><options><option label="32014">screen</option><option label="32015">file</option></options></constraints>
+          <default>auto</default>
+          <constraints><options><option label="32014">screen</option><option label="32015">file</option><option label="32174">auto</option></options></constraints>
           <control type="list" format="string"/>
         </setting>
       </group>

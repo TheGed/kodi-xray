@@ -23,9 +23,7 @@ class PellucidAdapter(GenericAdapter):
 
     def visibility_condition(self):
         return (
-            "Player.Paused + VideoPlayer.IsFullscreen + !Window.IsActive(videoosd) + "
-            "!Window.IsActive(osdvideosettings) + !Window.IsActive(osdaudiosettings) + "
-            "!Window.IsActive(osdsubtitlesettings) + !Window.IsActive(DialogSubtitles.xml) + "
-            "!Window.IsVisible(fullscreeninfo) + !Window.IsVisible(visualisation)"
+            super().visibility_condition()
+            + " + !Window.IsVisible(fullscreeninfo) + !Window.IsVisible(visualisation)"
         )
 

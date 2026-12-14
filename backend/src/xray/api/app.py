@@ -217,12 +217,7 @@ def session_start(request: SessionStartRequest) -> dict:
     media_id = svc.database.upsert_media(
         media_key, resolved.path, probe.duration, svc.metadata.resolve_media(request.media)
     )
-    cast = svc.metadata.get_cast(request.media)
-    for person in cast:
-        person_id = svc.database.upsert_person(person.external_id, person.name, person.external_aliases)
-        svc.database.set_roles(media_id, person_id, person.roles)
-        # The worker fetches additional portraits without delaying playback startup.
-        svc.database.enqueue_gallery(media_id, person_id, person.image_urls)
+    svc.analyzer.sync_metadata_cast(media_id, svc.metadata.get_cast(request.media))
     gallery_ready, gallery_queued = svc.database.gallery_counts(
         media_id, svc.recognizer.model_id, svc.recognizer.model_version
     )

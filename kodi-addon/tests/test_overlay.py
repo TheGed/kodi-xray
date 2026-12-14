@@ -2060,7 +2060,7 @@ def test_buttons_follow_every_redraw(overlay, mouse):
 
 # -- the one dock: from the X-Ray press to the answer (1.0.7) ----------------------------------
 SURFACE = ("Can’t capture video with MediaCodec (Surface)",
-           "In X-Ray settings, set Playback › Picture source to Video file, or turn Surface off.")
+           "In X-Ray settings, set Playback › Picture source to Video file.")
 PROBLEMS = [(SURFACE[0], SURFACE[1]), ("Couldn’t capture the frame", None),
             ("Picture source Video file needs a newer face engine: Settings → Update face engine", None),
             ("The face engine couldn’t read the video from Kodi. Set Picture source to Screen capture.", None),
@@ -2500,7 +2500,7 @@ def test_crew_that_comes_after_the_press_goes_in_before_the_answer(overlay, styl
 
 def test_late_crew_is_ignored_once_a_problem_shows(overlay):
     window = dock(overlay, crew=[])
-    window.show_problem("Can’t capture video with MediaCodec (Surface)", "Turn Surface off.")
+    window.show_problem("Can’t capture video with MediaCodec (Surface)", "In X-Ray settings, set Playback › Picture source to Video file.")
     assert window.set_crew(C1_CREW[:2]) is False
 
 
@@ -2672,3 +2672,24 @@ def test_no_one_recognised_after_a_faces_dock_keeps_no_loading_dock_control(over
     assert not before & set(map(id, window.window.controls))
     labels = [c.text for c in window.window.controls if isinstance(c, Label)]
     assert "No one recognised" in labels
+
+
+def test_late_episode_cast_reloads_only_after_back(overlay):
+    w = dock(overlay, "faces")
+    calls = []
+
+    def load():
+        calls.append(1)
+        return {"scope": "episode" if len(calls) > 1 else "film",
+                "cast": [{"id": str(i), "name": str(i), "roles": []} for i in range(2 + len(calls))]}
+
+    w.show_result(answer(F2), cast_loader=load, partial=True)
+    w._open_cast()
+    original = list(w.window.controls)
+    w.refresh_result(dict(answer(THREE), cast_scope="episode", gallery_ready=4))
+    assert original == w.window.controls and len(w.cast) == 3
+    for _ in range(2):
+        w._on_action(10)
+        w._open_cast()
+        assert len(w.cast) == 4 and w.cast_info["scope"] == "episode"
+    assert len(calls) == 2

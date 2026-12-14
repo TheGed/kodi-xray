@@ -865,3 +865,54 @@ def test_cache_endpoint_reads_and_sets_the_limit_in_mb(client):
     assert http.put("/api/v1/cache", headers=AUTH, json={"limit_mb": 5}).status_code == 422
     assert http.get("/api/v1/cache").status_code == 401
     assert http.get("/health").json()["checks"]["cache"] is True
+
+
+def test_weak_face_can_become_a_match_after_credits(tmp_path):
+    from xray.api.schemas import XRayResponse
+
+    _, database, analyzer = build(tmp_path)
+    analyzer.recognizer = WeakFace()
+    request = frame_request()
+    media_id, _ = analyzer.register_screen_media(request.media)
+    first = XRayResponse.model_validate(analyzer.analyze_frame(request, png()))
+    assert first.retry_with_gallery and not first.people and not first.unknown_faces and not first.unknown_boxes
+    seed_actor(database, media_id)
+    second = XRayResponse.model_validate(analyzer.analyze_frame(request, png()))
+    assert not second.cache_hit and not second.retry_with_gallery and second.people[0].accepted
+
+
+def test_same_timestamp_different_screen_capture(tmp_path, monkeypatch):
+    _, database, analyzer = build(tmp_path)
+    request = frame_request()
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    assert analyzer.analyze_frame(request, png())["people"]
+    monkeypatch.setattr(analyzer, "_frame_faces", lambda frame: [])
+    result = analyzer.analyze_frame(request, png(1280, 720))
+    assert not result["cache_hit"] and not result["people"] and not result.get("retry_with_gallery")
+    cached = analyzer.analyze_frame(request, png(1280, 720))
+    assert cached["cache_hit"] and not any(k.startswith("_") for k in cached)
+
+
+def test_session_skips_conflicting_alias_but_keeps_both_people_and_later_credits(client, monkeypatch):
+    from xray.metadata.providers import KodiMetadataProvider, PersonMetadata
+
+    http, svc = client
+    database = svc.database
+    media = {"media_type": "movie", "unique_ids": {"tmdb": "238"},
+             "cast": [{"name": "Actor One", "roles": ["Sonny"]}]}
+    kodi = KodiMetadataProvider().get_cast(MediaPayload.model_validate(media))[0]
+    known = database.upsert_person("tmdb:810", "Actor One")
+    conflict = PersonMetadata("tmdb:810", "Actor One", ["Other"], external_aliases=[kodi.external_id])
+    following = PersonMetadata("tmdb:811", "Actor Two", ["Guest"])
+    monkeypatch.setattr(svc.metadata, "get_cast", lambda _: [conflict, following])
+    for _ in range(2):
+        response = http.post("/api/v1/session/start", headers=AUTH, json={"client_id": "test", "media": media})
+        assert response.status_code == 202
+    assert database.person_external_ids(known) == ["tmdb:810"]
+    assert database.upsert_person(kodi.external_id, "Actor One") != known
+    media_id = database.media_id(response.json()["media_key"])
+    with database.connect() as db:
+        roles = db.execute("SELECT p.name,r.role FROM roles r JOIN people p ON p.id=r.person_id "
+                           "WHERE r.media_id=? ORDER BY p.name", (media_id,)).fetchall()
+    assert [tuple(row) for row in roles] == [("Actor One", "Sonny"), ("Actor Two", "Guest")]

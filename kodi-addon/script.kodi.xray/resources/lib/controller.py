@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import json
 import math
@@ -15,8 +14,9 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
-from . import diagnostics, external_engine, space
-from .api import ApiError, XRayApi, close_all
+from . import diagnostics, external_engine, space, surface
+from .automatic import Preference
+from .api import ApiError, FrameImage, XRayApi, close_all
 from .keymap import current_key, install_default_key, set_panel_keys, sync_key_name
 from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
                      internal_usable, stopping)
@@ -33,6 +33,7 @@ from .kodi import (
     kodi_version,
     platform_name,
     playback_position,
+    picture_source,
 )
 from .overlay import create_overlay
 from .result_motion import MAX_SWEEPS, pending_faces
@@ -41,7 +42,7 @@ from .theme import load_adapter
 
 HOME = xbmcgui.Window(10000)
 ENGINE = Engine()
-FILES = FileServer()  # Picture source: Video file (runs only while that is the setting)
+FILES = FileServer()  # Video file, including on demand for Automatic
 VIDEO_FILE_ENGINE = 13  # the first engine that reads the frame from the video file (/api/v1/xray/video)
 CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
 INFO_TIMEOUT = 6.0  # the Info screen waits for TMDb (first look at a person) in the same callback
@@ -129,10 +130,7 @@ class Controller:
             "style_button": self.addon.getSetting("style_button"),
             "score_button": self.addon.getSetting("score_button"),
             "shortcut_keys": self.addon.getSetting("shortcut_keys") or "fkeys",
-            # "screen": Kodi captures the paused picture. "file": the engine reads it from the
-            # video file, which the add-on serves from Kodi (fileserver.py). Exactly one of the
-            # two, as set: the other is never tried in its place.
-            "frame_source": "file" if self.addon.getSetting("frame_source") == "file" else "screen",
+            "frame_source": picture_source(self.addon),
             "person_page": self.person_target(),
             "info_first": self.info_first(),
             "info_open": self.info_open_button(),
@@ -560,6 +558,7 @@ class Controller:
         return value.strip().lower() in ("true", "1", "yes", "on")
 
     def screen_mode(self):
+        # Automatic also defers the dock and skips speculative file warm-up.
         return self.settings()["frame_source"] != "file"
 
     @staticmethod
@@ -608,6 +607,8 @@ class Controller:
         self._set_state("waiting", active=False, count=0)
 
     def resume(self):
+        self._pause_wait = None
+        self._suppress_pause = False
         self.generation += 1
         self.due_at = None
         # The paused frame (10 MB of base64 for 1080p) is never asked again once playback goes on
@@ -1081,7 +1082,8 @@ class Controller:
                 self.close_overlay()
         if self.due_at is not None and time.monotonic() >= self.due_at:
             self.due_at = None
-            self._request_scene()
+            if self._pause_ready():
+                self._request_scene()
         while True:
             try:
                 kind, generation, result, error, *owner = self.results.get_nowait()
@@ -1147,6 +1149,12 @@ class Controller:
                 continue  # a duplicate callback while waiting for the gallery
             self._progress = None  # this request has ended, including portrait work
             if error:
+                if getattr(error, "status", None) in (404, 422, 502) and (self.last_payload or {}).get("video_url"):
+                    # A failed read must not reopen on the next keep-alive.
+                    with self._video_lock:
+                        if self.open_video and self.open_video[:2] == (
+                                self.playback_generation, self.last_payload["video_url"]):
+                            self.open_video = None
                 xbmc.log("Kodi X-Ray: request failed: {}".format(error), xbmc.LOGWARNING)
                 if state and state["last"] is not None:
                     self._show(state["last"])
@@ -1354,6 +1362,11 @@ class Controller:
         if generation != self.playback_generation or not isinstance(result, dict):
             return
         info = getattr(self, "media_info", None)
+        if session or not info or any(key in result and result[key] != info.get(field) for key, field in (
+                ("media_key", "media_key"), ("cast_scope", "cast_scope"), ("gallery_ready", "ready"))):
+            self.__dict__.pop("_cast_cache", None)
+            if getattr(self, "overlay", None) is not None:
+                self.overlay._cast_stale = True
         if session or info is None or info.get("generation") != generation:
             info = self.media_info = {"generation": generation, "gallery": False, "crew": None,
                                       "cast_scope": None, "media_key": None}
@@ -1372,13 +1385,14 @@ class Controller:
         return info if info and info.get("generation") == self.playback_generation else None
 
     def _open_analysing(self, endpoint):
-        """The dock the moment X-Ray is pressed, before the picture is taken."""
+        """Show the loading dock after Screen capture or while Video file is being read."""
         now = time.monotonic()
+        generation = self.generation
         request = self._analysis_requested
-        requested_at = request[1] if request and request[0] == self.generation else now
+        requested_at = request[1] if request and request[0] == generation else now
         expected = self.__dict__.setdefault("_expected", dict(self.EXPECTED)).get(endpoint, 5.0)
         self._analysing = {"started": now, "requested_at": requested_at, "endpoint": endpoint, "expected": expected,
-                           "generation": self.generation, "close_at": None, "steps": 1, "phase": "capture",
+                           "generation": generation, "close_at": None, "steps": 1, "phase": "capture",
                            "last": None, "next_at": None, "shown": 0.0}
         self._progress = None
         if self._analysing_overlay() is not None:
@@ -1387,7 +1401,6 @@ class Controller:
         if stopping():
             return
         self._adapter = load_adapter()
-        self._close_osd()
         settings = self.settings()
         info = self._media_now() or {}
         crew = list(info.get("crew") or []) if settings.get("show_crew", True) else []
@@ -1397,7 +1410,7 @@ class Controller:
                                        "cast_scope": info.get("cast_scope")}, self._adapter, settings)
         self.overlay.show()
         self.overlay.activate(self.open_person, self._overlay_closed)
-        self.overlay.on_show_now = self._show_now
+        self.overlay.on_show_now = lambda: self._show_now(generation)
         xbmc.log("Kodi X-Ray: analysing dock ({}, {} crew)".format(endpoint, len(crew)), xbmc.LOGINFO)
         later, self._later = self._later, None
         if later and hasattr(self.overlay, "notice"):
@@ -1557,7 +1570,7 @@ class Controller:
 
     @staticmethod
     def _needs_matches(result):
-        return (result.get("unknown_faces") or result.get("unknown_boxes")
+        return (result.get("retry_with_gallery") or result.get("unknown_faces") or result.get("unknown_boxes")
                 or any(p.get("accepted") is not True for p in result.get("people", [])))
 
     def _partial(self, state, imminent=False):
@@ -1604,10 +1617,10 @@ class Controller:
         self._partial(state)
         return True
 
-    def _show_now(self):
+    def _show_now(self, generation):
         """OK while the cast photos are still coming: what there is."""
         state = getattr(self, "_analysing", None)
-        if self._active_analysis() and state.get("last") is not None:
+        if generation == self.generation and self._active_analysis() and state.get("last") is not None:
             xbmc.log("Kodi X-Ray: Show Now", xbmc.LOGINFO)
             self._show(state["last"])
 
@@ -1731,6 +1744,8 @@ class Controller:
         Server texts only in external mode: the internal engine has its own messages."""
         if not isinstance(error, ApiError):
             return default
+        if error.status in (502, 422) and self.addon.getSetting("frame_source") == "auto":
+            return default  # avoid recommending Screen capture after it failed or was unavailable
         if error.status == 502:
             return "The face engine couldn\u2019t read the video from Kodi. Set Picture source to Screen capture."
         if error.status == 404 and not self.screen_mode():
@@ -1800,14 +1815,17 @@ class Controller:
         if self.engine_failures >= 2:
             self._engine_reset()  # automatic restarts had stopped: the user asks, one more attempt
         self.close_overlay()
-        # The seek bar/OSD would hide the panel at once (and can be in the picture: see below).
-        self._close_osd()
+        # The X-Ray key takes over from the playback controls once. Estuary can open its pause
+        # strip again while paused; only Screen capture needs to dismiss the seekbar for the picture.
+        self._close_osd("videoosd")
         screen = self.screen_mode()
         self.generation += 1
-        self._analysis_requested = self.generation, pressed_at
+        generation = self.generation
+        self._pause_wait = None
+        self._analysis_requested = generation, pressed_at
         self.due_at = None
         # Video file: the dock the instant the key is pressed (owner, 2026-12-12). Screen: the dock
-        # right after the picture is taken, 20 ms on CB1 (0.15 s more when the video still played):
+        # right after the picture is taken (wait for the requested pause first):
         # RenderCapture there returns the picture with Kodi's GUI on it, and the dock's crew photos
         # were found as faces, shown as a "Possible" cast member (owner, 2026-12-13).
         if not screen:
@@ -1816,20 +1834,25 @@ class Controller:
             self._suppress_pause = True
             play_pause(False)
             MONITOR.waitForAbort(0.15)  # let the paused frame settle
+        if self.generation != generation or stopping():
+            return  # Back, seek or shutdown can arrive while the pause settles
         if not screen:
             # The engine reads the frame from the file: asked from the next service step, so the
             # paused position is final (pause() would close the dock).
             self.due_at = time.monotonic()
             self._set_state("waiting", active=False, count=0)
             return
+        # Kodi can acknowledge the key before the player actually pauses.
+        if self.addon.getSetting("frame_source") == "auto" and not xbmc.getCondVisibility("Player.Paused"):
+            self._pause_wait = (generation, time.monotonic() + 1.5)
+            self.due_at = time.monotonic()
+            return
         self._capture_and_send()
 
-    def sync_file_server(self):
-        """The video file server runs exactly while Picture source is Video file and a video
-        plays (1.2.0: not while Kodi is idle): on this device's address only for the engine
-        here, on the network for a server."""
-        settings = self.settings()
-        if settings["frame_source"] != "file" or active_video_player_id() is None:
+    def sync_file_server(self, automatic=False):
+        """Only explicit Video file starts ahead. Automatic starts on a file request."""
+        source = self.settings()["frame_source"]
+        if source != ("auto" if automatic else "file") or active_video_player_id() is None:
             FILES.stop()
             return
         try:
@@ -1837,49 +1860,116 @@ class Controller:
         except OSError as exc:
             xbmc.log("Kodi X-Ray: video file server failed: {}".format(exc), xbmc.LOGWARNING)
 
-    def _request_scene(self):
-        if self.screen_mode():
-            FILES.stop()
-            self._capture_and_send()
-            return
-        self._request_from_file()
+    def _pause_ready(self):
+        pending = getattr(self, "_pause_wait", None)
+        if not pending:
+            return True
+        generation, deadline = pending
+        now = time.monotonic()
+        if generation != self.generation or stopping() or now >= deadline or not xbmc.getCondVisibility(
+                "VideoPlayer.IsFullscreen"):
+            self._pause_wait = None
+            self._suppress_pause = False
+            return False
+        if not xbmc.getCondVisibility("Player.Paused"):
+            self.due_at = now + 0.05
+            return False
+        self._pause_wait = None
+        return True
 
-    def _request_from_file(self):
+    def _request_scene(self):
+        source = self.settings()["frame_source"]
+        if source == "file":
+            self._request_from_file()
+        else:
+            if source == "screen":
+                FILES.stop()
+            self._capture_and_send()
+
+    def _automatic_active(self, generation):
+        return (self.generation == generation and not stopping()
+                and xbmc.getCondVisibility("Player.Paused"))
+
+    def _retry_screen(self):
+        """One recovery attempt, only if a learned preference skipped capture."""
+        state = self._analysing
+        preference = state.pop("preference", None) if state else None
+        if not preference:
+            return False
+        skipped = preference.prefers_file
+        preference.local_source_unavailable()
+        if not skipped or not self._automatic_active(state["generation"]):
+            return False
+        self._capture_and_send(retry_screen=True)
+        return True
+
+    def _request_from_file(self, automatic_generation=None):
         """Picture source: Video file. The engine reads the paused frame from the video, which
         the add-on serves from Kodi; nothing is captured."""
+        generation = self.generation
         settings = self.settings()
+        automatic = automatic_generation is not None
+        if automatic and (settings["frame_source"] != "auto" or not self._automatic_active(automatic_generation)):
+            return
         if self.engine_mode() == "internal" and not self.addon.getSetting("engine_path") \
                 and engine_version_number() < VIDEO_FILE_ENGINE:
+            if automatic and self._retry_screen():
+                return
             self._set_state("unavailable", active=False, count=0)
             self._problem("Picture source Video file needs a newer face engine",
                           "Update it: Settings \u2192 Setup \u2192 Download or update face engine.")
             return
         if self._live_tv():
+            if automatic and self._retry_screen():
+                return
             self._set_state("unavailable", active=False, count=0)
-            self._problem("Live TV has no video file", "Set Picture source to Screen capture in X-Ray settings.")
+            self._problem("Live TV has no video file", None if automatic else
+                          "Set Picture source to Screen capture in X-Ray settings.")
             return
         media = current_media(include_file=True)
         if not media:
             # The dock is open since the press: it always ends with an answer or a reason (review).
+            if automatic and self._retry_screen():
+                return
             self._set_state("unavailable", active=False, count=0)
             self._problem("Couldn\u2019t tell what is playing. Try again.")
             return
         position = playback_position()
         if position is None and not MONITOR.waitForAbort(0.05):
             position = playback_position()
+        if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
+            return
         if position is None:
+            if automatic and self._retry_screen():
+                return
             self._set_state("unavailable", active=False, count=0)
             self._problem("Couldn’t read the paused time. Try again.")
             return
         path = media.pop("file", "")
-        self.sync_file_server()
+        if automatic:
+            # A plugin route is not the resolved media. Only the actual read proves seekability.
+            if not path or path.lower().startswith(("plugin://", "pvr://", "stack://")):
+                if self._retry_screen():
+                    return
+                self._set_state("unavailable", active=False, count=0)
+                self._problem("Couldn’t share the video with the face engine")
+                return
+            self.sync_file_server(automatic=True)
+            if not self._automatic_active(automatic_generation):
+                return
+        else:
+            self.sync_file_server()
         try:
             kodi_ip = "127.0.0.1" if self.engine_mode() == "internal" else kodi_address(settings["backend_url"])
             address, port = FILES.share(path)
         except (OSError, RuntimeError, IndexError) as exc:
             xbmc.log("Kodi X-Ray: video file server: {}".format(exc), xbmc.LOGWARNING)
+            if automatic and self._retry_screen():
+                return
             self._set_state("unavailable", active=False, count=0)
             self._problem("Couldn\u2019t share the video with the face engine")
+            return
+        if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
             return
         payload = {
             "client_id": self.client_id,
@@ -1891,8 +1981,11 @@ class Controller:
         if self._can_send() and settings["api_token"]:
             # A press before the ten-second warm-up can itself open the video.
             self._remember_open_video(self.playback_generation, payload["video_url"], settings)
+        if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
+            return
         self.last_payload, self.last_endpoint = payload, "/api/v1/xray/video"
-        self._open_analysing("/api/v1/xray/video")
+        if not automatic:
+            self._open_analysing("/api/v1/xray/video")
         self._warn_low_space()
         self._set_state("analyzing", active=False, count=0)
         self._dispatch()
@@ -1902,32 +1995,69 @@ class Controller:
     def _capture_clean(self):
         """The paused picture without X-Ray's own panel on it. A dock already open (a press that
         waited for the engine) is hidden for the capture and shown again."""
-        self._close_osd()
+        self._close_osd("videoosd", "seekbar")
         dock = self.overlay
         hidden = dock is not None and hasattr(dock, "hide_for_capture") and dock.hide_for_capture()
         try:
             if hidden:
                 MONITOR.waitForAbort(self.CAPTURE_HIDE_WAIT)
-            return capture_video()
+            return surface.capture() if surface.active() else capture_video()
         finally:
             if hidden:
                 dock.show_after_capture()
 
-    def _capture_and_send(self):
+    def _automatic_file(self, generation, preference, notice=None):
+        if self._automatic_active(generation):
+            self._open_analysing("/api/v1/xray/video")
+            if self._automatic_active(generation) and self._analysing:
+                if notice:
+                    self._tell(notice, 10.0)
+                if preference:
+                    self._analysing["preference"] = preference
+                self._request_from_file(automatic_generation=generation)
+
+    def _capture_and_send(self, retry_screen=False):
+        automatic = self.addon.getSetting("frame_source") == "auto"
+        generation = self.generation
+        if stopping() or (automatic and not self._automatic_active(generation)):
+            return
+        preference = Preference(self.addon)
+        if automatic and preference.prefers_file and not retry_screen and not self._live_tv():
+            self._automatic_file(generation, preference)
+            return
         try:
             image, width, height = self._capture_clean()
         except (CaptureError, RuntimeError) as exc:
+            if generation != self.generation or stopping():
+                return
+            if automatic and not retry_screen:
+                if not self._automatic_active(generation) or not xbmc.getCondVisibility("VideoPlayer.IsFullscreen"):
+                    # Leaving playback is not evidence of an incompatible decoder.
+                    if self._automatic_active(generation):
+                        self._automatic_file(generation, None)
+                    return
+                warn = preference.capture_failed()
+                notice = None
+                if preference.prefers_file:
+                    notice = "Video file enabled"
+                    if warn:
+                        notice += (". Screen capture used to work on this device. It failed twice. "
+                                   "Please report this on GitHub and include a redacted debug log.")
+                self._automatic_file(generation, None, notice)
+                return
             self._open_analysing("/api/v1/xray/frame")  # the problem is said in the dock
             xbmc.log("Kodi X-Ray: {}".format(exc), xbmc.LOGWARNING)
             self._set_state("unavailable", active=False, count=0)
             if android_surface_video():
                 xbmc.log("Kodi X-Ray: MediaCodec (Surface) is on: Kodi can't capture the picture", xbmc.LOGWARNING)
                 self._problem("Can\u2019t capture video with MediaCodec (Surface)",
-                              "In X-Ray settings, set Playback \u203a Picture source to Video file, "
-                              "or turn Surface off.")
+                              "In X-Ray settings, set Playback \u203a Picture source to Video file.")
             else:
                 self._problem("Couldn\u2019t capture the frame")
             return
+        if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
+            return
+        preference.captured()
         self._open_analysing("/api/v1/xray/frame")  # after the picture: never in it
         media = current_media(include_file=False)
         if not media:
@@ -1941,7 +2071,7 @@ class Controller:
             "client_id": self.client_id,
             "media": media,
             "playback": {"position": position or 0.0},
-            "image": base64.b64encode(image).decode("ascii"),
+            "image": FrameImage(image),
             "pixel_format": "bgra",
             "width": width,
             "height": height,
@@ -1949,6 +2079,8 @@ class Controller:
         }
         if position is None:
             payload["use_cache"] = False
+        if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
+            return
         self.last_payload, self.last_endpoint = payload, "/api/v1/xray/frame"
         self._set_state("analyzing", active=False, count=0)
         self._dispatch()
@@ -2210,8 +2342,8 @@ class Controller:
         prune_portraits(portrait_dir, cache_bytes)
 
     @staticmethod
-    def _close_osd():
-        for osd in ("videoosd", "seekbar"):
+    def _close_osd(*windows):
+        for osd in windows:
             if xbmc.getCondVisibility("Window.IsActive({})".format(osd)):
                 xbmc.executebuiltin("Dialog.Close({},true)".format(osd))
 
@@ -2241,6 +2373,11 @@ class Controller:
             return  # never open a window while Kodi is stopping the service
         if analysis and not self._active_analysis() and analysis["phase"] != "capture":
             return
+        if self.overlay is None or self._adapter is None:
+            self._adapter = load_adapter()
+        if not xbmc.getCondVisibility(self._adapter.visibility_condition()):
+            self.close_overlay()
+            return  # Kodi's playback controls may have opened since the last service tick
         if analysis and not partial:
             self._finished_generation = self.generation
             self._progress = None
@@ -2252,9 +2389,6 @@ class Controller:
             if self.overlay.refresh_result(result, partial=partial, progress=progress):
                 self._shown(result, analysis, partial)
             return
-        # A mouse moved while the faces were checked opens Kodi's OSD over the video (the owner,
-        # 2026-12-12: no panel then): close it again before drawing.
-        self._close_osd()
         media_key = result.get("media_key", "")
         loader = (lambda fresh=False: self._load_cast(media_key, fresh)) if media_key else None
         if dock is not None and hasattr(dock, "show_result"):
@@ -2264,7 +2398,6 @@ class Controller:
             return
         self.close_overlay()
         # Always a panel, even with nobody found: it says so and offers All cast.
-        self._adapter = load_adapter()
         self.overlay = create_overlay(result, self._adapter, self.settings())
         self.overlay.show()
         if stopping():
@@ -2318,6 +2451,7 @@ class Controller:
             self._progress = None
             if getattr(overlay, "cancelled", False) or (pending and pending["generation"] == self.generation):
                 self.generation += 1  # Back while the faces were checked: that answer is not shown
+                self.due_at = None  # the Video file dock can close before its first request
                 self.retry_pending = False
             self._set_state("ready", active=False, count=0)
 
@@ -2497,6 +2631,8 @@ def migrate_settings(addon):
 
 
 def run_service():
+    from .first_run import apply_defaults
+    apply_defaults()
     controller = Controller()
     try:
         migrate_settings(controller.addon)

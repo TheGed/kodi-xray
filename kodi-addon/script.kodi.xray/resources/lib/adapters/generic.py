@@ -32,7 +32,8 @@ class GenericAdapter:
         return (
             "Player.Paused + VideoPlayer.IsFullscreen + !Window.IsActive(videoosd) + "
             "!Window.IsActive(osdvideosettings) + !Window.IsActive(osdaudiosettings) + "
-            "!Window.IsActive(osdsubtitlesettings) + !Window.IsActive(DialogSubtitles.xml)"
+            "!Window.IsActive(osdsubtitlesettings) + !Window.IsActive(DialogSubtitles.xml) + "
+            "!Window.IsActive(contextmenu)"
         )
 
 

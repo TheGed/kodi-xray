@@ -13,8 +13,10 @@ import xbmcaddon
 import xbmcgui
 
 from .engine import MONITOR, default_engine_path, engine_asset, engine_version_number, internal_supported
+from .first_run import apply_defaults
 from . import external_engine, maintenance, updates
 from .keymap import current_key
+from .kodi import PICTURE_SOURCES, picture_source
 
 HELP = (
     "Play a film or episode. Press your X-Ray button ({key}) to see who\u2019s on screen. "
@@ -22,6 +24,9 @@ HELP = (
     "Use the arrow keys to pick a person and press OK. What opens is set in Settings \u2192 Playback. "
     "All Cast shows the whole cast in billing order. For an episode it is Episode Cast, and Whole "
     "Series lists everyone in the show (press Up from the first row to switch).\n\n"
+    "Automatic tries Screen capture first, including with MediaCodec (Surface). "
+    "If capture is unavailable, X-Ray tries Video file.\n\n"
+    "To use one method every time, choose Screen capture or Video file in Settings → Playback → Picture source.\n\n"
     "The panel has two styles: Cards (a strip of cards) and Faces (a card next to each face). "
     "The Style button or Menu (C on a keyboard) switches between them. Match details shows or hides "
     "the score and labels together. Choose the score format in Settings.\n\n"
@@ -51,6 +56,10 @@ def _health(url):
     return (checks.get("model") or {}).get("ready") is not False and checks.get("db") is not False
 
 
+EXTERNAL_SETUP = "This device needs an External engine. Enter your server address and access token."
+INTERNAL_SETUP = "This device can run the Internal engine. Add your TMDb API key or token."
+
+
 def check(addon, server=None):
     """Check local setup and show the external server's last observed connection."""
     mode = addon.getSetting("engine_mode") or "internal"
@@ -58,16 +67,16 @@ def check(addon, server=None):
     if home.getProperty("XRay.Downloading") == "true":
         return "starting", "Downloading the face engine\u2026"
     if mode == "internal" and not internal_supported():
-        return "server", "On Android, choose External engine (your home server)."
+        return "server", EXTERNAL_SETUP
     if mode == "internal":
         path = addon.getSetting("engine_path") or default_engine_path()
         if not os.path.isfile(path) and not engine_asset():
-            return "server", "No engine for this device yet: choose External engine (your home server)."
+            return "server", EXTERNAL_SETUP
         if not addon.getSetting("tmdb_token"):
-            return "key", "Add your free TMDb API key or token."
+            return "key", INTERNAL_SETUP
         if not os.path.isfile(path):
             return ("engine", "Download the face engine (about 110 MB).") if engine_asset() else (
-                "server", "No engine for this device yet: choose External engine (your home server).")
+                "server", EXTERNAL_SETUP)
         if home.getProperty("XRay.EngineIdle") == "true":
             # 1.2.0: stopped while nothing plays. Its models were checked when it last ran.
             health = home.getProperty("XRay.EngineModels") != "missing"
@@ -81,9 +90,13 @@ def check(addon, server=None):
             return "engine", "The face engine is incomplete: download it again."
         return "starting", "Starting the face engine\u2026"
     url = (addon.getSetting("backend_url") or "").strip()
+    token = addon.getSetting("api_token")
+    if not url or not token or token == "__not_configured__":
+        path = addon.getSetting("engine_path") or default_engine_path()
+        if not internal_supported() or not (os.path.isfile(path) or engine_asset()):
+            return "server", EXTERNAL_SETUP
     if not url:
         return "server", "Enter your server address."
-    token = addon.getSetting("api_token")
     if not token or token == "__not_configured__":
         return "server", "Enter your server\u2019s access token in Settings."
     connection = (external_engine.snapshot(url) if server is None else server).get("connection")
@@ -128,6 +141,7 @@ def version_summary(addon, server):
 def ask_key(addon):
     xbmcgui.Dialog().ok(
         "TMDb API key or token",
+        "You can also use an External engine in Settings → Setup.\n\n"
         "On your phone or computer, open themoviedb.org \u2192 Settings \u2192 API. "
         "Enter your API key or Read Access Token on the next screen.",
     )
@@ -186,11 +200,17 @@ def menu_rows(step, status, key, storage, versions):
 
 
 def show():
+    apply_defaults()
+    finishing_setup = False
     while True:
         addon = xbmcaddon.Addon()
         icon = addon.getAddonInfo("icon")
         server = external_engine.snapshot(addon.getSetting("backend_url")) if addon.getSetting("engine_mode") == "external" else {}
         step, status = check(addon, server)
+        if finishing_setup and step is None:
+            finishing_setup = False
+            xbmcgui.Dialog().ok("Finish Setup", "Picture source · {}\nChange it in Settings → Playback.".format(
+                PICTURE_SOURCES[picture_source(addon)]))
         key = current_key()
         rows = menu_rows(step, status, key, maintenance.summary(), version_summary(addon, server))
         items = []
@@ -203,6 +223,7 @@ def show():
             return
         choice = rows[index][0]
         if choice == "setup":
+            finishing_setup = True
             finish_setup(addon, step)
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))

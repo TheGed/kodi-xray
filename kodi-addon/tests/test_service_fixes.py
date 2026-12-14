@@ -357,7 +357,7 @@ def test_without_the_panel_a_problem_waits_for_the_next_press(service, kodi, con
 
 @pytest.mark.parametrize("surface, toast", [
     (True, ("Can\u2019t capture video with MediaCodec (Surface)",
-            "In X-Ray settings, set Playback \u203a Picture source to Video file, or turn Surface off.")),
+            "In X-Ray settings, set Playback \u203a Picture source to Video file.")),
     (False, ("Couldn\u2019t capture the frame", None)),
 ])
 def test_empty_capture_names_android_surface_when_it_is_on(service, kodi, controller, monkeypatch, surface, toast):
@@ -828,6 +828,108 @@ def test_back_while_photos_come_drops_every_late_answer(service, kodi, controlle
     panels[0].close()
     feed(c, ("gallery", g, {"gallery_ready": 9, "gallery_queued": 0}, None))
     assert [s for s in spawned if s[0] == "xray"] == [] and c.overlay is None
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_cancel_video_file_before_dispatch_does_not_open_another_dock(
+        service, kodi, controller, panels, monkeypatch, playing):
+    kodi.settings["frame_source"] = "file"
+    kodi.true.add("VideoPlayer.IsFullscreen")
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
+
+    def cancel():
+        panels[0].cancelled = True
+        panels[0].close()
+
+    if playing:
+        kodi.true.discard("Player.Paused")
+
+        def pause(_resume):
+            kodi.true.add("Player.Paused")
+            service.pause()  # notification for the pause initiated by X-Ray
+
+        monkeypatch.setattr(controller, "play_pause", pause)
+        monkeypatch.setattr(controller.MONITOR, "waitForAbort", lambda _seconds: cancel() or False)
+    service.manual_trigger()
+    if not playing:
+        assert service.due_at is not None
+        cancel()
+    service.tick()
+    assert service.due_at is None and service.requests == 0
+    assert len(panels) == 1 and panels[0].closed and service.overlay is None
+
+
+@pytest.mark.parametrize("native", ["videoosd", "contextmenu"])
+def test_show_now_yields_to_native_controls_opened_after_the_last_tick(
+        service, kodi, controller, panels, monkeypatch, native):
+    adapters = importlib.import_module("resources.lib.adapters")
+    monkeypatch.setattr(controller, "load_adapter", lambda: adapters.GenericAdapter({}))
+    builtin = []
+    monkeypatch.setattr(controller.xbmc, "executebuiltin", lambda command, *_: builtin.append(command))
+
+    def visible(expression):
+        return all((part[1:] not in kodi.true) if part.startswith("!") else (part in kodi.true)
+                   for part in expression.split(" + "))
+
+    monkeypatch.setattr(controller.xbmc, "getCondVisibility", visible)
+    _session(service, crew=CREW, gallery_queued=0)
+    _press(service, kodi, controller, monkeypatch)
+    g = service.generation
+    answer = {"people": [], "unknown_faces": 1, "gallery_ready": 5, "gallery_queued": 4}
+    feed(service, ("xray", g, answer.copy(), None))
+    dock = panels[0]
+    assert dock.show_now
+
+    native_active = "Window.IsActive({})".format(native)
+    kodi.true.add(native_active)
+    assert native_active in service._adapter.visibility_condition()
+    builtin.clear()
+    dock.on_show_now()
+    assert dock.closed and service.overlay is None and visible(native_active)
+    assert not any(command.startswith("Dialog.Close(") for command in builtin)
+    kodi.true.remove(native_active)
+    dock.on_show_now()
+    feed(service, ("xray", g, answer.copy(), None))
+    assert len(panels) == 1 and service.overlay is None
+
+
+def test_result_does_not_restart_automatic_pause_strip_during_video_file(
+        service, kodi, controller, panels, monkeypatch):
+    kodi.settings["frame_source"] = "file"
+    kodi.true.update({"VideoPlayer.IsFullscreen", "Window.IsActive(seekbar)"})
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
+    builtin = []
+    monkeypatch.setattr(controller.xbmc, "executebuiltin", lambda command, *_: builtin.append(command))
+    service.manual_trigger()
+    service.due_at = None  # the Video file request is represented by the reply below
+    service._analysing["phase"] = "match"
+    feed(service, ("xray", service.generation, {"people": []}, None))
+    service.tick()
+    assert len(panels) == 1 and panels[0].view == "strip"
+    assert not any(command.startswith("Dialog.Close(") for command in builtin)
+
+
+def test_show_now_from_a_closed_dock_cannot_finish_the_next_press(service, kodi, controller, panels, monkeypatch):
+    answer = {"people": [], "unknown_faces": 1, "gallery_ready": 5, "gallery_queued": 4}
+    _session(service, crew=CREW, gallery_queued=0)
+    _press(service, kodi, controller, monkeypatch)
+    feed(service, ("xray", service.generation, answer.copy(), None))
+    previous = panels[0]
+    assert previous.show_now
+    previous.close()
+
+    _session(service, crew=CREW, gallery_queued=0)
+    _press(service, kodi, controller, monkeypatch)
+    feed(service, ("xray", service.generation, answer.copy(), None))
+    current = panels[1]
+    assert current.show_now
+    previous.on_show_now()
+    assert current.view == "analysing"
+
+    controller.STOP.set()
+    current.on_show_now()
+    feed(service, ("xray", service.generation, answer.copy(), None))
+    assert current.view == "analysing" and len(panels) == 2
 
 
 @pytest.fixture
@@ -1721,6 +1823,81 @@ def test_check_for_updates_without_the_repository_or_internet(updater, kodi):
     assert "Install the Kodi X-Ray Repository" in updater["ok"][0]
     updater["served"] = None
     assert updater["updates"].run() is False and "Can\u2019t reach the update server" in updater["ok"][1]
+
+
+def test_picture_source_choices_and_help(kodi):
+    home = importlib.import_module("resources.lib.home")
+    resources = Path(home.__file__).parents[1]
+    setting = ElementTree.parse(resources / "settings.xml").find(".//setting[@id='frame_source']")
+    assert setting.findtext("default") == "auto"
+    options = setting.findall("./constraints/options/option")
+    assert [option.text for option in options] == ["screen", "file", "auto"]
+    for catalog in (resources / "language").glob("*/strings.po"):
+        strings = catalog.read_text(encoding="utf-8")
+        for option in options:
+            entry = 'msgctxt "#{}"\nmsgid "{}"'.format(option.get("label"), home.PICTURE_SOURCES[option.text])
+            assert strings.count(entry) == 1
+    text = home.HELP.format(key="F4")
+    assert "Automatic tries Screen capture first, including with MediaCodec (Surface). If capture is unavailable, X-Ray tries Video file." in text
+    assert "choose Screen capture or Video file in Settings → Playback → Picture source." in text
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("auto", "Automatic"), ("file", "Video file"), ("screen", "Screen capture"), ("video", "Screen capture"),
+])
+def test_finish_setup_shows_saved_source_once_after_completion(kodi, monkeypatch, source, expected):
+    home = importlib.import_module("resources.lib.home")
+    kodi.settings["engine_mode"] = "external"
+    monkeypatch.setattr(home, "current_key", lambda: "F4")
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    steps = iter(["server", "server", None, None, None])
+    monkeypatch.setattr(home, "check", lambda *_: (next(steps), "status"))
+    monkeypatch.setattr(home, "finish_setup", lambda *_: kodi.settings.update(frame_source=source))
+
+    class Row:
+        def __init__(self, title, description):
+            self.title, self.description = title, description
+
+        def setArt(self, _art):
+            pass
+
+    choices = iter([0, 0, 0, -1, -1])
+    menus = []
+
+    def select(_dialog, _heading, items, useDetails):
+        assert len(items) == 5 and useDetails
+        menus.append((items[0].title, len(kodi.oks)))
+        return next(choices)
+
+    monkeypatch.setattr(home.xbmcgui, "ListItem", Row, raising=False)
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    home.show()  # Already set up, so reopening Home must not show the hint again.
+    assert menus == [("Finish Setup", 0)] * 2 + [("Status", 1)] * 3
+    assert kodi.oks == ["Picture source · {}\nChange it in Settings → Playback.".format(expected)]
+
+
+def test_automatic_diagnostics_separate_selected_source_from_actual_timings(kodi, controller):
+    diagnostics = controller.diagnostics
+    kodi.settings.update(frame_source="auto", engine_mode="external", backend_url="http://example.invalid")
+    addon = controller.xbmcaddon.Addon()
+    scope = diagnostics._scope(addon, "external")
+
+    def lines():
+        return diagnostics._analysis_lines(addon, "external", scope)
+
+    diagnostics.record_analysis(addon, "external", "auto", 999, 999, False)
+    assert lines() == ["Picture source · Automatic", "No analysis recorded yet."]
+    diagnostics.record_analysis(addon, "external", "screen", 1000, 500, False)
+    diagnostics.record_analysis(addon, "external", "file", 9000, 4500, True)
+    assert lines()[:2] == ["Picture source · Automatic", "Last used · Video file"]
+    assert lines()[-1] == "Median (n=1) · Engine 4.50 s · Panel 9.00 s"
+    diagnostics.record_analysis(addon, "external", "screen", 3000, 1500, False)
+    assert lines()[:2] == ["Picture source · Automatic", "Last used · Screen capture"]
+    assert lines()[-1] == "Median (n=2) · Engine 1.00 s · Panel 2.00 s"
+    kodi.settings["frame_source"] = "screen"
+    assert lines()[0] == "Picture source · Screen capture" and len(lines()) == 3
 
 
 def test_start_page_fits_without_scrolling(kodi):
@@ -2876,6 +3053,40 @@ def test_switching_source_closes_old_server_video(service, controller, monkeypat
     assert closed == ["http://old"] and service.open_video is None
 
 
+def test_frame_upload_matches_json_and_reuses_the_exact_capture(
+        service, kodi, controller, panels, monkeypatch):
+    import base64
+    pixels = bytearray(bytes(range(256)) * 4)
+    original = bytes(pixels)
+    _press(service, kodi, controller, monkeypatch, capture=lambda: (pixels, 16, 16))
+    payload = service.last_payload
+    payload["media"]["title"] = '雪 "image": "quoted" \\ \n 🎬'
+    pixels[:] = bytes(len(pixels))
+    calls = []
+    api = controller.XRayApi("http://example.invalid", "test")
+
+    def request(method, path, body, headers):
+        calls.append(json.loads(body))
+        return 200, "application/json", b"{}"
+
+    monkeypatch.setattr(api, "_request", request)
+    for attempt in ("first", "second"):
+        api.post(service.last_endpoint, dict(payload, progress_id=attempt))
+        assert calls[-1] == dict(payload, progress_id=attempt, image=base64.b64encode(original).decode("ascii"))
+    assert "progress_id" not in payload
+    assert base64.b64decode(calls[-1]["image"], validate=True) == original
+
+
+@pytest.mark.parametrize("value", ["arbitrary \"string\"\n", "test", "", None])
+def test_ordinary_api_images_still_use_the_json_encoder(controller, monkeypatch, value):
+    api = controller.XRayApi("http://example.invalid", "test")
+    bodies = []
+    monkeypatch.setattr(api, "_request", lambda method, path, body, headers:
+                        (bodies.append(body) or (200, "application/json", b"{}")))
+    api.post("/api/v1/xray/frame", {"image": value})
+    assert json.loads(bodies[-1]) == {"image": value}
+
+
 def test_screen_capture_without_playback_time_bypasses_cache(service, kodi, controller, panels, monkeypatch):
     _press(service, kodi, controller, monkeypatch)
     monkeypatch.setattr(controller, "playback_position", lambda: None)
@@ -2922,7 +3133,7 @@ def test_first_unknown_while_credits_are_pending(service, kodi, controller, pane
         clock[0] += 15
         c._analysing_tick()
     elif finish == "show":
-        c._show_now()
+        panels[0].on_show_now()
     elif finish == "error":
         feed(c, ("session", 1, None, RuntimeError("offline")))
     elif finish == "cancel":
@@ -2968,3 +3179,40 @@ def test_rejected_install_never_reports_completion(dialogs, controller, download
     assert controller.install_engine(force=True)
     assert max(events) < 100 and len(dialogs) == 1
     assert not controller.HOME.getProperty("XRay.Downloading")
+
+
+def test_weak_face_waits_for_photo_without_showing_a_box(progressive):
+    c = progressive
+    g = c.press(gallery_queued=1)
+    feed(c, ("gallery", g, {"gallery_ready": 3, "gallery_queued": 1}, None))
+    feed(c, ("xray", g, dict(_answer(0, queued=1), retry_with_gallery=True), None))
+    assert c._analysing and not c.last_people
+    c.clock[0] += 2
+    c.tick()
+    feed(c, ("gallery", g, {"gallery_ready": 4, "gallery_queued": 0}, None))
+    feed(c, ("xray", g, _answer(1, ready=4), None))
+    assert len(c.last_people) == 1 and c.captures == [None]
+    assert [call[0] for call in c.calls] == ["gallery", "xray", "gallery", "xray"]
+
+
+def test_late_session_invalidates_cached_cast(service):
+    service._cast_cache = {"k1": {"cast": [1, 2, 3]}}
+    service._remember_media(service.playback_generation, {"media_key": "k1", "cast_scope": "episode"})
+    assert not getattr(service, "_cast_cache", None)
+
+
+@pytest.mark.parametrize("stored, internal, selected, expected", [
+    (None, True, "internal", "internal"), (None, False, "internal", "external"),
+    ("screen", True, "external", "external"), ("file", True, "internal", "internal"),
+    ("auto", False, "external", "external")])
+def test_new_install_and_saved_defaults(kodi, monkeypatch, tmp_path, stored, internal, selected, expected):
+    setup = importlib.import_module("resources.lib.first_run")
+    monkeypatch.setattr(setup, "internal_usable", lambda _: internal)
+    monkeypatch.setattr(setup.xbmcvfs, "translatePath", lambda _: str(tmp_path))
+    kodi.settings.update(frame_source="auto", engine_mode=selected)
+    if stored:
+        (tmp_path / "settings.xml").write_text(
+            '<settings><setting id="frame_source" default="true">' + stored + '</setting></settings>')
+    setup.apply_defaults()
+    assert kodi.settings["frame_source"] == (stored or "auto")
+    assert kodi.settings["engine_mode"] == expected

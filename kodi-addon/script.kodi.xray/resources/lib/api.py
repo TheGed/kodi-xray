@@ -1,3 +1,4 @@
+import base64
 import http.client
 import json
 import os
@@ -65,6 +66,23 @@ def _same_server(old, new):
     if old_scheme == new_scheme:
         return old_port == new_port
     return (old_scheme, new_scheme) == ("http", "https")
+
+
+class FrameImage:
+    """Keep the ASCII bytes of one capture for all attempts at matching it."""
+
+    __slots__ = ("_encoded",)
+
+    def __init__(self, pixels):
+        self._encoded = base64.b64encode(pixels)
+
+    def body(self, payload):
+        # After 1.2.2: escaping an 11 MB Base64 string again dominated preparation
+        # on Android. Only the standard Base64 alphabet is safe to insert directly.
+        metadata = dict(payload)
+        del metadata["image"]
+        prefix = json.dumps(metadata, ensure_ascii=False).encode("utf-8")[:-1]
+        return b"".join((prefix, b", " if metadata else b"", b'"image": "', self._encoded, b'"}'))
 
 
 class XRayApi:
@@ -141,7 +159,11 @@ class XRayApi:
         return self.post(path, payload, method="PUT")
 
     def post(self, path, payload, method=None):
-        body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        image = payload.get("image") if isinstance(payload, dict) else None
+        if path == "/api/v1/xray/frame" and isinstance(image, FrameImage):
+            body = image.body(payload)
+        else:
+            body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         status, _type, data = self._request(
             method or ("GET" if payload is None else "POST"), path, body,
             {"Authorization": "Bearer " + self.token, "Content-Type": "application/json",

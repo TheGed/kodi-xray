@@ -73,14 +73,15 @@ add-on list) re-runs the checks and shows the next step.
 - **The server can't read this picture source. Set Picture source to Screen capture.**
   The server refused the request. Use *Settings → Playback → Picture source →
   Screen capture*.
-- **Can't capture video with MediaCodec (Surface).** On Android, Kodi
-  plays video through *MediaCodec (Surface)* by default: the decoded picture goes
-  straight to the display hardware, past Kodi's renderer, so Kodi has no frame to give
-  X-Ray. Set *Settings → Playback → Picture source → Video file* (your own files
-  and add-on streams that play from a web link), or turn off *Kodi Settings → Player → Videos → Allow
-  hardware acceleration - MediaCodec (Surface)* (shown at the Advanced settings
-  level): smooth playback of 4K, HEVC and HDR
-  on a weak device may then suffer.
+- **Can't capture video with MediaCodec (Surface).** Check for updates to the
+  Kodi X-Ray Repository and Kodi X-Ray. The Screen capture helper needs Android 8
+  or later on ARM and a compatible Kodi 22 build. Some videos restrict capture.
+  You can leave Surface on and use *Settings → Playback → Picture source → Video file*
+  for a seekable video.
+- **Video file enabled.** Automatic switches after two failed screenshots with
+  the same decoder. To try again, choose Screen capture. If it used to work,
+  please include your Kodi version, device and a debug log with private details
+  removed in a [GitHub issue](https://github.com/TheGed/kodi-xray/issues).
 - **Couldn't capture the frame.** Kodi gave X-Ray no picture. Pause on the video
   and try again, or use *Picture source: Video file*.
 - **The face engine couldn't read the video from Kodi.** With *Picture source:

@@ -4,6 +4,29 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.3.0, engine 23, Windows server 13
+
+- **Screen capture on Android.** On supported Android devices you can leave
+  MediaCodec (Surface) on. X-Ray takes a screenshot of the paused video
+  without reopening the file or stream. This needs a compatible Kodi 22 build
+  on 32-bit or 64-bit ARM with Android 8 or later.
+- **Automatic** is the default Picture source for new installs. X-Ray tries
+  Screen capture first. If it fails, X-Ray tries Video file. After two failed
+  screenshots it remembers Video file for that decoder. Updates keep your choice.
+  You can change it in Settings → Playback.
+- **Finish Setup** selects the Internal engine when your device can run it.
+  You can still use an External engine. Devices that need a server ask for its
+  address and access token.
+- **Playback and the panel.** Automatic waits for a delayed pause. Back cancels
+  a request even while Kodi is checking the paused time. Reopening All Cast
+  includes credits that arrived while you were browsing.
+- **Engine 23** checks the screenshot before reusing a result at the same time.
+  When a face could match a photo that is still loading, X-Ray can check it again
+  as the cast fills in. Conflicting cast IDs no longer stop the rest of the
+  credits from loading.
+- **Windows server 13** includes engine 23. Setup can replace a missing TMDb key
+  while keeping the existing server access token.
+
 ## Add-on 1.2.2, engine 22, Windows server 12
 
 - **Cards and Faces.** X-Ray shows the first matches while it checks the remaining

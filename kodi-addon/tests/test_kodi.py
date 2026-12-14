@@ -106,10 +106,12 @@ def test_capture_video_uses_render_capture_at_video_aspect(kodi):
 
         def getImage(self, _timeout):
             width, height = calls["size"]
-            return bytearray(width * height * 4)
+            calls["buffer"] = bytearray(width * height * 4)
+            return calls["buffer"]
 
     kodi.xbmc.RenderCapture = Capture
     data, width, height = kodi.capture_video(1280)
+    assert data is calls["buffer"]
     assert (width, height) == (1280, 690) and len(data) == 1280 * 690 * 4
 
 

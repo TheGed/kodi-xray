@@ -15,6 +15,10 @@ import numpy as np
 from xray import imageurls
 
 
+class PersonIdentityConflict(ValueError):
+    """A provider linked identifiers that already belong to separate people."""
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media (
   id INTEGER PRIMARY KEY,
@@ -378,7 +382,7 @@ class Database:
                 identifiers,
             ).fetchall()
             if len(rows) > 1:
-                raise ValueError("conflicting person identifiers require explicit reconciliation")
+                raise PersonIdentityConflict("conflicting person identifiers require explicit reconciliation")
             if rows:
                 person_id = int(rows[0][0])
                 connection.execute(

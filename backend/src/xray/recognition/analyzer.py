@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import secrets
@@ -14,6 +15,7 @@ import numpy as np
 from xray.api.schemas import FrameXRayRequest, VideoXRayRequest, XRayRequest
 from xray.config import Settings
 from xray.db import Database
+from xray.db.store import PersonIdentityConflict
 from xray.media import FrameExtractor, SecurePathResolver
 from xray.metadata import MetadataProvider
 from xray import progress
@@ -176,10 +178,18 @@ class SceneAnalyzer:
         normal acceptance threshold and margin. The frame already went through
         Kodi's own tone mapping, so HDR and Dolby Vision need no handling here.
         """
+        # The same reported pause time can represent two different screenshots.
+        # Compare the uploaded pixels and their interpretation, never save the image.
+        identity = None
+        if request.use_cache:
+            digest = hashlib.sha256(f"{request.pixel_format}:{request.width}:{request.height}:".encode())
+            digest.update(image_bytes)
+            identity = digest.hexdigest()
         return self._analyze_image(
             request,
             lambda: frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color),
             "video" if request.pixel_format == "bgra" else "screen",
+            picture_id=identity,
         )
 
     def analyze_video(self, request: VideoXRayRequest) -> dict[str, Any]:
@@ -194,20 +204,20 @@ class SceneAnalyzer:
             request,
             lambda: decoded_color(frame_from_url(request.video_url, request.playback.position), request.color),
             "file",
-            video_share=share,
+            picture_id=share,
         )
 
     def _analyze_image(
-        self, request: XRayRequest, load_frame, source: str, *, video_share: str | None = None
+        self, request: XRayRequest, load_frame, source: str, *, picture_id: str | None = None
     ) -> dict[str, Any]:
         try:
-            return self._analyze_picture(request, load_frame, source, video_share=video_share)
+            return self._analyze_picture(request, load_frame, source, picture_id=picture_id)
         except Exception:
             progress.discard(getattr(request, "progress_id", None))
             raise
 
     def _analyze_picture(
-        self, request: XRayRequest, load_frame, source: str, *, video_share: str | None = None
+        self, request: XRayRequest, load_frame, source: str, *, picture_id: str | None = None
     ) -> dict[str, Any]:
         started = time.monotonic()
         media_id, media_key = self.register_screen_media(request.media)
@@ -220,8 +230,10 @@ class SceneAnalyzer:
         cache_id = self._picture_cache_id(source, getattr(request, "color", "sdr"))
         cacheable = not queued and getattr(request, "use_cache", True)
         cached = self.database.get_cached(media_id, bucket, cache_id) if cacheable else None
-        if cached and video_share is not None and cached.pop("_video_share", None) != video_share:
+        if cached and picture_id is not None and cached.pop("_picture_id", None) != picture_id:
             cached = None  # Also covers legacy rows with no share.
+        if cached and cached.pop("_gallery_ready", None) != ready:
+            cached = None  # Episode credits may have arrived since an early, apparently complete result.
         # After 1.2.1: refresh only a legacy Possible result missing the checks.
         # Reuse all other exact frames, including a deliberate empty reason list.
         if cached and any(p.get("accepted") is False and "match_reasons" not in p for p in cached.get("people", [])):
@@ -261,6 +273,7 @@ class SceneAnalyzer:
                         break
         geometry = dict(pending_boxes=boxes, frame={"width": frame.shape[1], "height": frame.shape[0]}, source=source)
         progress.report(pid, kind, "matching", 0, len(faces), **geometry)
+        retry_with_gallery = False
         for index, (face, view, image) in enumerate(faces):
             vector = self.recognizer.embed(self.recognizer.align(image, face))
             progress.report(pid, kind, "matching", index + 1, len(faces), **geometry)
@@ -275,6 +288,8 @@ class SceneAnalyzer:
             if match.accepted and match.person is not None and not small:
                 people.append(self._person(view, match, frame.shape))
             elif weak:
+                # Only a future confident match could make this detection visible.
+                retry_with_gallery |= not small
                 continue  # an unsure detection is only worth showing as a sure match
             elif match.candidate_person is not None and self._possible(match) \
                     and not match.candidate_person.get("series"):
@@ -313,7 +328,8 @@ class SceneAnalyzer:
         unknown = len(unknown_boxes)
         response = self._store_response(
             request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
-            store=cacheable, cache_id=cache_id, video_share=video_share,
+            store=cacheable, cache_id=cache_id, picture_id=picture_id,
+            gallery_ready=ready, retry_with_gallery=retry_with_gallery,
         )
         response["source"] = source
         response["crew"] = crew
@@ -445,7 +461,9 @@ class SceneAnalyzer:
         unknown_boxes: list[dict[str, float]] | None = None,
         store: bool = True,
         cache_id: str | None = None,
-        video_share: str | None = None,
+        picture_id: str | None = None,
+        gallery_ready: int = 0,
+        retry_with_gallery: bool = False,
     ) -> dict[str, Any]:
         latency = round((time.monotonic() - started) * 1000, 2)
         response = {
@@ -458,10 +476,14 @@ class SceneAnalyzer:
             "cache_hit": False,
             "latency_ms": latency,
         }
+        if retry_with_gallery:
+            response["retry_with_gallery"] = True
         if store:
             # Keep the existing bucket and replace its row across playbacks.
             # The share belongs only in the cached copy, never in the API result.
-            stored = dict(response, _video_share=video_share) if video_share is not None else response
+            stored = response
+            if picture_id is not None:
+                stored = dict(response, _picture_id=picture_id, _gallery_ready=gallery_ready)
             self.database.put_analysis(
                 media_id,
                 request.playback.position,
@@ -472,13 +494,24 @@ class SceneAnalyzer:
             )
         return response
 
+    def _cast_person(self, person) -> int | None:
+        try:
+            return self.database.upsert_person(person.external_id, person.name, person.external_aliases)
+        except PersonIdentityConflict:
+            # Engine 23: an existing Kodi credit may have a separate TMDb record
+            # on another title. Never merge roles or photos on a name match alone.
+            logger.warning("Skipped an ambiguous cast link, preserving existing identities")
+            return None
+
     def _sync_cast(self, media_id: int, cast: list[Any]) -> None:
         from xray.metadata.providers import KodiMetadataProvider
 
         provider = KodiMetadataProvider()
         for item in cast:
             person = provider._person(item)
-            person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
+            person_id = self._cast_person(person)
+            if person_id is None:
+                continue
             self.database.set_roles(media_id, person_id, person.roles)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
 
@@ -505,8 +538,10 @@ class SceneAnalyzer:
                 if twin and person.external_id not in listed:
                     twins.append(person.external_id)
                 continue
+            person_id = self._cast_person(person)
+            if person_id is None:
+                continue
             order.append(person.external_id)
-            person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
             self.database.set_roles(media_id, person_id, person.roles or ["Series cast"], series=True)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
             added += 1
@@ -516,7 +551,9 @@ class SceneAnalyzer:
 
     def _sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         for person in cast:
-            person_id = self.database.upsert_person(person.external_id, person.name, person.external_aliases)
+            person_id = self._cast_person(person)
+            if person_id is None:
+                continue
             self.database.set_roles(media_id, person_id, person.roles)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
 

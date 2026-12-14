@@ -6,6 +6,14 @@ import xbmc
 import xbmcgui
 
 
+PICTURE_SOURCES = {"screen": "Screen capture", "file": "Video file", "auto": "Automatic"}
+
+
+def picture_source(addon):
+    """Keep old profiles and unknown values on Screen capture."""
+    source = addon.getSetting("frame_source")
+    return source if source in PICTURE_SOURCES else "screen"
+
 
 def shareable_image(value):
     """A cast thumbnail the engine may have: public HTTPS with no user and no query. A NAS path
@@ -214,8 +222,8 @@ def android_surface_video():
 def capture_video(width=1920):
     """Grab the current video frame (no GUI/OSD) with xbmc.RenderCapture.
 
-    Returns (bgra_bytes, width, height). Takes ~20 ms on CB1, versus ~7 s for a
-    PNG screenshot. Dolby Vision frames arrive before DV processing; the
+    Returns (BGRA buffer, width, height). The controller encodes the buffer
+    once. Dolby Vision frames arrive before DV processing; the
     backend reads their luma from the green channel.
     """
     capture = xbmc.RenderCapture()
@@ -225,7 +233,7 @@ def capture_video(width=1920):
     data = capture.getImage(2000)
     if not data or len(data) != width * height * 4:
         raise CaptureError("video frame capture failed")
-    return bytes(data), width, height
+    return data, width, height
 
 
 def video_color():

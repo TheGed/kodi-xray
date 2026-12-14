@@ -53,12 +53,22 @@ function Wait-Ready($token) {
 function icacls { $script:LASTEXITCODE = 0 }
 try {
   $Action = "preflight"
+  $ReplacingTmdb = $case -in "replace", "blank", "noapi"
   Test-Setup
   if ($case -eq "repair") { exit 0 }
+  $Action = "upgrade"
+  if ($ReplacingTmdb) {
+    $TmdbKeyFile = Join-Path $PSScriptRoot "key.txt"
+    $value = if ($case -eq "blank") { " " } else { "replacement" }
+    [IO.File]::WriteAllText($TmdbKeyFile, $value)
+  }
+  Test-Setup
   Update-Installation
   "ok"
 } catch {
   "failed"
+  if ($case -in "ok", "replace") { throw }
+  if ($case -in "blank", "missing", "noapi" -and $_.Exception.Message -notlike "Could not read*") { throw }
   if ($case -eq "failed" -and $_.Exception.Message -notlike "Restored the previous server.*") { throw }
   if ($case -eq "conflict" -and $_.Exception.Message -notlike "Another program*") { throw }
   if ($case -eq "acl" -and $_.Exception.Message -notlike "*another account*") { throw }
@@ -69,6 +79,10 @@ $script:trace -join ","
 
 @pytest.mark.parametrize("case,state,trace", [
     ("repair", "Missing", ""),
+    ("replace", "Running", "stop,register,new"),
+    ("blank", "Running", ""),
+    ("noapi", "Running", ""),
+    ("missing", "Running", ""),
     ("acl", "Running", ""),
     ("conflict", "Running", ""),
     ("failed", "Running", "stop,register,new,stop,restore,old"),
@@ -90,6 +104,10 @@ def test_setup_transaction(tmp_path, case, state, trace):
                     "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], check=True)
     original = {"server.env": "XRAY_API_TOKEN=fixture\nXRAY_TMDB_TOKEN=fixture",
                 "xray.db": "db", "xray.db-wal": "wal"}
+    if case in ("replace", "blank", "missing"):
+        original["server.env"] = "XRAY_API_TOKEN=fixture"
+    if case == "noapi":
+        original["server.env"] = "XRAY_TMDB_TOKEN=fixture"
     for file, value in original.items():
         (data / file).write_text(value)
     if case == "acl":
@@ -108,8 +126,10 @@ def test_setup_transaction(tmp_path, case, state, trace):
     if case == "repair":
         assert result.stdout.splitlines() == ["No previous server task"]
     else:
-        assert result.stdout.splitlines() == ["ok" if case == "ok" else "failed", trace]
-    expected = "new" if case == "ok" else "old"
+        assert result.stdout.splitlines() == ["ok" if case in ("ok", "replace") else "failed", trace]
+    expected = "new" if case in ("ok", "replace") else "old"
     assert (app / "server.ps1").read_text() == (app / "xray-engine/xray-engine.exe").read_text() == expected
+    if case == "replace":
+        original["server.env"] += "\nXRAY_TMDB_TOKEN=replacement"
     assert {p.name: p.read_text() for p in data.iterdir()} == original
     assert not list(app.glob("previous-*"))

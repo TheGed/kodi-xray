@@ -5,6 +5,7 @@ param(
   [Parameter(Position = 0)][ValidateSet("preflight", "upgrade", "setup", "start", "stop", "info", "remove", "update")][string]$Action = "info",
   [string]$InstallDir = "",
   [string]$TmdbKeyFile = "",
+  [switch]$ReplacingTmdb,
   [switch]$Quiet
 )
 # After server 11: a PowerShell 7 parent can put incompatible modules ahead of
@@ -304,7 +305,11 @@ function Test-Setup {
       return
     }
     $saved = Read-Saved
-    if (-not $saved["XRAY_API_TOKEN"] -or -not $saved["XRAY_TMDB_TOKEN"]) {
+    # Setup can repair a missing TMDb key. Validate the private input again
+    # on upgrade, before stopping the task. Never replace the server token.
+    $replacement = ($Action -eq "preflight" -and $ReplacingTmdb) -or
+      ($Action -eq "upgrade" -and $TmdbKeyFile -and [IO.File]::ReadAllText($TmdbKeyFile).Trim())
+    if (-not $saved["XRAY_API_TOKEN"] -or (-not $saved["XRAY_TMDB_TOKEN"] -and -not $replacement)) {
       throw "Could not read the saved server keys."
     }
     if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe) {

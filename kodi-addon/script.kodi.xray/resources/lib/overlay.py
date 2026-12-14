@@ -712,6 +712,8 @@ class OverlayWindow:
                 self.dynamic_controls.remove(control)
             self._partial_line = None
         previous, self.result = self.result, result
+        if any(previous.get(k) != result.get(k) for k in ("media_key", "cast_scope", "gallery_ready")):
+            self._cast_stale = True
         pending = pending_faces(result, "unknown_boxes") if partial else None
         # Keep established Cards slots, append arrivals in screen order. The
         # same actor can occur twice, and an uncertain name can be corrected.
@@ -3143,7 +3145,9 @@ class OverlayWindow:
             self._draw_strip(focus)
 
     def _open_cast(self):
-        if self.cast is None and self.cast_loader:
+        if (self.cast is None or getattr(self, "_cast_stale", False)) and self.cast_loader:
+            # Defer replacement until the viewer leaves the active page and reopens it.
+            self._cast_stale = False
             try:
                 loaded = self.cast_loader() or []
             except Exception as exc:  # backend down: show "Cast unavailable"

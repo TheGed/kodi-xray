@@ -1,5 +1,5 @@
 """Picture source: Video file. The add-on serves the playing video from Kodi (xbmcvfs) to the
-face engine; the setting switches it strictly on or off."""
+face engine; Automatic only starts it on demand."""
 import http.client
 import importlib
 import os
@@ -604,3 +604,261 @@ def test_press_before_warmup_also_closes_at_stop(controller, kodi, monkeypatch):
     c._request_from_file()
     c.stop()
     assert closed == [sent[-1][2]["video_url"]]
+
+
+@pytest.fixture
+def automatic(controller, kodi, monkeypatch):
+    module, c, files, sent = controller
+    kodi.settings["frame_source"] = "auto"
+    monkeypatch.setattr(module, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(c, "_request_scene", module.Controller._request_scene.__get__(c))
+    monkeypatch.setattr(c, "_capture_clean", lambda: pytest.fail("unexpected capture"))
+    return controller
+
+
+def failed_capture():
+    raise RuntimeError("no capture")
+
+
+@pytest.mark.parametrize("decoder", ["amc-hevc(S)", "amc-dvhe(S)"])
+def test_auto_surface_uses_paused_position_after_failed_capture(automatic, kodi, monkeypatch, decoder):
+    module, c, files, sent = automatic
+    kodi.true.update(("System.Platform.Android", "VideoPlayer.IsFullscreen"))
+    monkeypatch.setattr(c, "_capture_clean", module.Controller._capture_clean.__get__(c))
+    monkeypatch.setattr(module.surface, "capture", failed_capture)
+    monkeypatch.setattr(module.xbmc, "getInfoLabel",
+                        lambda key: decoder if key == "Player.Process(videodecoder)" else "")
+    c._warm_video_file()
+    c.sync_file_server()
+    assert not files.running()
+    monkeypatch.setattr(module, "playback_position", lambda: 2490.006)
+    c.manual_trigger()
+    assert files.shared and len(sent) == 1
+    _, endpoint, payload = sent[0]
+    assert endpoint == "/api/v1/xray/video" and payload["playback"] == {"position": 2490.006}
+    assert "file" not in payload["media"] and "image" not in payload
+
+
+@pytest.mark.parametrize("android, decoder", [(True, "amc-hevc"), (True, ""), (True, "ff-h264"),
+                                               (False, "amc-hevc(S)")])
+def test_auto_capture_is_the_probe_before_dock(automatic, kodi, monkeypatch, android, decoder):
+    module, c, files, sent = automatic
+    if android:
+        kodi.true.add("System.Platform.Android")
+    monkeypatch.setattr(module.xbmc, "getInfoLabel", lambda key: decoder)
+    captures = []
+
+    def capture():
+        assert c.overlay is None
+        captures.append(True)
+        return b"bgra", 1, 1
+
+    monkeypatch.setattr(c, "_capture_clean", capture)
+    c._request_scene()
+    assert captures == [True] and not files.calls
+    assert len(sent) == 1 and sent[0][1] == "/api/v1/xray/frame"
+
+
+def test_auto_failed_capture_tries_file_once(automatic, monkeypatch):
+    module, c, files, sent = automatic
+    monkeypatch.setattr(c, "_capture_clean", failed_capture)
+    c._request_scene()
+    assert files.calls == [("start", "127.0.0.1")]
+    assert len(sent) == 1 and sent[0][1] == "/api/v1/xray/video"
+
+
+@pytest.mark.parametrize("reason", ["live", "missing", "plugin", "time", "old", "share"])
+def test_auto_no_usable_file_or_time(automatic, monkeypatch, reason):
+    module, c, files, sent = automatic
+    monkeypatch.setattr(c, "_capture_clean", failed_capture)
+    if reason == "live":
+        monkeypatch.setattr(c, "_live_tv", lambda: True)
+    elif reason == "missing":
+        monkeypatch.setattr(module, "current_media", lambda **kw: None)
+    elif reason == "plugin":
+        monkeypatch.setattr(module, "current_media", lambda **kw: {"file": "plugin://unresolved"})
+    elif reason == "time":
+        monkeypatch.setattr(module, "playback_position", lambda: None)
+    elif reason == "old":
+        monkeypatch.setattr(module, "engine_version_number", lambda: 12)
+    else:
+        def unavailable(path):
+            raise OSError()
+        monkeypatch.setattr(files, "share", unavailable)
+    c._request_scene()
+    assert not sent and files.shared is None and c.told
+    assert reason == "share" or not files.running()
+
+
+@pytest.mark.parametrize("event", ["resume", "seek", "stop", "cancel", "success_after_resume"])
+def test_auto_cancel_during_capture_or_time_lookup(automatic, monkeypatch, event):
+    module, c, files, sent = automatic
+
+    def capture():
+        if event == "success_after_resume":
+            c.resume()
+            return b"bgra", 1, 1
+        if event != "cancel":
+            getattr(c, event)()
+        failed_capture()
+
+    def cancel():
+        c._overlay_closed(c.overlay)
+        return 1.0
+
+    monkeypatch.setattr(c, "_capture_clean", capture)
+    monkeypatch.setattr(module, "playback_position", cancel)
+    c._request_scene()
+    assert not sent and not files.running() and c.overlay is None
+
+
+@pytest.mark.parametrize("source", ["", "screen", "video", "unknown"])
+def test_manual_screen_and_old_profiles_never_fall_back(automatic, kodi, monkeypatch, source):
+    module, c, files, sent = automatic
+    kodi.settings["frame_source"] = source
+    kodi.true.add("System.Platform.Android")
+    monkeypatch.setattr(module.xbmc, "getInfoLabel", lambda key: "amc-hevc(S)")
+    monkeypatch.setattr(c, "_capture_clean", failed_capture)
+    c._request_scene()
+    assert not sent and not files.running() and c.told
+
+
+@pytest.mark.parametrize("event", ["pause", "resume", "stop", "seek", "back", "timeout"])
+def test_late_pause_belongs_to_one_press(automatic, kodi, monkeypatch, event):
+    module, c, files, sent = automatic
+    kodi.true.add("VideoPlayer.IsFullscreen")
+    kodi.true.discard("Player.Paused")
+    monkeypatch.setattr(module, "play_pause", lambda _: None)
+    monkeypatch.setattr(c, "_capture_clean", lambda: (b"bgra", 1, 1))
+    c.manual_trigger()
+    assert not sent and not c.overlay and c.due_at is not None
+    c.due_at = 0
+    c.tick()
+    assert not sent and c.due_at is not None
+    if event == "pause":
+        kodi.true.add("Player.Paused")
+        c.pause()
+    elif event == "back":
+        kodi.true.discard("VideoPlayer.IsFullscreen")
+    elif event == "timeout":
+        c._pause_wait = (c.generation, 0)
+    else:
+        getattr(c, event)()
+    if c.due_at is not None:
+        c.due_at = 0
+    c.tick()
+    c.tick()
+    assert len(sent) == int(event == "pause")
+    assert c.due_at is None and not c._suppress_pause and not files.running()
+
+
+@pytest.mark.parametrize("source", ["file", "screen"])
+def test_back_during_position_never_reopens_dock(automatic, kodi, monkeypatch, source):
+    module, c, files, sent = automatic
+    kodi.settings["frame_source"] = source
+    monkeypatch.setattr(c, "_capture_clean", lambda: (b"bgra", 1, 1))
+    if source == "file":
+        c._open_analysing("/api/v1/xray/video")
+
+    def cancel():
+        c._overlay_closed(c.overlay)
+        return 1.0
+
+    monkeypatch.setattr(module, "playback_position", cancel)
+    c._request_scene()
+    assert not sent and c.overlay is None and module.HOME.getProperty("XRay.State") != "analyzing"
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_failed_file_read_cannot_restart_from_keep_alive(automatic, kodi, monkeypatch, stale):
+    module, c, files, sent = automatic
+    kodi.settings.update(engine_mode="external", api_token="example", backend_url="http://example.invalid")
+    monkeypatch.setattr(module, "kodi_address", lambda url: "127.0.0.1")
+    monkeypatch.setattr(c, "_capture_clean", failed_capture)
+    c._request_scene()
+    assert c.open_video
+    generation = c.generation
+    if stale:
+        c.generation += 1
+        c.playback_generation += 1
+        c.open_video = (c.playback_generation, "next", "server", "token")
+    c.results.put(("xray", generation, None, module.ApiError("video", status=502)))
+    c.tick()
+    if stale:
+        assert c.open_video[1] == "next"
+    else:
+        assert c.open_video is None
+
+
+@pytest.mark.parametrize("source", ["auto", "screen"])
+def test_surface_capture_before_dock_on_both_paths(automatic, kodi, monkeypatch, source):
+    module, c, files, sent = automatic
+    kodi.settings["frame_source"] = source
+    kodi.true.update(("System.Platform.Android", "VideoPlayer.IsFullscreen"))
+    monkeypatch.setattr(module.xbmc, "getInfoLabel", lambda key: "amc-dvhe(S)")
+    monkeypatch.setattr(c, "_capture_clean", module.Controller._capture_clean.__get__(c))
+    calls = []
+    monkeypatch.setattr(module.surface, "capture", lambda: calls.append(c.overlay) or (b"bgra", 1, 1))
+    c._request_scene()
+    assert calls == [None] and not files.running() and sent[0][1] == "/api/v1/xray/frame"
+
+
+def test_learn_from_capture_only_and_ignore_engine_errors(automatic, kodi, monkeypatch):
+    module, c, files, sent = automatic
+    monkeypatch.setattr(module.xbmc, "getInfoLabel", lambda k: "decoder" if "decoder" in k else "22.0")
+    kodi.true.add("VideoPlayer.IsFullscreen")
+    module.Preference(c.addon).captured()
+    calls = []
+
+    def fail():
+        calls.append(1)
+        failed_capture()
+
+    monkeypatch.setattr(c, "_capture_clean", fail)
+    for index in range(2):
+        c.generation += 1
+        c._request_scene()
+        assert len(calls) == index + 1 and sent[-1][1].endswith("/video")
+        assert module.Preference(c.addon).prefers_file == (index == 1)
+        if index == 1:
+            assert len(c.overlay.notices) == 1 and "redacted debug log" in c.overlay.notices[0]
+        c.results.put(("xray", c.generation, None, module.ApiError("server", status=502)))
+        c.tick()
+        c.close_overlay()
+        assert module.Preference(c.addon).prefers_file == (index == 1)
+    c.generation += 1
+    c._request_scene()
+    assert len(calls) == 2 and len(sent) == 3 and sent[-1][1].endswith("/video")
+    monkeypatch.setattr(c, "_capture_clean", lambda: (b"bgra", 1, 1))
+    c.results.put(("xray", c.generation, None, module.ApiError("read", status=502)))
+    c.tick()
+    assert len(sent) == 3 and module.Preference(c.addon).prefers_file
+    c.close_overlay()
+    c.generation += 1
+    monkeypatch.setattr(module, "current_media", lambda **kw: {"file": "plugin://unresolved"})
+    c._request_scene()
+    assert len(sent) == 4 and sent[-1][1].endswith("/frame")
+    assert not module.Preference(c.addon).prefers_file
+
+
+def test_auto_preference_tracks_decoder_build_and_prior_success(automatic, monkeypatch):
+    module, c, _, _ = automatic
+    labels = {"System.BuildVersion": "22", "Player.Process(videodecoder)": "amc-hevc(S)"}
+    monkeypatch.setattr(module.xbmc, "getInfoLabel", labels.get)
+    monkeypatch.setattr(c.addon, "getAddonInfo", lambda _: "1.3.0")
+    pref = lambda: module.Preference(c.addon)
+    pref().captured()
+    assert not pref().capture_failed()
+    pref().captured()
+    assert not pref().capture_failed()
+    assert pref().capture_failed()
+    assert pref().prefers_file
+    pref().local_source_unavailable()
+    assert not pref().capture_failed() and not pref().capture_failed()
+    assert pref().prefers_file
+    for key in labels:
+        with monkeypatch.context() as patch:
+            patch.setitem(labels, key, "changed")
+            assert not pref().prefers_file
+    monkeypatch.setattr(c.addon, "getAddonInfo", lambda _: "1.3.1")
+    assert not pref().prefers_file
