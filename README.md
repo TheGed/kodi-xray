@@ -54,7 +54,7 @@ Surface is Kodi's MediaCodec (Surface) setting on Android, on by default. Video 
 
 Every release is checked with a movie and a TV show, each from a local file and from a web stream.
 
-**Time from button press to cards** (cast photos already saved)
+**Time from button press to cards** (sample runs with cast photos already saved)
 
 | Setup | Time |
 |---|---|
@@ -63,7 +63,7 @@ Every release is checked with a movie and a TV show, each from a local file and 
 | Sony Android TV, Debian server, Video file (4K web stream) | 3–5 s |
 | Sony Android TV, Windows server, Video file (4K web stream) | 3–4 s |
 
-~~With Video file, the first X-Ray of a video can take up to about 3 s more while the engine opens it.~~ Since 1.2.0 the engine opens the video when it starts playing, so the first X-Ray is as fast as the others. For your own files the disk matters too: an SSD answers faster than a hard disk.
+~~With Video file, the first X-Ray of a video can take up to about 3 s more while the engine opens it.~~ Since 1.2.0 the engine starts opening the video during playback. If you press X-Ray early, the first result can still take longer. Times vary with disk speed, network traffic and server load.
 
 ## Limits we've lifted
 
@@ -73,7 +73,7 @@ Every release is checked with a movie and a TV show, each from a local file and 
 - ~~Video file: about 17 s for a 4K frame~~ → **about 5–8 s with PyAV,** since 1.1.0
 - ~~The download is about 135 MB~~ → **110 MB to download, 227 MB installed** (was 295 MB): one decode-only FFmpeg, since 1.1.0
 - ~~The engine stays in memory as long as Kodi runs (about 170 MB on LibreELEC, about 600 MB in Docker)~~ → **No RAM while nothing plays** on the internal engine, a 30 MB listener on home servers, since 1.2.0
-- ~~Video file: the first X-Ray of a video is about 3 s slower~~ → **as fast as the others (about 4 s for a 4K web stream),** since 1.2.0
+- ~~Video file: the first X-Ray of a video is about 3 s slower~~ → **the engine can open the video ahead of your first press** since 1.2.0
 
 ## Help us test
 
@@ -89,7 +89,7 @@ We can't test every device and stream. If you have one of these, please tell us 
 
 ## Install
 
-**You need** Kodi 22 and a free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api). The internal engine needs about 650 MB of free disk space while it installs, takes 227 MB once installed, and uses ~~about 170 MB of RAM while it waits~~ **no RAM while nothing plays**: it starts with a video and stops 90 s after it. While a video plays it uses about 300 MB with Screen capture (up to about 385 MB while it checks a frame, ~~430 MB~~), and about 630 MB with Video file, which keeps the video open for a fast X-Ray. X-Ray's saved data (cast photos and face data) is a cache: 100 MB by default (about 150 movies and TV shows), adjustable from 10 to 200 MB, with the oldest titles removed first.
+**You need** Kodi 22 and a free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api). The internal engine needs about 650 MB of free disk space while it installs, takes 227 MB once installed, and uses ~~about 170 MB of RAM while it waits~~ **no RAM while nothing plays**: it starts with a video and stops 90 s after it. While a video plays it uses about 300 MB with Screen capture (up to about 385 MB while it checks a frame, ~~430 MB~~), and about 630 MB with Video file, which keeps the video open for a fast X-Ray. X-Ray caches cast photos and face data. The device and server each have a 100 MB limit by default. The range is ~~10–200 MB~~ **20–200 MB on the Kodi device** and **10–200 MB on the server**. X-Ray removes the least recently used titles first.
 
 **1. Add the repository and install X-Ray**
 
@@ -100,7 +100,7 @@ We can't test every device and stream. If you have one of these, please tell us 
 
 **2. Set up the engine**
 
-*Internal engine (this device):* open Kodi X-Ray → **Finish Setup**, enter your TMDb key and let it download the engine (about 110 MB). X-Ray checks the download before using it.
+*Internal engine (this device):* open Kodi X-Ray → **Finish Setup**, enter your TMDb key and let it download the engine (about 110 MB). The progress indicator follows the download, verification and installation. It reaches 100% when the engine is in place.
 
 *External engine (your home server):*
 1. Install the server. It has to be awake while you watch.
@@ -170,7 +170,9 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 | Face engine and Docker image | **21** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
 | Windows server | **11** | **Check for Kodi X-Ray Server Updates** in the Start menu |
 
-**Check for Updates and See Changelog** on the start page shows what's new before Kodi updates. Release history: [changelog](CHANGELOG.md).
+**Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
+
+**In 1.2.1**, Video file checks the exact pause time before reusing a saved result. If a TV show's guest cast arrives late, X-Ray can finish matching faces without another press. Choose **Show Now** to see the matches already available. [Full changelog](CHANGELOG.md).
 
 ## Privacy
 
@@ -187,7 +189,7 @@ Faces are matched on your Kodi device or on your own home server. With **Screen 
 - **The engine runs alongside Kodi where it can.** Most people don't have a home server, so the engine runs alongside Kodi on LibreELEC, Linux and Windows PCs. Android doesn't let apps run downloaded programs, so Android devices use a home server. The one-click installer turns a Windows PC into one.
 - **The add-on is pure Python.** Kodi has no portable way to bring packages like OpenCV to every device, so the add-on only talks to the engine, a separate program with its own Python. The add-on is the same on every Kodi device.
 - **TMDb supplies the cast.** It has the cast, characters and photos for a movie or a TV show, using the IDs Kodi's library usually has. TVmaze fills in the gaps.
-- **The engine runs only while it's needed.** Kodi boxes have little RAM, so the internal engine starts with a video and stops 90 seconds after it; at Kodi start it runs once to check its face models. A home server keeps only a small listener (about 30 MB) on its port and starts the engine at the first request, in under a second on a PC; a playing video keeps it awake. While a video plays with Video file, the engine keeps it open, so the first X-Ray of a video is as fast as the others.
+- **The engine runs only while it's needed.** Kodi boxes have little RAM, so the internal engine starts with a video and stops 90 seconds after it; at Kodi start it runs once to check its face models. A home server keeps only a small listener (about 30 MB) on its port and starts the engine at the first request, in under a second on a PC; a playing video keeps it awake. With Video file, the engine keeps the video open during playback so it can go straight to the paused frame.
 - **Everything it saves is cached.** Small Kodi boxes have little storage, so there's a size limit for cast photos and face data. The oldest titles go first.
 
 ## Building
