@@ -248,7 +248,9 @@ class Database:
                 else:
                     row = connection.execute(
                         """SELECT id FROM media WHERE id != (SELECT id FROM media ORDER BY updated_at DESC LIMIT 1)
-                           ORDER BY updated_at LIMIT 1""").fetchone()
+                           AND id NOT IN (SELECT media_id FROM gallery_jobs
+                                          WHERE state='running' AND updated_at >= ?)
+                           ORDER BY updated_at LIMIT 1""", (time.time() - self.LEASE,)).fetchone()
                     if not row:
                         break  # only the title on screen is left: nothing more to clear
                     connection.execute("DELETE FROM media WHERE id=?", (row[0],))
@@ -301,6 +303,9 @@ class Database:
             connection.execute(
                 "INSERT OR IGNORE INTO person_aliases(external_id,person_id) SELECT external_id,id FROM people"
             )
+            # 1.2.1: SQLite can reuse old job and actor ids after cache cleanup.
+            if "claim_id" not in {row[1] for row in connection.execute("PRAGMA table_info(gallery_jobs)")}:
+                connection.execute("ALTER TABLE gallery_jobs ADD COLUMN claim_id TEXT")
             self._drop_unshareable_urls(connection)
 
     @staticmethod
@@ -430,8 +435,8 @@ class Database:
                      urls_json=excluded.urls_json,
                      -- a job a worker holds stays its own (review 2.7): never queued twice
                      state=CASE WHEN gallery_jobs.state='running' THEN 'running' ELSE 'queued' END,
-                     attempts=CASE WHEN gallery_jobs.state='running' OR gallery_jobs.urls_json=excluded.urls_json
-                                   THEN gallery_jobs.attempts ELSE 0 END,
+                     attempts=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.attempts
+                                   WHEN gallery_jobs.state='running' THEN 1 ELSE 0 END,
                      error=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.error ELSE NULL END,
                      updated_at=excluded.updated_at
                    WHERE gallery_jobs.state!='done'
@@ -462,11 +467,12 @@ class Database:
 
     def claim_gallery_job(self) -> sqlite3.Row | None:
         with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             # The title opened last comes first (the one on screen), its own cast before the rest
             # of a series' cast, then the order they were queued. Plain arrival order made a new
             # episode wait behind the previous episode's whole-series photos.
             row = connection.execute(
-                f"""SELECT g.* FROM gallery_jobs g JOIN media m ON m.id=g.media_id
+                f"""SELECT g.*, hex(randomblob(16)) AS lease_id FROM gallery_jobs g JOIN media m ON m.id=g.media_id
                    WHERE {self.CLAIMABLE}
                    ORDER BY m.updated_at DESC,
                             CASE WHEN EXISTS (SELECT 1 FROM roles r WHERE r.media_id=g.media_id
@@ -477,8 +483,8 @@ class Database:
             ).fetchone()
             if row:
                 connection.execute(
-                    "UPDATE gallery_jobs SET state='running',attempts=attempts+1,updated_at=? WHERE id=?",
-                    (time.time(), row["id"]),
+                    "UPDATE gallery_jobs SET state='running',attempts=attempts+1,updated_at=?,claim_id=? WHERE id=?",
+                    (time.time(), row["lease_id"], row["id"]),
                 )
             return row
 
@@ -498,12 +504,25 @@ class Database:
                 (person_id, job_id, since),
             ).fetchone() is not None
 
-    def finish_gallery_job(self, job_id: int, error: str | None = None) -> None:
+    @staticmethod
+    def _owns_claim(connection: sqlite3.Connection, claim: sqlite3.Row, person_id: int) -> bool:
+        # Check and write in one transaction, even if the previous title was evicted.
+        connection.execute("BEGIN IMMEDIATE")
+        return connection.execute(
+            """SELECT 1 FROM gallery_jobs WHERE id=? AND person_id=? AND claim_id=? AND state='running'""",
+            (claim["id"], person_id, claim["lease_id"]),
+        ).fetchone() is not None
+
+    def finish_gallery_job(self, job_id: int, error: str | None = None, *, claim: sqlite3.Row | None = None) -> None:
         state = "done" if error is None else "retry"
         with self.connect() as connection:
+            if claim is not None and (job_id != claim["id"] or not self._owns_claim(connection, claim, claim["person_id"])):
+                return
             connection.execute(
-                "UPDATE gallery_jobs SET state=?,error=?,updated_at=? WHERE id=?",
-                (state, error[:500] if error else None, time.time(), job_id),
+                """UPDATE gallery_jobs SET state=?,error=?,updated_at=?,
+                   attempts=CASE WHEN ?='retry' AND urls_json!=? THEN 0 ELSE attempts END WHERE id=?""",
+                (state, error[:500] if error else None, time.time(), state,
+                 claim["urls_json"] if claim is not None else None, job_id),
             )
 
     def add_embedding(
@@ -516,9 +535,12 @@ class Database:
         quality: float,
         media_id: int | None = None,
         scope: str = "global",
+        *, claim: sqlite3.Row | None = None,
     ) -> None:
         contiguous = np.asarray(vector, dtype=np.float32).reshape(-1)
         with self.connect() as connection:
+            if claim is not None and not self._owns_claim(connection, claim, person_id):
+                return
             connection.execute(
                 """INSERT INTO embeddings(person_id,media_id,scope,model_id,model_version,dimension,vector,source,quality,created_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -630,8 +652,10 @@ class Database:
                     ),
                 )
 
-    def set_portrait(self, person_id: int, path: Path) -> None:
+    def set_portrait(self, person_id: int, path: Path, *, claim: sqlite3.Row | None = None) -> None:
         with self.connect() as connection:
+            if claim is not None and not self._owns_claim(connection, claim, person_id):
+                return
             connection.execute(
                 "UPDATE people SET portrait_path=?,updated_at=? WHERE id=?",
                 (str(path), time.time(), person_id),
@@ -780,7 +804,11 @@ class Database:
             analyses = connection.execute(
                 "DELETE FROM analyses WHERE created_at < ?", (analyses_before,)
             ).rowcount
-            media = connection.execute("DELETE FROM media WHERE updated_at < ?", (media_before,)).rowcount
+            media = connection.execute(
+                """DELETE FROM media WHERE updated_at < ? AND id NOT IN
+                   (SELECT media_id FROM gallery_jobs WHERE state='running' AND updated_at >= ?)""",
+                (media_before, time.time() - self.LEASE),
+            ).rowcount
             portraits = self._drop_orphans(connection)
         return {
             "analyses": analyses,

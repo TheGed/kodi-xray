@@ -122,7 +122,7 @@
       <group id="2" label="32155">
         <setting id="key_name" type="string" label="32106" help="32107">
           <level>0</level>
-          <default>F5</default>
+          <default>F4</default>
           <enable>false</enable>
           <constraints><allowempty>true</allowempty></constraints>
           <control type="edit" format="string"><heading>32106</heading></control>

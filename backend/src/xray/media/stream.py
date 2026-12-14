@@ -9,6 +9,7 @@ position and decodes one frame.
 from __future__ import annotations
 
 import collections
+from concurrent.futures import Future
 import ipaddress
 import logging
 import threading
@@ -114,6 +115,7 @@ class _Video:
             self.container = av.open(url, timeout=(OPEN_TIMEOUT_MS / 1000.0, READ_TIMEOUT_MS / 1000.0))
         except (av.FFmpegError, OSError) as exc:
             raise VideoReadError("the video could not be opened from Kodi") from exc
+        self.closed = False
         if not self.container.streams.video:
             self.close()
             raise VideoReadError("the video could not be opened from Kodi")
@@ -126,6 +128,9 @@ class _Video:
             times["open"] = times.get("open", 0.0) + time.monotonic() - started
 
     def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
         try:
             self.container.close()
         except Exception:
@@ -173,6 +178,7 @@ def _read_frame(video: _Video, position: float, skip_nonref: bool, times: dict[s
     shown, shown_at, decoded, first_at = None, None, 0, None
     skip_until = target - SKIP_NONREF_BEFORE_SEC
     skipping = None
+    past = False
     try:
         for packet in container.demux(stream):
             # Whether this packet's frame may be skipped, decided before it is decoded.
@@ -180,7 +186,6 @@ def _read_frame(video: _Video, position: float, skip_nonref: bool, times: dict[s
             if skip is not skipping:
                 stream.codec_context.skip_frame = "NONREF" if skip else "DEFAULT"
                 skipping = skip
-            past = False
             for frame in packet.decode():
                 decoded += 1
                 if decoded > MAX_DECODED_FRAMES:
@@ -208,6 +213,12 @@ def _read_frame(video: _Video, position: float, skip_nonref: bool, times: dict[s
         times["frames"] = times.get("frames", 0) + decoded
         if first_at is not None:
             times["from"] = max(0.0, target - first_at)
+    # 1.2.1: a short read can end silently. At EOF the last frame must itself
+    # cover the requested time. A later frame normally establishes that interval.
+    if not past and shown is not None and target > shown_at + POSITION_ROUNDING_SEC:
+        duration = (getattr(shown, "duration", 0) or 0) * time_base
+        if target >= shown_at + float(duration):
+            raise VideoReadError("the video ended before this position")
     if skip_nonref and shown is not None and shown_at < skip_until:
         # The frame shown is from where frames were skipped (a gap in the video): a skipped
         # frame may have been the one on screen. Read it again without skipping.
@@ -226,6 +237,8 @@ def _read_frame(video: _Video, position: float, skip_nonref: bool, times: dict[s
 
 def _read_kept(video: _Video, position: float, times: dict[str, float]) -> np.ndarray:
     with video.lock:
+        if video.closed:
+            raise VideoReadError("the video was closed")
         try:
             return _read_frame(video, position, True, times)
         except _ReadAgainWithoutSkipping:
@@ -239,16 +252,16 @@ def _frame_from_kept(url: str, position: float, times: dict[str, float]) -> tupl
     try:
         return _read_kept(video, position, times), kept
     except _FFmpegFailed as exc:
-        _KEPT.forget(url, video)
         if not kept:
+            _KEPT.forget(url, video)
             raise VideoReadError("no picture could be read at this position") from exc.__cause__
         logger.info("the open video failed (%s): opening it again", type(exc.__cause__).__name__)
     except VideoReadError:
-        _KEPT.forget(url, video)
         if not kept:
+            _KEPT.forget(url, video)
             raise
         logger.info("the open video could not be wound: opening it again")
-    video, _kept = _KEPT.take(url, times)
+    video = _KEPT.replace(url, video, times)
     try:
         return _read_kept(video, position, times), False
     except _FFmpegFailed as exc:
@@ -270,46 +283,92 @@ class _KeptVideos:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._open: collections.OrderedDict[str, _Video] = collections.OrderedDict()
+        self._opening: dict[str, Future] = {}
         self.limit = 2
         self._reaper: threading.Thread | None = None
 
-    def take(self, url: str, times: dict[str, float] | None = None) -> tuple[_Video, bool]:
+    def reserve(self, url: str, *, ahead: bool = False) -> tuple[Future, bool]:
+        # 1.2.1: register before returning HTTP 202. A press joins the same open,
+        # and a stop can cancel it even before its background thread runs.
         with self._lock:
             video = self._open.get(url)
             if video is not None:
                 self._open.move_to_end(url)
-                return video, True
-        video = _Video(url, times)
+                video.used = time.monotonic()
+                ready = Future()
+                ready.set_result(video)
+                return ready, False
+            if url in self._opening:
+                return self._opening[url], False
+            if ahead and len(self._opening) >= self.limit:
+                raise VideoReadError("too many videos opening")
+            pending = self._opening[url] = Future()
+            return pending, True
+
+    def complete(self, url: str, pending: Future, times: dict[str, float] | None) -> _Video:
+        try:
+            if pending.done():
+                return pending.result()
+            video = _Video(url, times)
+        except BaseException as exc:
+            with self._lock:
+                if self._opening.get(url) is pending:
+                    del self._opening[url]
+                    pending.set_exception(exc)
+            raise
         with self._lock:
-            known = self._open.get(url)
-            if known is not None:  # opened meanwhile by another request: use that one
-                self._open.move_to_end(url)
-                extra, video = video, known
-            else:
-                extra = None
+            if self._opening.get(url) is pending:
+                del self._opening[url]
                 self._open[url] = video
                 while len(self._open) > max(1, self.limit):
-                    _old_url, old = self._open.popitem(last=False)
+                    _, old = self._open.popitem(last=False)
                     self._later_close(old)
-            self._start_reaper()
-        if extra is not None:
-            extra.close()
-            return video, True
-        return video, False
+                pending.set_result(video)
+                self._start_reaper()
+                return video
+        video.close()
+        raise VideoReadError("the video was closed while opening")
+
+    def take(self, url: str, times: dict[str, float] | None = None) -> tuple[_Video, bool]:
+        pending, owner = self.reserve(url)
+        if not owner:
+            return pending.result(), True
+        return self.complete(url, pending, times), False
+
+    def replace(self, url: str, video: _Video, times: dict[str, float]) -> _Video:
+        # Stop must see either the old video or its pending retry, with no gap.
+        with self._lock:
+            if self._open.get(url) is not video:
+                raise VideoReadError("the video was closed before retry")
+            del self._open[url]
+            pending = self._opening[url] = Future()
+        self._later_close(video)
+        return self.complete(url, pending, times)
 
     def forget(self, url: str, video: _Video | None = None) -> bool:
         with self._lock:
+            if video is None and url in self._opening:
+                self._opening.pop(url).set_exception(VideoReadError("the video was closed"))
+                return True
             known = self._open.get(url)
             if known is None or (video is not None and known is not video):
-                if video is not None:
-                    self._later_close(video)
                 return False
             del self._open[url]
         self._later_close(known)
         return True
 
+    def expire(self, now: float) -> None:
+        with self._lock:
+            old = [url for url, video in self._open.items() if now - video.used > self.KEEP_SEC]
+            unused = [self._open.pop(url) for url in old]
+        for video in unused:
+            self._later_close(video)
+
     def close_all(self) -> None:
         with self._lock:
+            for pending in self._opening.values():
+                pending.set_exception(VideoReadError("the video was closed"))
+            self._opening.clear()
             videos, self._open = list(self._open.values()), collections.OrderedDict()
         for video in videos:
             self._later_close(video)
@@ -340,11 +399,7 @@ class _KeptVideos:
         def reap() -> None:
             while True:
                 time.sleep(30)
-                now = time.monotonic()
-                with self._lock:
-                    old = [url for url, video in self._open.items() if now - video.used > self.KEEP_SEC]
-                for url in old:
-                    self.forget(url)
+                self.expire(time.monotonic())
                 if not self.count():
                     with self._lock:
                         if not self._open:
@@ -382,22 +437,42 @@ def configure(max_open_videos: int, max_parallel_reads: int) -> None:
         _READS.set_limit(max_parallel_reads)
 
 
-def open_video(url: str, position: float = 0.0) -> bool:
+def open_video(url: str, position: float = 0.0, *, background: bool = False) -> bool:
     """Engine 20, at playback start: open the video now and wind it to `position`, so the
     first X-Ray press finds its header and index already read. True when it is open."""
     check_video_url(url)
+    try:
+        pending, owner = _KEPT.reserve(url, ahead=True)
+    except VideoReadError:
+        return False
+    if not owner:
+        return True
+    if background:
+        try:
+            threading.Thread(target=_open_ahead, args=(url, position, pending),
+                             name="video-open", daemon=True).start()
+        except RuntimeError:
+            _KEPT.forget(url)
+            return False
+        return True
+    return _open_ahead(url, position, pending)
+
+
+def _open_ahead(url: str, position: float, pending: Future) -> bool:
     times: dict[str, float] = {}
     started = time.monotonic()
     try:
-        video, kept = _KEPT.take(url, times)
+        video = _KEPT.complete(url, pending, times)
     except VideoReadError:
         logger.info("video not opened ahead")
         return False
-    if kept:
-        return True
     import av
 
     with video.lock:
+        if video.closed:
+            return False
+        if video.reads:
+            return True  # a press already sought the exact frame
         try:
             if position > 0:
                 stream = video.stream

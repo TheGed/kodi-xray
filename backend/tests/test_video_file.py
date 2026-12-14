@@ -196,12 +196,11 @@ def test_switching_the_picture_source_reads_the_frame_again(tmp_path, served):
     assert analyzer.analyze_video(request(url))["cache_hit"] is True
 
 
-def test_answers_saved_before_engine_18_are_never_served():
-    """The dock's crew photos were saved as faces by add-on 1.0.7 to 1.0.7.3 (CB1): engine 18
-    keys its saved answers anew, so every older one is a miss."""
+def test_answers_saved_before_silent_eof_fix_are_never_served():
+    """Previously cached answers could contain a frame from before a silent EOF."""
     from xray.recognition import analyzer
 
-    assert analyzer.ANALYZER_VERSION == "7"
+    assert analyzer.ANALYZER_VERSION == "8"
 
 
 class _FakeFrame:
@@ -427,3 +426,152 @@ def test_no_more_videos_open_than_the_limit(monkeypatch):
     finally:
         stream_module.configure(max_open_videos=2, max_parallel_reads=2)
         stream_module.close_video()
+
+
+def test_different_frames_in_one_cache_window_are_not_interchangeable(tmp_path, served):
+    url, _ = served
+    _, db, analyzer = build(tmp_path)
+    media, _ = analyzer.register_screen_media(request(url).media)
+    seed_actor(db, media)
+    for position, hit in [(2.0, False), (2.2, False), (2.2, True), (2.0, False)]:
+        answer = analyzer.analyze_video(request(url, position))
+        assert answer["timestamp"] == position and answer["cache_hit"] is hit
+
+
+def test_silent_eof_cannot_substitute_an_earlier_frame(tmp_path):
+    import av
+
+    path = tmp_path / "clip.mp4"
+    with av.open(str(path), "w", options={"movflags": "+faststart"}) as mux:
+        video = mux.add_stream("libx264", rate=25)
+        video.width, video.height, video.pix_fmt = 160, 120, "yuv420p"
+        video.options = {"g": "100", "bf": "0", "sc_threshold": "0"}
+        for n in range(200):
+            frame = av.VideoFrame.from_ndarray(np.full((120, 160, 3), 20 + n, np.uint8), format="bgr24")
+            frame.pts = n
+            for packet in video.encode(frame):
+                mux.mux(packet)
+        for packet in video.encode():
+            mux.mux(packet)
+    with av.open(str(path)) as source:
+        end = [pkt.pos for pkt in source.demux(video=0) if pkt.size][135]
+    assert stream_module._frame_with_pyav(str(path), 7.99).size
+    short = tmp_path / "short.mp4"
+    short.write_bytes(path.read_bytes()[:end])  # header still reports 8 s, data ends at 5.4 s
+    with pytest.raises(VideoReadError):
+        stream_module._frame_with_pyav(str(short), 6.5)
+
+
+def test_keep_alive_refreshes_the_idle_clock(monkeypatch):
+    import av
+    from types import SimpleNamespace
+
+    s = stream_module
+    now = [0.0]
+    url = "http://127.0.0.1:1/active/video"
+    monkeypatch.setattr(s, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(av, "open", lambda *a, **kw: _FakeContainer())
+    pool = s._KeptVideos()
+    monkeypatch.setattr(s, "_KEPT", pool)
+    monkeypatch.setattr(pool, "_start_reaper", lambda: None)
+    for now[0] in range(0, 901, 45):
+        assert s.open_video(url)
+        pool.expire(now[0])
+        assert pool.count() == 1
+    pool.expire(now[0] + 601)
+    assert pool.count() == 0
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_press_shares_inflight_open_and_stop_cancels_it(monkeypatch, stop):
+    import av
+    from concurrent.futures import ThreadPoolExecutor
+
+    s = stream_module
+    url = "http://127.0.0.1:1/warming/video"
+    pool = s._KeptVideos()
+    monkeypatch.setattr(s, "_KEPT", pool)
+    started, release, closed = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def slow(*args, **kwargs):
+        calls.append(True)
+        started.set()
+        assert release.wait(3)
+        container = _FakeContainer()
+        container.close = closed.set
+        return container
+
+    monkeypatch.setattr(av, "open", slow)
+    assert s.open_video(url, background=True)
+    assert started.wait(2)
+    joined = threading.Event()
+    reserve = pool.reserve
+
+    def observe(*args, **kwargs):
+        pending, owner = reserve(*args, **kwargs)
+        if not owner:
+            joined.set()
+        return pending, owner
+
+    monkeypatch.setattr(pool, "reserve", observe)
+    with ThreadPoolExecutor(1) as worker:
+        press = worker.submit(s.frame_from_url, url, 2)
+        assert joined.wait(2)
+        if stop:
+            assert s.close_video(url) == 1
+        release.set()
+        if stop:
+            with pytest.raises(VideoReadError):
+                press.result(timeout=2)
+            assert closed.wait(2) and pool.count() == 0
+        else:
+            assert press.result(timeout=2).size
+            assert s.close_video(url) == 1 and closed.wait(2)
+    assert len(calls) == 1
+
+
+def test_missing_screen_time_neither_reads_nor_writes_the_first_frame_cache(tmp_path):
+    from test_screen import frame_request, png
+
+    _, database, analyzer = build(tmp_path)
+    screen = frame_request()
+    media_id, _ = analyzer.register_screen_media(screen.media)
+    seed_actor(database, media_id)
+    screen.playback.position = 0.0
+    for cache, hit in [(False, False), (True, False), (False, False), (True, True)]:
+        screen.use_cache = cache
+        assert analyzer.analyze_frame(screen, png())["cache_hit"] is hit
+
+
+def test_no_video_track_releases_container(monkeypatch):
+    import av
+
+    closed = []
+    container = _FakeContainer()
+    container.streams.video = []
+    container.close = lambda: closed.append(True)
+    monkeypatch.setattr(av, "open", lambda *a, **kw: container)
+    with pytest.raises(VideoReadError):
+        stream_module._Video("audio-only")
+    assert closed == [True]
+
+
+def test_stop_between_seek_failure_and_retry_prevents_reopen(monkeypatch):
+    import av
+
+    pool = stream_module._KeptVideos()
+    url = "video"
+    calls = []
+    monkeypatch.setattr(av, "open", lambda *a, **kw: calls.append(True) or _FakeContainer())
+    video, _ = pool.take(url)
+    close = pool._later_close
+
+    def stop(old):
+        close(old)
+        assert pool.forget(url)
+
+    monkeypatch.setattr(pool, "_later_close", stop)
+    with pytest.raises(VideoReadError):
+        pool.replace(url, video, {})
+    assert calls == [True] and pool.count() == 0

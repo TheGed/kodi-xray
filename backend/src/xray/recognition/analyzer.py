@@ -23,7 +23,7 @@ logger = logging.getLogger("xray.analyzer")
 
 # Part of the analysis cache key: a paused frame is analysed again after an
 # engine update instead of returning a result made with the old rules.
-ANALYZER_VERSION = "7"  # 7: answers saved before engine 18 may hold the dock's crew photos as faces
+ANALYZER_VERSION = "8"  # 1.2.1: discard results from incomplete video reads
 
 
 class SceneAnalyzer:
@@ -67,7 +67,7 @@ class SceneAnalyzer:
             self._sync_metadata_cast(media_id, self.metadata.get_cast(request.media))
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
         cached = self.database.get_cached(media_id, bucket, self._cache_id)
-        if cached:
+        if cached and cached.get("timestamp") == request.playback.position:
             cached["cache_hit"] = True
             cached["latency_ms"] = round((time.monotonic() - started) * 1000, 2)
             return cached
@@ -200,11 +200,12 @@ class SceneAnalyzer:
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
         cache_id = self._picture_cache_id(source, getattr(request, "color", "sdr"))
-        cached = self.database.get_cached(media_id, bucket, cache_id) if not queued else None
+        cacheable = not queued and getattr(request, "use_cache", True)
+        cached = self.database.get_cached(media_id, bucket, cache_id) if cacheable else None
         crew = self.crew_for(media_id, request.media)
         scope = self.database.cast_scope_by_id(media_id)
         pid, kind = getattr(request, "progress_id", None), "file" if source == "file" else "screen"
-        if cached:
+        if cached and cached.get("timestamp") == request.playback.position:
             progress.report(pid, kind, "done")
             cached["gallery_ready"], cached["gallery_queued"] = ready, 0
             cached["cast_scope"] = scope
@@ -267,7 +268,7 @@ class SceneAnalyzer:
         unknown = len(unknown_boxes)
         response = self._store_response(
             request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
-            store=not queued, cache_id=cache_id,
+            store=cacheable, cache_id=cache_id,
         )
         response["source"] = source
         response["crew"] = crew

@@ -259,6 +259,7 @@ def test_all_cast_uses_a_short_timeout(service, kodi, controller, monkeypatch):
             return {"cast": [1]}
 
     monkeypatch.setattr(controller, "XRayApi", Api)
+    service.engine_live = True
     assert service._load_cast("movie:1") == {"cast": [1]}
     assert seen["timeout"] <= 3
 
@@ -464,13 +465,10 @@ def dialogs(service, kodi, controller, monkeypatch):
         def update(self, *_):
             pass
 
-        def iscanceled(self):
-            return False
-
         def close(self):
             pass
 
-    controller.xbmcgui.DialogProgress = Progress
+    controller.xbmcgui.DialogProgressBG = Progress
     controller.xbmcgui.Dialog.ok = lambda self, _heading, message: shown.append(message)
     return shown
 
@@ -501,11 +499,11 @@ def test_update_says_from_which_build_to_which(download, monkeypatch):
 
 def test_install_engine_shows_the_result_in_its_dialog_then_closes(dialogs, kodi, controller, monkeypatch):
     seen = []
-    real = controller.xbmcgui.DialogProgress
+    real = controller.xbmcgui.DialogProgressBG
     class Shown(real):
-        def update(self, percent, text=""):
+        def update(self, percent, heading, text):
             seen.append((percent, text))
-    controller.xbmcgui.DialogProgress = Shown
+    controller.xbmcgui.DialogProgressBG = Shown
     monkeypatch.setattr(controller, "download_engine",
                         lambda *_a, **_k: ("installed", "Face engine updated: engine-v14 \u2192 engine-v15."))
     assert controller.install_engine() is None
@@ -1083,6 +1081,7 @@ def test_person_info_asks_the_engine_without_the_title_playing(service, kodi, mo
     controller = sys.modules["resources.lib.controller"]
     monkeypatch.setattr(controller, "XRayApi", Api)
     c.last_payload = {"media": {"media_type": "movie", "unique_ids": {"tmdb": "286217"}}}
+    c.engine_live = True
     assert c.load_person_info("tmdb:5294", "Chiwetel Ejiofor") == {"name": "Chiwetel Ejiofor"}
     assert asked == ["/api/v1/people/tmdb:5294/info?name=Chiwetel+Ejiofor&exclude=movie%3A286217"]
 
@@ -1652,6 +1651,7 @@ def _cache_api(monkeypatch, controller, answer):
 
 
 def _sync(service):
+    service._playing = True
     service.engine_live = True  # an internal engine is asked only while it runs (1.2.0)
     service._cache_sync_tick()
     service.__dict__["_cache_sync"]["thread"].join(2)
@@ -1679,7 +1679,7 @@ def test_device_cache_goes_to_the_engine_and_comes_back_clamped(service, kodi, c
 
 
 def test_server_cache_is_read_first_then_sent_when_changed(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 150, "used_mb": 8, "free_mb": 9000, "max_mb": 9000})
     _sync(service)
@@ -1693,7 +1693,7 @@ def test_server_cache_is_read_first_then_sent_when_changed(service, kodi, contro
 
 
 def test_an_engine_without_the_cache_setting_is_left_alone(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     calls = _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
     _sync(service)
@@ -1719,7 +1719,7 @@ def test_a_restarted_engine_is_sent_the_cache_limit_again(service, kodi, control
 
 
 def test_a_server_limit_above_the_slider_is_brought_down_to_200(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 41000, "used_mb": 8, "free_mb": 41300, "max_mb": 41000})
     _sync(service)
@@ -1743,7 +1743,7 @@ def test_a_404_from_the_old_engine_does_not_hold_back_the_new_one(service, kodi,
 
 
 def test_a_404_from_one_server_does_not_hold_back_another(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://old:8787", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://old:8787", "api_token": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
     _sync(service)
@@ -2151,3 +2151,235 @@ def test_a_playing_video_keeps_a_server_awake_and_its_open_video_open(service, c
     playing[0] = None
     service._keep_alive_tick()
     assert len(sent) == 2  # nothing plays: the server may sleep
+
+
+def test_cold_press_waits_for_readiness_before_sending(service, controller, monkeypatch):
+    c = service
+    c.start_engine()
+    sent = []
+    monkeypatch.setattr(c, "_thread", lambda f, name: sent.append(name))
+    c._spawn("xray", c.generation, "/api/v1/xray/video", {})
+    assert not sent and c.retry_pending
+    c._engine_ready(True)
+    assert c.requests == 1 and not c.retry_pending
+
+
+def test_failed_start_does_not_send_any_analysis(service, controller, monkeypatch):
+    c = service
+    c.engine.error = "port 8789 is used by another program"
+    assert not c.start_engine()
+    sent = []
+    monkeypatch.setattr(c, "_thread", lambda f, name: sent.append(name))
+    c._spawn("xray", c.generation, "/api/v1/xray/video", {})
+    assert not sent and "port" in c.told[-1]
+
+
+def test_next_episode_invalidates_the_previous_press(service, controller, monkeypatch):
+    c = service
+    old = c.generation
+    shown, dropped = [], []
+    monkeypatch.setattr(c, "_show", shown.append)
+    monkeypatch.setattr(c, "_engine_for_playback", lambda: False)
+    monkeypatch.setattr(controller.FILES, "unshare", lambda: dropped.append(True))
+    c.last_payload = {"media": {"title": "Old"}}
+    c.due_at = 0
+    c.retry_pending = True
+    c.playback_started()
+    feed(c, ("xray", old, {"media_key": "old"}, None))
+    assert dropped and not shown and not c.last_payload
+    assert not c.retry_pending and c.due_at is None and not c.requests
+
+
+def test_replaced_engine_answer_is_discarded(service, controller, monkeypatch):
+    c = service
+    c.engine_live = True
+    shown = []
+    monkeypatch.setattr(c, "_show", shown.append)
+    monkeypatch.setattr(c, "_thread", lambda f, name: f())
+    monkeypatch.setattr(controller, "XRayApi", lambda *a: type("Api", (), {
+        "post": lambda *_: {"media_key": "old"}})())
+    c._spawn("xray", c.generation, "/api/v1/xray/frame", {})
+    c.engine.serial += 1
+    c.engine_live = False
+    c.tick()
+    assert not shown
+
+
+def test_style_change_does_not_wake_an_idle_engine(service, controller, kodi, monkeypatch):
+    c = service
+    c.start_engine()
+    monkeypatch.setattr(c.engine, "idle_stop", lambda: None, raising=False)
+    c._engine_ready(True)
+    c.engine_idle_at = 0
+    c._engine_idle_tick()
+    kodi.settings["panel_style"] = "faces"
+    controller.XRayMonitor(c).onSettingsChanged()
+    assert c.engine.starts == 1 and not c.engine_live
+
+
+def test_no_idle_server_wake_for_cache(service, controller, kodi, monkeypatch):
+    kodi.settings.update(engine_mode="external", backend_url="http://srv", api_token="dummy")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 100, "max_mb": 200})
+    service._cache_sync_tick()
+    assert not calls and service._cache_sync["thread"] is None
+
+
+def test_startup_that_answers_late_has_an_idle_deadline(service):
+    c = service
+    c.start_engine()
+    feed(c, ready(c, False), ("ping", c.engine.serial, "ok", None))
+    assert c.engine_idle_at is not None and c._can_send()
+
+
+def test_server_cache_normalizes_url_before_first_pull(service, kodi, controller, monkeypatch):
+    kodi.settings.update(engine_mode="external", backend_url="http://srv:8787/", api_token="test")
+    calls = _cache_api(monkeypatch, controller, {"limit_mb": 75, "max_mb": 200})
+    _sync(service)
+    kodi.settings["backend_url"] = "http://srv:8787"
+    service._cache_sync_tick()
+    assert calls == [("GET", "/api/v1/cache", None)]
+    assert kodi.settings["cache_server_mb"] == "75"
+
+
+@pytest.mark.parametrize("changed", [dict(backend_url="http://new"), dict(engine_mode="internal"),
+                                     dict(api_token="new")])
+def test_cache_response_belongs_to_the_engine_that_was_asked(service, kodi, controller, monkeypatch, changed):
+    kodi.settings.update(engine_mode="external", backend_url="http://srv", api_token="test", cache_server_mb="100")
+
+    class Api:
+        def get(self, path):
+            kodi.settings.update(changed)
+            return {"limit_mb": 150}
+
+    monkeypatch.setattr(controller, "XRayApi", lambda *a: Api())
+    _sync(service)
+    assert kodi.settings["cache_server_mb"] == "100"
+    assert service._cache_sync["done"] is None
+
+
+def test_automatic_update_never_installs_an_older_engine(download):
+    version = download["live"].parent / "version.txt"
+    version.write_text("engine-v20")
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"older")])
+    assert download["engine"].download_engine()[0] == "current"
+    assert version.read_text() == "engine-v20"
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+@pytest.mark.parametrize("binary", ["xray-engine", "xray-engine.exe"])
+def test_broken_engine_package_preserves_live_build(download, monkeypatch, binary):
+    engine = download["engine"]
+    monkeypatch.setattr(engine, "default_engine_path", lambda: str(download["live"] / binary))
+    ended = []
+    monkeypatch.setattr(engine, "_release_live_engine", lambda: ended.append(True))
+    download["archive"] = make_tar([file_member("xray-engine/readme")])
+    assert engine.download_engine(force=True)[0] == "error"
+    assert not ended and (download["live"] / "xray-engine").read_text() == "old"
+
+
+def test_switching_source_closes_old_server_video(service, controller, monkeypatch, kodi):
+    kodi.settings.update(engine_mode="external", frame_source="file", backend_url="http://old", api_token="test")
+    service._source_settings = service._source_signature()
+    service.open_video = (service.playback_generation, "url", "http://old", "test")
+    service._playing = True
+    closed = []
+    monkeypatch.setattr(service, "_thread", lambda f, name: f())
+    monkeypatch.setattr(service, "_send_close", lambda url, server, token: closed.append(server))
+    monkeypatch.setattr(service, "session_start", lambda: None)
+    kodi.settings.update(frame_source="screen", backend_url="http://new")
+    service.settings_changed()
+    assert closed == ["http://old"] and service.open_video is None
+
+
+def test_screen_capture_without_playback_time_bypasses_cache(service, kodi, controller, panels, monkeypatch):
+    _press(service, kodi, controller, monkeypatch)
+    monkeypatch.setattr(controller, "playback_position", lambda: None)
+    service._capture_and_send()
+    assert service.last_payload["use_cache"] is False
+
+
+def test_ping_restart_reuses_clean_capture_and_refreshes_video_token(service, kodi, controller, panels, monkeypatch):
+    c = service
+    c.start_engine()
+    c._engine_ready(True)
+    _press(c, kodi, controller, monkeypatch)
+    captured = c.last_payload
+    c.open_video = (c.playback_generation, "url", c.engine.url, c.engine.token)
+    cool_down_over(c)
+    feed(c, ("ping", c.engine.serial, "down", None))
+    assert c.retry_pending and c.engine_starting
+    sent = []
+    c._spawn = lambda kind, generation, path, payload: sent.append((kind, payload))
+    c.engine.token = "replacement"
+    monkeypatch.setattr(c, "session_start", lambda: None)
+    feed(c, ready(c))
+    assert sent == [("xray", captured)] and not c.requests
+    assert c.open_video[-1] == "replacement" and not c.retry_pending
+
+
+@pytest.mark.parametrize("finish", ["photos", "ready", "timeout", "error", "show", "cancel", "before"])
+def test_first_unknown_while_credits_are_pending(service, kodi, controller, panels, monkeypatch, finish):
+    c = service
+    c.playback_generation = 1
+    clock = [100.0]
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    spawned = _press_recording(c, kodi, controller, monkeypatch, clock)
+    c._session_pending = True
+    first = {"media_key": "k1", "people": [{"name": "A"}], "unknown_faces": 1,
+             "gallery_ready": 3, "gallery_queued": 0}
+    session = {"media_key": "k1", "crew": CREW, "gallery_ready": 4, "gallery_queued": int(finish == "photos")}
+    if finish == "before":
+        feed(c, ("session", 1, session, None))
+    feed(c, ("xray", c.generation, first, None))
+    if finish != "before":
+        assert panels[0].view == "analysing" and panels[0].show_now
+    if finish == "timeout":
+        clock[0] += 15
+        c._analysing_tick()
+    elif finish == "show":
+        c._show_now()
+    elif finish == "error":
+        feed(c, ("session", 1, None, RuntimeError("offline")))
+    elif finish == "cancel":
+        panels[0].close()
+    if finish not in ("before", "error"):
+        feed(c, ("session", 1, session, None))
+    if finish in ("timeout", "error", "show"):
+        assert panels[0].view == "strip" and panels[0].result["people"] == first["people"]
+    elif finish == "cancel":
+        assert panels[0].closed and c.overlay is None
+    else:
+        if finish == "photos":
+            assert spawned[-1][0] == "gallery"
+            feed(c, ("gallery", c.generation, {"gallery_ready": 5, "gallery_queued": 0}, None))
+        assert spawned[-1][0] == "xray"
+        feed(c, ("xray", c.generation, dict(first, people=[{"name": "A"}, {"name": "B"}]), None))
+        assert panels[0].view == "strip" and len(panels[0].result["people"]) == 2
+
+
+@pytest.mark.parametrize("known_size", [True, False])
+def test_install_progress_tracks_real_work(dialogs, controller, download, monkeypatch, known_size):
+    download["length"] = known_size
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new"),
+                                    file_member("xray-engine/model", b"123")])
+    events = []
+    class Progress(controller.xbmcgui.DialogProgressBG):
+        def update(self, percent, heading, message):
+            events.append((percent, message.split()[0], (download["live"] / "xray-engine").read_text()))
+
+    monkeypatch.setattr(controller.xbmcgui, "DialogProgressBG", Progress)
+    assert controller.install_engine(force=True) is None
+    assert events[0][:2] == (75 if known_size else 0, "Downloading")
+    assert [p for p, _, _ in events[1:]] == [76, 80, 88, 96, 98, 100]
+    assert [s for _, s, _ in events[1:-1]] == ["Verifying", "Unpacking", "Unpacking", "Unpacking", "Installing"]
+    assert all(content == "old" for _, _, content in events[:-1])
+    assert events[-1][2] == "new" and not dialogs
+
+
+def test_rejected_install_never_reports_completion(dialogs, controller, download, monkeypatch):
+    download["archive"] = make_tar([file_member("xray-engine/other", b"wrong")])
+    events = []
+    monkeypatch.setattr(controller.xbmcgui.DialogProgressBG, "update", lambda self, percent, *_: events.append(percent))
+    assert controller.install_engine(force=True)
+    assert max(events) < 100 and len(dialogs) == 1
+    assert not controller.HOME.getProperty("XRay.Downloading")

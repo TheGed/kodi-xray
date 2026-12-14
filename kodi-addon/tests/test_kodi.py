@@ -221,3 +221,9 @@ def test_cast_thumbnails_with_a_password_or_a_signature_never_leave_kodi(kodi, m
     cast = kodi.current_media()["cast"]
     assert [(m["name"], m["image_urls"]) for m in cast] == [
         ("A", [thumbs["A"]]), ("B", []), ("C", []), ("D", []), ("E", [])]
+
+
+def test_missing_playback_time_is_unknown(kodi, monkeypatch):
+    monkeypatch.setattr(kodi, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(kodi, "json_rpc", lambda *a: {})
+    assert kodi.playback_position() is None

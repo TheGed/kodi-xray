@@ -81,6 +81,7 @@ class FrameXRayRequest(XRayRequest):
     """
 
     image: str = Field(min_length=16, max_length=96 * 1024**2)
+    use_cache: bool = True  # 1.2.1: false when Kodi cannot timestamp the capture
     pixel_format: Literal["encoded", "bgra"] = "encoded"
     width: int | None = Field(default=None, ge=16, le=7680)
     height: int | None = Field(default=None, ge=16, le=4320)

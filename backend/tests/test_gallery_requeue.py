@@ -107,3 +107,59 @@ def test_a_job_to_try_again_is_still_outstanding_and_a_held_job_stays_held(tmp_p
     with db.connect() as c:
         c.execute("UPDATE gallery_jobs SET attempts=4")
     assert db.gallery_counts(media, "m", "v")[1] == 0  # out of tries: nothing more will come
+
+
+def test_cleanup_keeps_active_title_then_reclaims_it(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    media = db.upsert_media("old", "kodi-screen", 0, {})
+    pid = db.upsert_person("actor-a", "A")
+    db.set_roles(media, pid, ["A"])
+    db.enqueue_gallery(media, pid, ["a"])
+    job = db.claim_gallery_job()
+    db.upsert_media("new", "kodi-screen", 0, {})
+    monkeypatch.setattr(db, "_over", lambda *_a, **_kw: True)
+    monkeypatch.setattr(db, "SPACE_CHECK_EVERY", 0)
+    assert db.make_room()["media"] == 0
+    assert db.person(pid)["external_id"] == "actor-a"
+    db.finish_gallery_job(job["id"], claim=job)
+    assert db.make_room()["media"] == 1
+
+
+def test_delayed_gallery_writes_do_not_follow_reused_ids(tmp_path):
+    db = _db(tmp_path)
+
+    def claim(name):
+        media = db.upsert_media(name, "kodi-screen", 0, {})
+        pid = db.upsert_person(name, name)
+        db.set_roles(media, pid, [name])
+        db.enqueue_gallery(media, pid, [name])
+        return db.claim_gallery_job()
+
+    old = claim("A")
+    with db.connect() as cx:
+        cx.execute("DELETE FROM media")
+        db._drop_orphans(cx)
+    new = claim("B")
+    pid = old["person_id"]
+    assert pid == new["person_id"] and old["id"] == new["id"]
+    db.add_embedding(pid, np.ones(4), "m", "v", "A", 1, claim=old)
+    db.set_portrait(pid, tmp_path / "A.jpg", claim=old)
+    db.finish_gallery_job(old["id"], claim=old)
+    assert not db.person(pid)["portrait_path"]
+    assert db.gallery_counts(new["media_id"], "m", "v") == (0, 1)
+
+
+def test_new_urls_during_final_attempt_get_their_own_budget(tmp_path):
+    db = _db(tmp_path)
+    mid = db.upsert_media("film", "kodi-screen", 0, {})
+    pid = db.upsert_person("actor", "Actor")
+    db.enqueue_gallery(mid, pid, ["old"])
+    for _ in range(3):
+        job = db.claim_gallery_job()
+        db.finish_gallery_job(job["id"], "failed", claim=job)
+    job = db.claim_gallery_job()
+    db.enqueue_gallery(mid, pid, ["new"])
+    assert db.claim_gallery_job() is None
+    db.finish_gallery_job(job["id"], "failed", claim=job)
+    fresh = db.claim_gallery_job()
+    assert fresh["attempts"] == 0 and fresh["urls_json"] == '["new"]'

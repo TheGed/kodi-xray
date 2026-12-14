@@ -34,10 +34,11 @@ For the details, see [Why it's built this way](#why-its-built-this-way).
 | Kodi device | Engine | Picture source |
 |---|---|---|
 | LibreELEC, Linux or Windows PC | Internal or External | Screen capture or Video file |
-| Sony Android TV | External | Video file, or Screen capture with Surface off |
-| Other Android TV, Google TV,<br>Fire TV, Nvidia Shield<br>*Should work · testing welcome* | External | Video file, or Screen capture with Surface off |
+| Android TV, Google TV,<br>Fire TV, Nvidia Shield | External | Video file, or Screen capture with Surface off |
 | Raspberry Pi 4/5, CoreELEC<br>(64-bit ARM)<br>*Should work · testing welcome* | Internal or External | Screen capture or Video file |
 | macOS, Apple TV, iOS,<br>32-bit ARM<br>*Should work · testing welcome* | External | Screen capture or Video file |
+
+Kodi X-Ray uses the same add-on across these Android platforms. We tested Video file on a Sony Android TV running Kodi 22 with both home servers. We expect the same setup to work on other Android devices and welcome test reports.
 
 Surface is Kodi's MediaCodec (Surface) setting on Android, on by default. Video file reads video files and web links, not Live TV, disc images or HLS/DASH streams.
 
@@ -78,7 +79,7 @@ Every release is checked with a movie and a TV show, each from a local file and 
 
 We can't test every device and stream. If you have one of these, please tell us how it went in its issue: your device, Kodi version, engine and picture source.
 
-- [Android TV, Google TV, Fire TV or Nvidia Shield (other than Sony)](https://github.com/TheGed/kodi-xray/issues/3)
+- [Android TV, Google TV, Fire TV or Nvidia Shield](https://github.com/TheGed/kodi-xray/issues/3)
 - [Raspberry Pi 4/5 or CoreELEC with the internal engine](https://github.com/TheGed/kodi-xray/issues/4)
 - [macOS, Apple TV or iOS](https://github.com/TheGed/kodi-xray/issues/5)
 - [Video file with streams from other add-ons](https://github.com/TheGed/kodi-xray/issues/6)
@@ -165,9 +166,9 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.1.0** | Through the Kodi X-Ray Repository |
-| Face engine and Docker image | **19** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **9** | **Check for Kodi X-Ray Server Updates** in the Start menu |
+| Kodi add-on | **1.2.1** | Through the Kodi X-Ray Repository |
+| Face engine and Docker image | **21** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **11** | **Check for Kodi X-Ray Server Updates** in the Start menu |
 
 **Check for Updates and See Changelog** on the start page shows what's new before Kodi updates. Release history: [changelog](CHANGELOG.md).
 
@@ -179,7 +180,7 @@ Faces are matched on your Kodi device or on your own home server. With **Screen 
 
 - **Screen capture takes a screenshot.** When you press the button, Kodi takes a screenshot of the paused video and sends it to the engine. This works with anything Kodi plays, including streams.
 - **Video file opens the file where it is.** The original add-on could only read files on a server over NFS. **Video file** opens the video directly at its source and reads the paused frame from it. It works with every source Kodi plays from (local disks, SMB, NFS, WebDAV, HTTP and FTP) and with add-on streams that play from a web link, up to 4K Dolby Vision. Share passwords and stream links never leave Kodi.
-- **Video file works on Android.** Kodi on Android sends the picture straight to the display (**MediaCodec (Surface)**, on by default), so there's nothing for **Screen capture** to capture. Turning Surface off fixes that, but few people want to: on a weak device, 4K, HEVC and HDR may no longer play smoothly. **Video file** solves it by reading the frame from the video instead, and everything we've tested on Android works with it: movies and TV shows, from your own files and from web streams, with both home servers.
+- **Video file reads frames on Android with Surface enabled.** Kodi sends the picture straight to the display with **MediaCodec (Surface)**, which is on by default. **Screen capture** needs Surface turned off, which can make 4K, HEVC and HDR playback less smooth on weaker devices. **Video file** reads the frame from the video itself. On our Sony Android TV it worked with local files and web streams, for movies and TV shows, with both home servers.
 - **PyAV reads the paused frame.** It jumps to the keyframe before the paused moment and decodes only from there. It gets the exact same frame about three times faster than OpenCV's video reader.
 - **Smaller builds save space.** Stock OpenCV and PyAV each include a full copy of FFmpeg. We rebuilt OpenCV with just what's needed to detect and recognise faces and read pictures, and rebuilt PyAV with an FFmpeg that only decodes. The engine takes 227 MB installed instead of 295 MB.
 - **YuNet and SFace handle faces.** These small models come from the original engine and run on an ordinary CPU without a graphics card.

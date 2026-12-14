@@ -69,12 +69,19 @@ class Controller:
         self.engine_signature = None  # settings the running engine was started with
         self.engine_starting = False
         self.engine_live = False
+        self.engine_wait_failed = False
         self.engine_restarted_at = 0.0
         self.engine_idle_at = None    # internal engine: stopped at this time when nothing plays (1.2.0)
-        self.open_video = None        # (playback generation, video_url, backend_url, token) opened ahead
+        self.open_video = None        # (playback generation, video_url, backend_url, token)
+        self._video_lock = threading.Lock()
+        self._playing = False
+        self._source_settings = self._source_signature()
+        self._server_limit = self._cache_mb("cache_server_mb")
+        self._server_limit_edited = False
         self.next_ping = 0.0
         self.retry_generation = None  # X-Ray request already retried once (never twice)
         self.retry_pending = False    # repeat it once the restarted engine answers
+        self._session_pending = False
         self.last_payload = None
         self.engine_failures = 0      # in a row; at 2 automatic restarts stop (see _engine_failed)
         self.engine_notified = False  # one toast per run of failures
@@ -157,34 +164,50 @@ class Controller:
         if state["thread"] is not None and state["thread"].is_alive():
             return
         mode = self.engine_mode()
-        if mode == "internal" and (not self.engine_live or self.engine_starting):
+        if mode == "external" and (not self._playing or not self.addon.getSetting("backend_url")
+                                   or self.addon.getSetting("api_token") in ("", "__not_configured__")):
+            return  # 1.2.1: an idle cache query would wake the server
+        if mode == "internal" and not self._can_send():
             return  # stopped while nothing plays (1.2.0), or not up yet: asked once it answers
         setting = "cache_device_mb" if mode == "internal" else "cache_server_mb"
         wanted = self._cache_mb(setting)
         # The engine started again (an update, a restart): it is asked again (CB1, 1.0.7.1: the
         # engine 15 it started with said "no cache setting", and engine 16 was never asked).
-        key = (mode, self.addon.getSetting("backend_url") if mode != "internal" else "", wanted,
-               getattr(self, "engine_restarted_at", None) if mode == "internal" else None)
+        key = (mode, self.addon.getSetting("backend_url").rstrip("/") if mode != "internal" else "", wanted,
+               self.engine_restarted_at if mode == "internal" else self.addon.getSetting("api_token"))
         # A backoff belongs to the engine that answered (review #14): a 404 from engine 15 must
         # not hold back the engine 16 that replaced it, nor another server.
         engine = (key[0], key[1], key[3])
         if key == state["done"] or (state.get("next_for") == engine and time.monotonic() < state["next"]):
             return
-        engine_mb = max(self.MIN_CACHE_MB, wanted - (self.photo_cache_bytes() >> 20)) \
-            if mode == "internal" else wanted
-        pull = mode != "internal" and state["server"] != key[1]  # first: what this server has
+        photos_mb = self.photo_cache_bytes() >> 20 if mode == "internal" else 0
+        engine_mb = max(self.MIN_CACHE_MB, wanted - photos_mb)
+        pull = mode != "internal" and state["server"] != engine and not self._server_limit_edited
 
         settings = self.settings()  # one snapshot for the whole exchange (review 2.8)
-        if mode != "internal" and settings["backend_url"] != key[1]:
+        if (mode != self.engine_mode() or self._cache_mb(setting) != wanted or
+                (mode != "internal" and (settings["backend_url"], settings["api_token"]) != (key[1], key[3]))):
             return  # the settings changed between the two reads: next tick
+        serial = ENGINE.serial
+
+        def still_current(addon):
+            if self._mode_for(addon) != mode:
+                return False
+            if mode == "internal":
+                return serial == ENGINE.serial and self._can_send()
+            return (addon.getSetting("backend_url").rstrip("/"), addon.getSetting("api_token")) == (key[1], key[3])
 
         def work():
             try:
+                if not still_current(xbmcaddon.Addon()):
+                    return
                 api = XRayApi(settings["backend_url"], settings["api_token"], 3)
                 if pull:
                     answer = api.get("/api/v1/cache")
                     if int((answer or {}).get("limit_mb") or 0) > self.MAX_CACHE_MB:
                         # set before the setting's top (200 MB) existed: brought down to it
+                        if not still_current(xbmcaddon.Addon()):
+                            return
                         answer = api.put("/api/v1/cache", {"limit_mb": self.MAX_CACHE_MB})
                 else:
                     answer = api.put("/api/v1/cache", {"limit_mb": engine_mb})
@@ -202,18 +225,24 @@ class Controller:
                 state["next"], state["next_for"] = time.monotonic() + 15, engine
                 return
             limit = int((answer or {}).get("limit_mb") or engine_mb)
-            shown = limit + (self.photo_cache_bytes() >> 20) if mode == "internal" else limit
+            fresh = xbmcaddon.Addon()
+            if not still_current(fresh):
+                return
+            shown = limit + photos_mb
             shown = min(self.MAX_CACHE_MB, max(self.MIN_DEVICE_CACHE_MB if mode == "internal"
                                                else self.MIN_CACHE_MB, shown))
             if mode != "internal":
-                state["server"] = key[1]
+                state["server"] = engine
+                if self._cache_mb(setting, fresh) == wanted:
+                    self._server_limit = shown
+                    self._server_limit_edited = False
             xbmc.log("Kodi X-Ray: cache limit {} MB on the {} ({} MB used, at most {} MB)".format(
                 limit, "server" if mode != "internal" else "engine", (answer or {}).get("used_mb"),
                 (answer or {}).get("max_mb")), xbmc.LOGINFO)
             state["old"] = False
             state["done"] = (key[0], key[1], shown, key[3])
-            fresh = xbmcaddon.Addon()  # fresh: never stale settings back
-            if shown != wanted and self._cache_mb(setting, fresh) == wanted:
+            fresh = xbmcaddon.Addon()
+            if shown != wanted and still_current(fresh) and self._cache_mb(setting, fresh) == wanted:
                 fresh.setSetting(setting, str(shown))  # not if the owner changed it meanwhile (review 2.8)
 
         def tracked():
@@ -235,14 +264,46 @@ class Controller:
     def engine_mode(self):
         """"internal" only when an engine can run here (installed, set by hand, or a
         build to download exists for this device); otherwise behave as external."""
-        mode = self.addon.getSetting("engine_mode") or "internal"
-        if mode == "external" or not internal_usable(self.addon.getSetting("engine_path")):
+        return self._mode_for(self.addon)
+
+    @staticmethod
+    def _mode_for(addon):
+        mode = addon.getSetting("engine_mode") or "internal"
+        if mode == "external" or not internal_usable(addon.getSetting("engine_path")):
             return "external"
         return "internal"
 
     def _engine_settings(self):
         return (self.engine_mode(), self.addon.getSetting("engine_path"),
                 self.addon.getSetting("engine_port") or "8789", self.addon.getSetting("tmdb_token"))
+
+    def _source_signature(self):
+        external = self.engine_mode() == "external"
+        return (self._engine_settings(), self.addon.getSetting("frame_source"),
+                self.addon.getSetting("backend_url").rstrip("/") if external else "",
+                self.addon.getSetting("api_token") if external else "")
+
+    def settings_changed(self):
+        self.addon = xbmcaddon.Addon()
+        signature = self._source_signature()
+        previous, self._source_settings = self._source_settings, signature
+        limit = self._cache_mb("cache_server_mb")
+        if signature[2:] != previous[2:]:
+            self._server_limit_edited = False
+        if limit != self._server_limit:
+            self._server_limit, self._server_limit_edited = limit, True
+        if signature == previous:
+            return  # a panel preference must not wake a sleeping engine
+        if self._playing or self.open_video is not None:
+            self._end_playback()
+            FILES.unshare()
+        if signature[0] != previous[0]:
+            self.start_engine()
+        self.sync_file_server()
+        if self._playing:
+            if self._can_send():
+                self.session_start()
+            self._warm_video_file()
 
     def start_engine(self, force=False, quiet=False):
         """Start the internal engine (if selected) and wait for it in the background.
@@ -273,6 +334,8 @@ class Controller:
         # Any start in flight is replaced (its result is ignored by serial): every
         # return below without a new start must not leave "Engine starting…" behind.
         self.engine_live = self.engine_starting = False
+        self.engine_wait_failed = False
+        self.engine_message = None
         if self.engine_mode() != "internal":
             ENGINE.stop()
             if (self.addon.getSetting("engine_mode") or "internal") == "internal":
@@ -339,8 +402,14 @@ class Controller:
         self.engine_notified = True
         self._tell(message or "Face engine keeps stopping. Details: engine.log in the add-on data folder.")
 
+    def _can_send(self):
+        """1.2.1: only send data once our own process has answered with its token."""
+        return self.engine_mode() != "internal" or (
+            self.engine_live and not self.engine_starting and not self.engine_wait_failed and ENGINE.running())
+
     def _engine_ready(self, ok):
         self.engine_starting = False
+        self.engine_wait_failed = not ok
         retry, self.retry_pending = self.retry_pending and self.retry_generation == self.generation, False
         if not ok:
             message = "Face engine didn\u2019t start. Details: engine.log in the add-on data folder."
@@ -356,13 +425,27 @@ class Controller:
             return
         HOME.clearProperty("XRay.EngineIdle")
         self._note_engine_models()
+        with self._video_lock:
+            opened = self.open_video
+            if opened and opened[0] == self.playback_generation and self.engine_mode() == "internal":
+                self.open_video = (opened[0], opened[1], ENGINE.url, ENGINE.token)
+                self.next_keep_alive = 0.0
         if active_video_player_id() is not None:
             self.engine_idle_at = None
             self.session_start()
         else:
             self.engine_idle_at = time.monotonic() + self.ENGINE_IDLE_STOP
         if retry and xbmc.getCondVisibility("Player.Paused"):
-            self._request_scene()
+            # 1.2.1: reuse the original capture without hiding the dock again.
+            if self._active_analysis() and "image" in (self.last_payload or {}):
+                self._dispatch()
+            else:
+                self._request_scene()
+
+    def _active_analysis(self):
+        state = getattr(self, "_analysing", None)
+        return (state and state.get("generation") == self.generation and not state.get("close_at")
+                and state.get("phase") != "capture" and self._analysing_overlay() is not None)
 
     # -- the internal engine only while it is needed (owner, 2026-12-13) -------------------------
     # Kodi starts it once (its face models are checked), and it stops ENGINE_IDLE_STOP seconds
@@ -408,7 +491,7 @@ class Controller:
             return True
         if self.engine_starting:
             return False
-        if self.engine_live and ENGINE.running():
+        if self._can_send():
             return True
         if self.engine_failures >= 2:
             self._engine_reset()  # a new playback: one more attempt
@@ -493,6 +576,7 @@ class Controller:
             "platform": platform_name(),
             "media": media,
         }
+        self._session_pending = True
         self._spawn("session", self.playback_generation, "/api/v1/session/start", payload)
 
     def pause(self, manual=False):
@@ -523,11 +607,19 @@ class Controller:
         if xbmc.getCondVisibility("Player.Paused"):
             self.pause()
 
-    def stop(self):
+    def _end_playback(self):
+        # 1.2.1: Kodi can start the next episode without sending a stop first.
         self.playback_generation += 1
         self._close_open_video()
-        FILES.stop()  # the video's address stops working with the playback; nothing listens until the next
+        self._session_pending = self.retry_pending = self._suppress_pause = False
+        self.last_payload = {}
+        self.return_watch = self._reopen = self._analysing = self._progress = None
         self.resume()
+
+    def stop(self):
+        self._playing = False
+        self._end_playback()
+        FILES.stop()
         if self.engine_mode() == "internal" and (self.engine_live or self.engine_starting):
             self.engine_idle_at = time.monotonic() + self.ENGINE_IDLE_STOP
 
@@ -584,11 +676,12 @@ class Controller:
         return self.last_plugin or "addon"
 
     def playback_started(self):
-        self.playback_generation += 1
+        self._playing = True
+        self._end_playback()
+        FILES.unshare()
         self.source = self.detect_source()
         self.return_watch = None
         xbmc.log("Kodi X-Ray: playing from {}".format(self.source), xbmc.LOGINFO)
-        self._close_open_video()  # the last title's, when one followed another without a stop
         if self._engine_for_playback():
             self.session_start()
         self._warm_video_file()
@@ -636,7 +729,7 @@ class Controller:
         """Engine 20: the engine opens the video now and keeps it open while it plays, so the
         first X-Ray press only winds it to the paused moment (on the warm-up thread)."""
         deadline = time.monotonic() + self.OPEN_AHEAD_WAIT
-        while self.engine_mode() == "internal" and (self.engine_starting or not self.engine_live):
+        while not self._can_send():
             if MONITOR.waitForAbort(1.0) or time.monotonic() > deadline or generation != self.playback_generation:
                 return
         settings = self.settings()
@@ -650,7 +743,7 @@ class Controller:
             address, port = shared
             video_url = "http://{}:{}{}".format(kodi_ip, port, address)
             XRayApi(settings["backend_url"], settings["api_token"], 5).post(
-                "/api/v1/video/open", {"video_url": video_url, "position": playback_position()})
+                "/api/v1/video/open", {"video_url": video_url, "position": playback_position() or 0.0})
         except ApiError as exc:
             if exc.status not in (404, 405):  # an engine before 20 opens it at the first press
                 xbmc.log("Kodi X-Ray: video not opened ahead: {}".format(exc), xbmc.LOGDEBUG)
@@ -658,10 +751,19 @@ class Controller:
         except Exception as exc:
             xbmc.log("Kodi X-Ray: video not opened ahead: {!r}".format(exc), xbmc.LOGDEBUG)
             return
-        if generation == self.playback_generation:
-            self.open_video = (generation, video_url, settings["backend_url"], settings["api_token"])
-        else:
-            self._send_close(video_url, settings["backend_url"], settings["api_token"])
+        self._remember_open_video(generation, video_url, settings)
+
+    def _remember_open_video(self, generation, video_url, settings):
+        opened = (generation, video_url, settings["backend_url"], settings["api_token"])
+        with self._video_lock:
+            if generation == self.playback_generation and (
+                    self.engine_mode() != "internal" or opened[2:] == (ENGINE.url, ENGINE.token)):
+                old, self.open_video = self.open_video, opened
+            else:
+                old = opened
+                opened = None
+        if old and old != opened:
+            self._thread(lambda: self._send_close(*old[1:]), "kodi-xray-video-close")
 
     KEEP_ALIVE = 45.0
 
@@ -677,7 +779,9 @@ class Controller:
         opened = self.open_video
         if opened is not None and opened[0] == self.playback_generation:
             _generation, video_url, backend_url, token = opened
-            path, payload = "/api/v1/video/open", {"video_url": video_url, "position": playback_position()}
+            if self.engine_mode() == "internal" and (backend_url, token) != (ENGINE.url, ENGINE.token):
+                return
+            path, payload = "/api/v1/video/open", {"video_url": video_url, "position": playback_position() or 0.0}
         elif self.engine_mode() != "internal":
             settings = self.settings()
             backend_url, token = settings["backend_url"], settings["api_token"]
@@ -687,23 +791,33 @@ class Controller:
         else:
             return  # the internal engine: pinged every 30 s already
 
+        owner = self._request_owner()
+
         def send():
+            if owner != self._request_owner() or not self._can_send() or opened != self.open_video:
+                return
             try:
                 api = XRayApi(backend_url, token, 5)
                 api.get(path) if payload is None else api.post(path, payload)
             except Exception:
                 pass  # asleep or gone: the next press or playback wakes it
+            finally:
+                if payload is not None and opened != self.open_video:
+                    self._send_close(video_url, backend_url, token)
 
         self._thread(send, "kodi-xray-keep-alive")
 
     def _close_open_video(self):
-        opened, self.open_video = self.open_video, None
+        with self._video_lock:
+            opened, self.open_video = self.open_video, None
         if opened is not None:
             _generation, video_url, backend_url, token = opened
             self._thread(lambda: self._send_close(video_url, backend_url, token), "kodi-xray-video-close")
 
-    @staticmethod
-    def _send_close(video_url, backend_url, token):
+    def _send_close(self, video_url, backend_url, token):
+        if backend_url == ENGINE.url and self.engine_mode() == "internal" and (
+                token != ENGINE.token or not self._can_send()):
+            return  # the previous process has already released this video
         try:
             XRayApi(backend_url, token, 3).post("/api/v1/video/close", {"video_url": video_url})
         except Exception:
@@ -765,6 +879,8 @@ class Controller:
     def load_person_info(self, person_id, name):
         """The engine's Info data (engine-v10), None when it has none (older engine, no TMDb)."""
         settings = self.settings()
+        if not self._can_send():
+            return None
         api = XRayApi(settings["backend_url"], settings["api_token"], min(settings["timeout"], INFO_TIMEOUT))
         query = {"name": name or ""}
         exclude = self._current_titles()
@@ -949,9 +1065,11 @@ class Controller:
             self._request_scene()
         while True:
             try:
-                kind, generation, result, error = self.results.get_nowait()
+                kind, generation, result, error, *owner = self.results.get_nowait()
             except queue.Empty:
                 break
+            if owner and owner[0] != self._request_owner():
+                continue
             if kind in ("engine", "ping") and generation != ENGINE.serial:
                 continue  # about an engine that has been started again since (serial)
             if kind == "engine":
@@ -960,15 +1078,27 @@ class Controller:
             if kind == "ping":
                 if result == "ok":
                     self._engine_reset()
+                    if self.engine_wait_failed:
+                        self._engine_ready(True)  # a late start needs the session or an idle deadline
                 elif result == "busy":
                     pass  # answered too slowly: busy analysing, not gone
                 else:
+                    # A successful restart invalidates the old reply. Resolve the
+                    # waiting press even if the health check noticed the loss first.
+                    waiting = self._active_analysis()
                     self._engine_failed()
-                    self._restart_engine("not answering ({})".format(result))
+                    restarted = self._restart_engine("not answering ({})".format(result))
+                    if waiting and restarted and self.retry_generation != self.generation:
+                        self.retry_generation, self.retry_pending = self.generation, True
+                        self._step("Restarting face engine…")
+                    elif waiting and (restarted is not None or self.engine_failures >= 2):
+                        self._set_state("unavailable", active=False, count=0)
+                        self._problem(self.engine_message or "Face engine is not ready. Try again.")
                 continue
             if kind == "session":
                 if generation != self.playback_generation:
                     continue  # about an earlier playback
+                pending, self._session_pending = self._session_pending, False
                 if error:
                     xbmc.log("Kodi X-Ray: session start failed: {}".format(error), xbmc.LOGWARNING)
                     if not self.session_warned and not stopping():
@@ -979,6 +1109,8 @@ class Controller:
                     HOME.setProperty("XRay.Ready", "true")
                     self._remember_media(generation, result or {})
                     self._late_crew()
+                if pending:
+                    self._credits_arrived(None if error else result)
                 continue
             if kind == "gallery":
                 self._gallery_answer(generation, result, error)
@@ -1014,6 +1146,8 @@ class Controller:
                 continue
             # The panel itself says who was found.
             self.session_warned = False
+            if self._waiting_for_credits(result or {}):
+                continue
             self._remember_media(self.playback_generation, result or {}, session=False)
             if int((result or {}).get("gallery_queued") or 0) and self._photos_missing(result):
                 continue
@@ -1248,6 +1382,44 @@ class Controller:
                 overlay.set_progress(0.0)  # the same bar, from the start again
         self._spawn("xray", self.generation, self.last_endpoint or "/api/v1/xray/frame", self.last_payload)
 
+    def _credits_arrived(self, session):
+        state = getattr(self, "_analysing", None)
+        if not self._active_analysis() or not xbmc.getCondVisibility("Player.Paused"):
+            return
+        if state["phase"] == "credits":
+            self._after_credits(state, session)
+        elif state["phase"] == "match" and session:
+            state["late_credits"] = session
+
+    def _waiting_for_credits(self, result):
+        # 1.2.1 (CB1): an early answer can precede the guest cast itself. Zero
+        # queued photos then says nothing about the faces still unidentified.
+        if not result.get("unknown_faces") or result.get("gallery_queued") or not self._active_analysis():
+            return False
+        state = self._analysing
+        late = state.pop("late_credits", None)
+        if not (self._session_pending or late) or state.get("checked_credits"):
+            return False
+        state.update(phase="credits", last=result, checked_credits=True, next_at=time.monotonic() + 8.0)
+        if late:
+            self._after_credits(state, late)
+        else:
+            self._step("Getting cast photos…")
+            overlay = self._analysing_overlay()
+            if hasattr(overlay, "set_show_now"):
+                overlay.set_show_now(True)
+        return True
+
+    def _after_credits(self, state, session):
+        result = state["last"]
+        state["next_at"] = None
+        if (session and session.get("media_key") == result.get("media_key")
+                and (session.get("gallery_queued") or
+                     int(session.get("gallery_ready") or 0) > int(result.get("gallery_ready") or 0))):
+            self._dispatch()  # same paused picture, once, after the new cast photos
+        else:
+            self._show(result)
+
     def _photos_missing(self, result):
         """An answer while cast photos are still coming. True while X-Ray waits for them (the
         answer stays ready for OK: Show Now); False to show it now."""
@@ -1328,6 +1500,9 @@ class Controller:
             return
         if state.get("next_at") is not None and now >= state["next_at"]:
             state["next_at"] = None  # until this answer is back
+            if state["phase"] == "credits":
+                self._show(state["last"])
+                return
             if state["phase"] == "photos":
                 self._ask_gallery()
             elif state["phase"] == "legacy":
@@ -1520,6 +1695,13 @@ class Controller:
             self._set_state("unavailable", active=False, count=0)
             self._problem("Couldn\u2019t tell what is playing. Try again.")
             return
+        position = playback_position()
+        if position is None and not MONITOR.waitForAbort(0.05):
+            position = playback_position()
+        if position is None:
+            self._set_state("unavailable", active=False, count=0)
+            self._problem("Couldn’t read the paused time. Try again.")
+            return
         path = media.pop("file", "")
         self.sync_file_server()
         try:
@@ -1533,10 +1715,13 @@ class Controller:
         payload = {
             "client_id": self.client_id,
             "media": media,
-            "playback": {"position": playback_position()},
+            "playback": {"position": position},
             "video_url": "http://{}:{}{}".format(kodi_ip, port, address),
             "color": video_color(),
         }
+        if self._can_send() and settings["api_token"]:
+            # A press before the ten-second warm-up can itself open the video.
+            self._remember_open_video(self.playback_generation, payload["video_url"], settings)
         self.last_payload, self.last_endpoint = payload, "/api/v1/xray/video"
         self._open_analysing("/api/v1/xray/video")
         self._warn_low_space()
@@ -1582,16 +1767,19 @@ class Controller:
             return
         self._warn_low_space()
         self._step("Finding faces\u2026")
+        position = playback_position()
         payload = {
             "client_id": self.client_id,
             "media": media,
-            "playback": {"position": playback_position()},
+            "playback": {"position": position or 0.0},
             "image": base64.b64encode(image).decode("ascii"),
             "pixel_format": "bgra",
             "width": width,
             "height": height,
             "color": video_color(),
         }
+        if position is None:
+            payload["use_cache"] = False
         self.last_payload, self.last_endpoint = payload, "/api/v1/xray/frame"
         self._set_state("analyzing", active=False, count=0)
         self._dispatch()
@@ -1708,8 +1896,25 @@ class Controller:
     PROGRESS_EVERY = 0.25  # seconds between two looks at the engine's progress
     STEP_ORDER = {"reading": 1, "detecting": 2, "matching": 3, "done": 4}
 
+    def _request_owner(self):
+        if self.engine_mode() == "internal":
+            return self.playback_generation, "internal", ENGINE.serial
+        return (self.playback_generation, "external", self.addon.getSetting("backend_url").rstrip("/"),
+                self.addon.getSetting("api_token"))
+
     def _spawn(self, kind, generation, path, payload):
         settings = self.settings()
+        owner = self._request_owner()
+        if not self._can_send():
+            if kind == "session":
+                return
+            if self.engine_starting or (not self.engine_message and self._restart_engine("not ready", quiet=True)):
+                self.retry_generation, self.retry_pending = self.generation, True
+                self._step("Starting face engine…")
+            else:
+                self._set_state("unavailable", active=False, count=0)
+                self._problem(self.engine_message or "Face engine is not ready. Try again.")
+            return
         done = threading.Event()
         if kind == "xray":
             # engine-v15: the engine says which step it is at; older ones ignore the id (the bar
@@ -1720,6 +1925,8 @@ class Controller:
 
         def work():
             try:
+                if owner != self._request_owner() or not self._can_send():
+                    raise ApiError("engine no longer available", refused=True)
                 if not settings["api_token"]:
                     raise ApiError("API token is not configured", kind="token")
                 # Session start looks up TMDb credits and aliases (several
@@ -1738,11 +1945,13 @@ class Controller:
                 if kind == "xray" and settings["show_portrait"]:
                     self._add_portraits(api, result, settings["photo_cache_bytes"],
                                         lambda got, total: self._photo_progress(generation, got, total))
-                self.results.put((kind, generation, result, None))
+                self.results.put((kind, generation, result, None, owner))
             except Exception as exc:
-                self.results.put((kind, generation, None, exc))  # the error itself: see _engine_lost
+                self.results.put((kind, generation, None, exc, owner))  # the error itself: see _engine_lost
             finally:
                 done.set()
+                if path == "/api/v1/xray/video" and payload.get("video_url") and owner != self._request_owner():
+                    self._send_close(payload["video_url"], settings["backend_url"], settings["api_token"])
 
         self._thread(work, "kodi-xray-{}".format(kind))
         if kind == "xray":  # after the request (a test that runs threads one by one never waits here)
@@ -1754,6 +1963,9 @@ class Controller:
         never holds anything up)."""
         api = XRayApi(settings["backend_url"], settings["api_token"], 2)
         while not done.wait(self.PROGRESS_EVERY) and not STOP.is_set():
+            if generation != self.generation or not self._can_send() or (
+                    self.engine_mode() == "internal" and settings["api_token"] != ENGINE.token):
+                return
             try:
                 answer = api.get("/api/v1/xray/progress/" + progress_id)
             except Exception:
@@ -1854,6 +2066,8 @@ class Controller:
         cache = self.__dict__.setdefault("_cast_cache", {})
         if fresh or media_key not in cache:
             settings = self.settings()
+            if not self._can_send():
+                return {}
             api = XRayApi(settings["backend_url"], settings["api_token"], min(settings["timeout"], CAST_TIMEOUT))
             cache.clear()
             cache[media_key] = api.get(
@@ -1974,38 +2188,48 @@ class XRayPlayer(xbmc.Player):
         self.controller.stop()
 
 
-INSTALLED_SHOWN = 3.0  # seconds the finished download stays on screen
-
-
 def install_engine(force=False):
     """Install or update the engine with a progress dialog. Returns an error text or None."""
-    # Set before the dialog exists: the start page waits for it before it shows its list again
-    # (owner, 2026-12-12: from Settings opened on the start page, the list came back over this).
+    # 1.2.1 (owner): Kodi's background progress has no Cancel button that
+    # looks like an acknowledgement when the download ends.
+    dialog = xbmcgui.DialogProgressBG()
+    monitor = MONITOR
     already = HOME.getProperty("XRay.Downloading") == "true"
     HOME.setProperty("XRay.Downloading", "true")
-    dialog = xbmcgui.DialogProgress()
-    dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
-
-    monitor = MONITOR
+    last = None
 
     def progress(percent):
-        dialog.update(percent, "Downloading the face engine\u2026")
-        return dialog.iscanceled() or monitor.abortRequested()
+        nonlocal last
+        if percent != last:
+            if percent < 76:
+                stage = "Downloading the face engine\u2026"
+            elif percent < 80:
+                stage = "Verifying the download\u2026"
+            elif percent < 98:
+                stage = "Unpacking the face engine\u2026"
+            else:
+                stage = "Installing the face engine\u2026"
+            dialog.update(percent, "Kodi X-Ray", stage)
+            last = percent
+        return monitor.abortRequested()
 
     state = "error"
     try:
+        dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
         state, message = download_engine(progress, force=force)
-        if state in ("installed", "current") and not monitor.abortRequested():
-            dialog.update(100, message)  # which build, from which: read for a moment, no OK to press
-            monitor.waitForAbort(INSTALLED_SHOWN)
     finally:
         if not (state == "busy" and already):
             HOME.clearProperty("XRay.Downloading")  # never the other install's (review #8)
-        dialog.close()
-    if state == "installed":
-        HOME.setProperty("XRay.RestartEngine", "true")  # picked up by the service
+        if state == "installed":
+            HOME.setProperty("XRay.RestartEngine", "true")
+        try:
+            if state == "installed" and not monitor.abortRequested():
+                dialog.update(100, "Kodi X-Ray", message)
+                monitor.waitForAbort(1.5)  # show the build numbers without holding up the service
+        finally:
+            dialog.close()
     if state == "cancelled" or monitor.abortRequested():
-        return None  # the user cancelled, or Kodi is stopping: never a modal dialog then
+        return None  # interrupted by shutdown: never a modal dialog then
     if state == "installed":
         xbmc.log("Kodi X-Ray: {}".format(message), xbmc.LOGINFO)  # the start page shows the engine
     else:
@@ -2021,8 +2245,7 @@ class XRayMonitor(xbmc.Monitor):
     def onSettingsChanged(self):
         # Also fired by the panel saving its style or score: start_engine only
         # restarts when the engine mode, path, port or TMDb key changed.
-        self.controller.start_engine()
-        self.controller.sync_file_server()  # on or off with Picture source, at once
+        self.controller.settings_changed()
 
 
 def migrate_settings(addon):
@@ -2064,6 +2287,7 @@ def run_service():
     try:
         # In internal mode the engine thread starts the session once it answers.
         if active_video_player_id() is not None:
+            controller._playing = True
             if controller.engine_mode() != "internal":
                 controller.session_start()
             controller._warm_video_file()  # Video file: shared and opened ahead as at a playback start

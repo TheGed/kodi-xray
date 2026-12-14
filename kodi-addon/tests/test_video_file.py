@@ -579,3 +579,28 @@ def test_a_video_that_stopped_before_the_read_ahead_is_left_alone(controller, ko
     monkeypatch.setattr(c, "_thread", lambda target, name: target())  # at once, here
     c._warm_video_file()
     assert waits == [module.Controller.WARM_DELAY] and not files.calls and files.shared is None
+
+
+@pytest.mark.parametrize("times, expected", [([None, None], None), ([None, 1.25], 1.25), ([0.0], 0.0)])
+def test_missing_time_is_never_the_start_of_the_movie(controller, kodi, monkeypatch, times, expected):
+    module, c, files, sent = controller
+    kodi.settings.update(engine_mode="external", frame_source="file")
+    monkeypatch.setattr(module, "kodi_address", lambda url: "127.0.0.1")
+    monkeypatch.setattr(module, "playback_position", lambda: times.pop(0))
+    c._request_from_file()
+    if expected is None:
+        assert not sent and files.shared is None and c.told
+    else:
+        assert sent[-1][2]["playback"]["position"] == expected
+
+
+def test_press_before_warmup_also_closes_at_stop(controller, kodi, monkeypatch):
+    module, c, files, sent = controller
+    kodi.settings.update(frame_source="file", engine_mode="external", api_token="test", backend_url="http://srv")
+    monkeypatch.setattr(module, "kodi_address", lambda _: "127.0.0.1")
+    closed = []
+    monkeypatch.setattr(c, "_send_close", lambda url, *_: closed.append(url))
+    monkeypatch.setattr(c, "_thread", lambda f, name: f())
+    c._request_from_file()
+    c.stop()
+    assert closed == [sent[-1][2]["video_url"]]

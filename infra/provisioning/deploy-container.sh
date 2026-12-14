@@ -22,14 +22,14 @@ pct exec "$CTID" -- sh -c 'set -e; install -m 0644 /opt/xray/infra/config/xray.e
 pct exec "$CTID" -- sh -c 'set -e; /opt/xray/infra/provisioning/install-models.sh /var/lib/xray/models && chown -R xray:xray /var/lib/xray'
 # All three units, the firewall too (review #19: it was enabled but never installed). Every
 # multi-step command stops at its first failure, so a failed step fails the deployment.
-pct exec "$CTID" -- sh -c 'set -e; for unit in xray-firewall xray-api xray-worker; do install -m 0644 /opt/xray/infra/systemd/$unit.service /etc/systemd/system/$unit.service; done'
+pct exec "$CTID" -- sh -c 'set -e; for unit in xray-firewall xray-api; do install -m 0644 /opt/xray/infra/systemd/$unit.service /etc/systemd/system/$unit.service; done'
 pct exec "$CTID" -- sh -c 'set -e
 install -m 0644 /opt/xray/infra/config/nftables.conf /etc/nftables.conf
 systemctl enable --now nftables
 systemctl daemon-reload
-systemctl enable --now xray-firewall.service xray-api.service xray-worker.service
+systemctl enable --now xray-firewall.service xray-api.service
 if [ -f /var/lib/xray/xray.db ]; then chmod 0640 /var/lib/xray/xray.db; fi'
 
-pct exec "$CTID" -- sh -c 'set -e; systemctl is-active xray-firewall.service; systemctl is-active xray-api.service; systemctl is-active xray-worker.service; findmnt /media; findmnt -no OPTIONS /media | tr "," "\n" | grep -qx ro; set -a; . /etc/xray/xray.env; set +a; runuser -u xray -- /opt/xray/.venv/bin/xrayctl doctor'
+pct exec "$CTID" -- sh -c 'set -e; systemctl is-active xray-firewall.service; systemctl is-active xray-api.service; findmnt /media; findmnt -no OPTIONS /media | tr "," "\n" | grep -qx ro; set -a; . /etc/xray/xray.env; set +a; runuser -u xray -- /opt/xray/.venv/bin/xrayctl doctor'
 echo "Deployment complete in CT $CTID"
 echo "Read the Kodi token locally with: pct exec $CTID -- sed -n 's/^XRAY_API_TOKEN=//p' /etc/xray/xray.env"

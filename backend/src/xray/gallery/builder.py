@@ -144,14 +144,14 @@ class GalleryBuilder:
                 int(job["person_id"]), self.recognizer.model_id, self.recognizer.model_version
             )
             if existing >= wanted:
-                self.database.finish_gallery_job(int(job["id"]))
+                self.database.finish_gallery_job(int(job["id"]), claim=job)
                 return True
             # Most people have fewer than `wanted` photos on TMDb, so they never "fill up": without
             # this, every episode of a show asked TMDb again for every one of them.
             if existing and self.database.person_checked_since(
                 int(job["person_id"]), int(job["id"]), time.time() - self.RECHECK_AFTER
             ):
-                self.database.finish_gallery_job(int(job["id"]))
+                self.database.finish_gallery_job(int(job["id"]), claim=job)
                 return True
             urls = list(dict.fromkeys(json.loads(job["urls_json"])))
             identifiers = self.database.person_external_ids(int(job["person_id"]))
@@ -183,17 +183,18 @@ class GalleryBuilder:
                     self.recognizer.model_version,
                     url,
                     quality,
+                    claim=job,
                 )
                 if not person.get("portrait_path"):
                     with self._cpu:
-                        self._store_portrait(int(job["person_id"]), person["external_id"], image)
+                        self._store_portrait(job, person["external_id"], image)
                     person["portrait_path"] = "stored"
                 successes += 1
             if existing + successes == 0:
                 raise RuntimeError(failures[0] if failures else "no valid reference faces were available")
-            self.database.finish_gallery_job(int(job["id"]))
+            self.database.finish_gallery_job(int(job["id"]), claim=job)
         except Exception as exc:
-            self.database.finish_gallery_job(int(job["id"]), str(exc))
+            self.database.finish_gallery_job(int(job["id"]), str(exc), claim=job)
 
     def _download_batches(self, urls, remaining, failures):
         """Yield (url, image) in order, downloading as many images at once as
@@ -330,7 +331,7 @@ class GalleryBuilder:
         quality = min(1.0, best.detector_confidence * min(1.0, area_ratio / 0.08))
         return best, quality, inference_image
 
-    def _store_portrait(self, person_id: int, external_id: str, image: np.ndarray) -> None:
+    def _store_portrait(self, job, external_id: str, image: np.ndarray) -> None:
         import cv2
 
         safe_name = "".join(character if character.isalnum() else "_" for character in external_id)
@@ -340,7 +341,7 @@ class GalleryBuilder:
         cv2.imwrite(str(target), shrink(image, self.settings.database.portrait_width),
                     [cv2.IMWRITE_JPEG_QUALITY, 85])
         target.chmod(0o640)
-        self.database.set_portrait(person_id, target)
+        self.database.set_portrait(int(job["person_id"]), target, claim=job)
 
 
 def shrink(image: np.ndarray, width: int) -> np.ndarray:

@@ -4,6 +4,22 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.2.1, engine 21, Windows server 11
+
+- **Internal engine.** The progress bar follows the download, verification, unpacking and
+  installation. It reaches 100% once the engine is in place. There is no Cancel button to
+  mistake for OK. The previous engine stays in place if the download fails validation.
+- **Video file.** Two pauses a fraction of a second apart could show the same saved result.
+  The engine now checks the exact time before reusing a result and rejects a frame if it
+  cannot confirm that the frame covers the pause time.
+- **First press.** If the guest cast arrives after the first face matches, X-Ray can finish
+  matching the same picture without another press. Choose Show Now to see the results so far.
+- **Playback.** A press can share work already underway to open the video. Stopping a video
+  or switching episodes discards late results. A cache size check no longer wakes an idle
+  home server on its own.
+- **Cast photos.** If a title leaves the cache while photos are being collected, a late
+  result can no longer overwrite a new job. The Windows server includes engine 21.
+
 ## Add-on 1.2.0, engine 20, Windows server 10
 
 - **No RAM while nothing plays, on every engine.** The internal engine (LibreELEC, Linux and Windows

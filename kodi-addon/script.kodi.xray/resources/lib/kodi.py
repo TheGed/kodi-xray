@@ -132,15 +132,16 @@ def current_media(include_file=True):
 
 # No xbmc.Player() objects: one made per call can crash Kodi (see engine.MONITOR).
 def playback_position():
+    """Seconds or None. A failed time lookup must never select frame zero."""
     player_id = active_video_player_id()
     if player_id is None:
-        return 0.0
+        return None
     try:
         time_ = json_rpc("Player.GetProperties", {"playerid": player_id, "properties": ["time"]})["time"]
         return max(0.0, time_["hours"] * 3600 + time_["minutes"] * 60 + time_["seconds"]
                    + time_["milliseconds"] / 1000.0)
     except (KeyError, TypeError, ValueError, RuntimeError):
-        return 0.0
+        return None
 
 
 def play_pause(play):

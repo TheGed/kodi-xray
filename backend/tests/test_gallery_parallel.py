@@ -32,10 +32,10 @@ class FakeDb:
     def embedding_sources(self, *_a):
         return set()
 
-    def add_embedding(self, _pid, _vector, _mid, _mv, url, _quality):
+    def add_embedding(self, _pid, _vector, _mid, _mv, url, _quality, *, claim):
         self.added.append(url)
 
-    def finish_gallery_job(self, job_id, error=None):
+    def finish_gallery_job(self, job_id, error=None, *, claim):
         self.finished = (job_id, error)
 
 
@@ -138,7 +138,7 @@ class QueueDb(FakeDb):
         with self.lock:
             next(j for j in self.jobs if j["id"] == job_id)["state"] = "queued"
 
-    def finish_gallery_job(self, job_id, error=None):
+    def finish_gallery_job(self, job_id, error=None, *, claim):
         with self.lock:
             next(j for j in self.jobs if j["id"] == job_id)["state"] = "done"
             self.done.append((job_id, error))

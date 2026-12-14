@@ -6,7 +6,6 @@ import hmac
 import json
 import logging
 import shutil
-import threading
 import time
 import uuid
 from functools import lru_cache
@@ -300,9 +299,7 @@ async def video_open(request: VideoOpenRequest) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     services()  # the video reader's limits are set
-    threading.Thread(target=open_video, args=(request.video_url, request.position),
-                     name="video-open", daemon=True).start()
-    return {"opening": True}
+    return {"opening": open_video(request.video_url, request.position, background=True)}
 
 
 @app.post("/api/v1/video/close", dependencies=[Depends(require_auth)])

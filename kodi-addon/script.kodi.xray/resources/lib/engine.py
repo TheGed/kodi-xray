@@ -607,7 +607,12 @@ def _download_engine(progress, force, lock, before_swap=None):
             return "error", "No engine has been published for this device yet. Choose External engine (your home server), or try again later."
         tag, url, sha_url = found
         current = installed_version()
-        if current == tag and not force and os.path.isfile(default_engine_path()):
+        # 1.2.1: a platform archive may lag a release, especially on local test builds.
+        offered = int(tag.split("engine-v", 1)[1])
+        installed = engine_version_number()
+        if installed > offered and not force:
+            return "current", "Keeping the newer installed face engine ({}).".format(current)
+        if installed == offered and not force and os.path.isfile(default_engine_path()):
             return "current", "The face engine is up to date ({}).".format(tag)
         with urllib.request.urlopen(sha_url, timeout=30) as response:
             expected = response.read().decode("utf-8").split()[0].lower()
@@ -633,16 +638,23 @@ def _download_engine(progress, force, lock, before_swap=None):
                             pass
                     done += len(chunk)
                     # Asked on every chunk, also when the size is unknown (no Content-Length).
-                    if progress and progress(done * 100 // total if total else 0):
+                    # 1.2.1 (owner): network bytes are only the first part of installation.
+                    if progress and progress(min(75, done * 75 // total) if total else 0):
                         raise _Cancelled()
                     if STOP.is_set() or monitor.abortRequested():
                         raise _Cancelled()
+        def checkpoint(percent):
+            if STOP.is_set() or monitor.abortRequested() or (progress and progress(percent)):
+                raise _Cancelled()
+
+        checkpoint(76)
         if digest.hexdigest() != expected:
             raise RuntimeError("checksum mismatch")
         shutil.rmtree(staging, ignore_errors=True)
         os.makedirs(staging)
         with tarfile.open(tmp.name) as archive:
-            for member in archive.getmembers():
+            members = archive.getmembers()
+            for member in members:
                 # Also the Windows forms (C:, \\, \): Kodi's Python can predate tarfile's filters.
                 if _unsafe_name(member.name) or (member.issym() and ("\\" in member.linkname
                                                                      or ":" in member.linkname)):
@@ -658,13 +670,28 @@ def _download_engine(progress, force, lock, before_swap=None):
                     continue
                 if member.islnk() or not (member.isfile() or member.isdir()):
                     raise RuntimeError("unsafe archive (hard links or special files)")
-            archive.extractall(staging)
+            # Keep extractall's directory and link handling. Count bytes only after
+            # tarfile has actually extracted the preceding member.
+            def unpacking():
+                size = sum(member.size for member in members) or 1
+                written = 0
+                checkpoint(80)
+                for member in members:
+                    yield member
+                    written += member.size
+                    checkpoint(80 + written * 16 // size)
+
+            archive.extractall(staging, members=unpacking())
         new = os.path.join(staging, "xray-engine")
         if not os.path.isdir(new):
             raise RuntimeError("the archive has no xray-engine folder")
+        binary = os.path.join(new, os.path.basename(default_engine_path()))
+        if os.path.islink(new) or os.path.islink(binary) or not os.path.isfile(binary) or not os.path.getsize(binary):
+            raise RuntimeError("the archive has no usable face engine for this device")
         # Only now, with the new build unpacked and checked: Windows can't swap the folder of a
         # running engine. The service starts one again at once, the new one or (the swap failed)
         # the old one: on Windows there is no engine until then.
+        checkpoint(98)
         if before_swap is not None and os.name == "nt" and not before_swap():
             raise _Cancelled()
         ended = _release_live_engine()
