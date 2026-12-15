@@ -43,16 +43,36 @@ public final class Snapshot implements Runnable, PixelCopy.OnPixelCopyFinishedLi
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         }
-        p.expired = true;
-        p.ui.removeCallbacks(p);
+        p.abandon();
         return -3;
     }
 
+    private void abandon() {
+        Bitmap discard = null;
+        synchronized (this) {
+            expired = true;
+            // A pending PixelCopy still owns its target. Reclaim only a result
+            // the callback already handed off, even if the wait lost the race.
+            if (result == 0) {
+                discard = image;
+                image = null;
+            }
+        }
+        ui.removeCallbacks(this);
+        if (discard != null) discard.recycle();
+    }
+
     private void finish(int code) {
-        result = code;
-        if (image != null) image.recycle();
-        image = null;
+        Bitmap discard = null;
+        synchronized (this) {
+            result = code;
+            if (code != 0 || expired) {
+                discard = image;
+                image = null;
+            }
+        }
         target = null;
+        if (discard != null) discard.recycle();
         done.countDown();
     }
 
@@ -100,12 +120,7 @@ public final class Snapshot implements Runnable, PixelCopy.OnPixelCopyFinishedLi
         } catch (RuntimeException e) {
             code = -14;
         } finally {
-            if (code == 0 && !expired) {
-                result = 0;
-                done.countDown();
-            } else {
-                finish(-13);
-            }
+            finish(code);
         }
     }
 }

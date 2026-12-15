@@ -1,0 +1,8 @@
+# Only the runtime sources and pinned dependency installer belong in this image.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!backend/src/xray/**/*.py
+!infra/deps/install_wheels.py
+!infra/deps/wheels.txt

@@ -130,12 +130,10 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
 
 
 def load_bgr(path: Path) -> np.ndarray:
-    import cv2
-
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
-    if image is None:
-        raise RuntimeError(f"unable to decode frame {path.name}")
-    return image
+    try:
+        return decode_bgr(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"unable to decode frame {path.name}") from exc
 
 
 
@@ -144,7 +142,7 @@ def decode_bgr(data: bytes) -> np.ndarray:
     import cv2
 
     buffer = np.frombuffer(data, dtype=np.uint8)
-    image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    image = cv2.imdecode(buffer, cv2.IMREAD_COLOR) if buffer.size else None
     if image is None or image.size == 0:
         raise ValueError("uploaded frame is not a decodable PNG or JPEG image")
     return image

@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from test_service import kodi, service  # noqa: F401  (fixtures)
+from test_service import feed, kodi, service  # noqa: F401  (fixtures)
 
 
 class VfsFile:
@@ -243,6 +243,26 @@ def test_video_file_asks_the_engine_to_read_the_file(controller, kodi):
     assert "file" not in payload["media"]  # the path (it can hold a password) never leaves Kodi
 
 
+def test_video_file_debug_timing_keeps_press_time_when_dock_reopens(controller, kodi, monkeypatch):
+    module, c, _files, sent = controller
+    kodi.settings.update(frame_source="file", debug_logging="true")
+    kodi.true |= {"VideoPlayer.IsFullscreen", "Player.Paused"}
+    clock, logs = [100.0], []
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(module.xbmc, "log", lambda message, *_: logs.append(message))
+    monkeypatch.setattr(c, "_request_scene", c._request_from_file)
+    c.manual_trigger()
+    clock[0] += 0.25
+    c.tick()
+    assert sent[-1][1] == "/api/v1/xray/video"
+    clock[0] += 0.5
+    feed(c, ("xray", c.generation, {"people": []}, None))
+    summary, = [line for line in logs if "final stages" in line]
+    assert summary.startswith("Kodi X-Ray: file final stages (ms), prepare=250.0, capture=0.0, ")
+    assert "Kodi X-Ray: file final panel 750 ms, people=0, analyses=1" in logs
+
+
 def test_video_file_on_a_server_uses_this_device_address(controller, kodi, monkeypatch):
     module, c, files, sent = controller
     kodi.settings.update(engine_mode="external", frame_source="file",
@@ -250,6 +270,10 @@ def test_video_file_on_a_server_uses_this_device_address(controller, kodi, monke
     monkeypatch.setattr(module, "kodi_address", lambda url: "192.168.1.200")
     module.Controller._request_scene(c)
     assert files.shared == "smb://nas/films/Dune.mkv"
+    assert [(kind, path) for kind, path, _ in sent] == [
+        ("session", "/api/v1/session/start"), ("xray", "/api/v1/xray/video"),
+    ]
+    assert sent[0][2]["media"] == {"media_type": "movie", "title": "Dune"}
     assert sent[-1][2]["video_url"] == "http://192.168.1.200:40123/token/video"
 
 
@@ -275,6 +299,7 @@ def test_an_old_engine_says_so_instead_of_falling_back(controller, kodi, monkeyp
 def test_session_start_never_sends_the_file_path(controller, kodi):
     module, c, _files, sent = controller
     kodi.settings.update(engine_mode="internal", frame_source="file")
+    c.engine_live = True
     c.session_start()
     assert sent and "file" not in sent[-1][2]["media"]
 
@@ -724,8 +749,10 @@ def test_manual_screen_and_old_profiles_never_fall_back(automatic, kodi, monkeyp
 
 
 @pytest.mark.parametrize("event", ["pause", "resume", "stop", "seek", "back", "timeout"])
-def test_late_pause_belongs_to_one_press(automatic, kodi, monkeypatch, event):
+@pytest.mark.parametrize("source", ["auto", "screen"])
+def test_late_pause_belongs_to_one_press(automatic, kodi, monkeypatch, event, source):
     module, c, files, sent = automatic
+    kodi.settings["frame_source"] = source
     kodi.true.add("VideoPlayer.IsFullscreen")
     kodi.true.discard("Player.Paused")
     monkeypatch.setattr(module, "play_pause", lambda _: None)

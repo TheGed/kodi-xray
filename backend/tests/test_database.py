@@ -46,6 +46,32 @@ def test_detection_persistence_and_invalidation(tmp_path):
     assert database.stats()["detections"] == 0
 
 
+def test_gallery_and_cast_preserve_complete_character_names(tmp_path):
+    media = tmp_path / "movie.mkv"
+    media.touch()
+    database = Database(tmp_path / "xray.db")
+    database.initialize()
+    media_id = database.upsert_media("key", media, 120.0, {})
+    first = database.upsert_person("tmdb:1", "Actor")
+    second = database.upsert_person("tmdb:2", "Uncredited character")
+    database.set_roles(media_id, second, [])
+    database.set_roles(media_id, first, ["Zulu", "Dr. Henry Jones, Jr.", "Alpha", "Alpha"])
+    database.set_roles(media_id, first, ["Series, role"], series=True)
+    for person_id in (first, second):
+        database.add_embedding(person_id, np.array([1.0]), "model", "1", "fixture", 1.0)
+
+    roles = ["Alpha", "Dr. Henry Jones, Jr.", "Zulu"]
+    series_roles = ["Alpha", "Dr. Henry Jones, Jr.", "Series, role", "Zulu"]
+    cast = database.media_cast("key")
+    assert [(p["id"], p["roles"]) for p in cast] == [("tmdb:2", []), ("tmdb:1", roles)]
+    series = database.media_cast("key", series=True)
+    assert [(p["id"], p["roles"], p["in_episode"]) for p in series] == [
+        ("tmdb:2", [], True), ("tmdb:1", series_roles, True),
+    ]
+    gallery = database.gallery_for_media(media_id, "model", "1")
+    assert {p["external_id"]: p["roles"] for p in gallery} == {"tmdb:1": series_roles, "tmdb:2": []}
+
+
 def test_changed_gallery_urls_requeue_completed_job(tmp_path):
     media = tmp_path / "episode.mkv"
     media.write_bytes(b"not-real-video")
@@ -175,6 +201,9 @@ def test_short_of_space_clears_the_oldest_and_goes_on_saving(tmp_path, monkeypat
     shared = database.upsert_person("tmdb:shared", "Shared")
     database.set_roles(ids["old"], shared, ["Role"])
     database.set_roles(ids["new"], shared, ["Role"])
+    collided = database.upsert_person("kodi:old-actor", "Legacy actor")
+    database.set_roles(ids["old"], collided, ["Legacy role"])
+    database.set_portrait(collided, tmp_path / "new.jpg")
     database.put_analysis(ids["new"], 1.0, 2, "model", {"people": [], "unknown_faces": 2}, 9.0)
 
     with database.connect() as connection:

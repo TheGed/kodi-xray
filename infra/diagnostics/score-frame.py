@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -33,7 +34,7 @@ def main() -> None:
     gallery = database.gallery_for_media(
         int(row["id"]), recognizer.model_id, recognizer.model_version
     )
-    image = load_bgr(args.image)
+    image = load_bgr(Path(args.image))
     detections = []
     for face in recognizer.detect(image):
         vector = recognizer.embed(recognizer.align(image, face))

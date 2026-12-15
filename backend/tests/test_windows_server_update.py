@@ -196,3 +196,91 @@ function Invoke-WebRequest { throw "Unexpected download" }
         assert "confirm prompt" in result.stdout
         assert "Not updated." in result.stdout
         assert "close prompt" in result.stdout
+
+
+@pytest.mark.parametrize("action,marker", [("start", "show-info"), ("update", "update-server")])
+@pytest.mark.parametrize("data_exists,parent_transcript", [(False, False), (False, True), (True, True)])
+def test_actions_stop_only_their_own_transcript(tmp_path, action, marker, data_exists, parent_transcript):
+    source = (SERVER / "server.ps1").read_text(encoding="utf-8")
+    admin_start = source.index("$admin =")
+    dispatch = source.index('if ($Action -eq "preflight") {\n  try')
+    params = source[:admin_start]
+    stubs = r'''
+$data = Join-Path $PSScriptRoot "data"
+$envFile = Join-Path $data "server.env"
+function Read-Saved { @{} }
+function Hide-TokenInLog {}
+function Enable-ScheduledTask {}
+function Start-ScheduledTask {}
+function Wait-Ready { $true }
+function Show-Info { Write-Host "show-info" }
+function Update-Server { Write-Host "update-server" }
+function Read-Host {}
+'''
+    script = tmp_path / "server.ps1"
+    script.write_text(params + stubs + source[dispatch:], encoding="utf-8")
+    if data_exists:
+        (tmp_path / "data").mkdir()
+    wrapper = tmp_path / "wrapper.ps1"
+    wrapper.write_text(r'''
+param($Action, [switch]$ParentTranscript)
+$ErrorActionPreference = "Stop"
+if ($ParentTranscript) { Start-Transcript -Path (Join-Path $PSScriptRoot "parent.log") | Out-Null }
+& (Join-Path $PSScriptRoot "server.ps1") $Action
+$childCode = $LASTEXITCODE
+if ($ParentTranscript) {
+  Write-Host "parent after dispatch"
+  Stop-Transcript | Out-Null
+}
+exit $childCode
+''', encoding="utf-8")
+    args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", str(wrapper), action]
+    if parent_transcript:
+        args.append("-ParentTranscript")
+    result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert marker in result.stdout.splitlines()
+    control_log = tmp_path / "data" / "control.log"
+    assert control_log.exists() == data_exists
+    if data_exists:
+        control_text = control_log.read_text(encoding="utf-8-sig")
+        assert marker not in control_text
+        assert "parent after dispatch" not in control_text
+    if parent_transcript:
+        assert "parent after dispatch" in (tmp_path / "parent.log").read_text(encoding="utf-8-sig")
+
+
+def test_update_aborts_if_download_folder_acl_cannot_be_set(tmp_path):
+    source = (SERVER / "server.ps1").read_text(encoding="utf-8")
+    bootstrap = source[source.index("if ($PSEdition"):source.index("$admin =")]
+    version = source[source.index("function ConvertTo-Version"):source.index("function Get-InstalledVersion")]
+    update = source[source.index("function Update-Server"):source.index("function Remove-Server")]
+    script = tmp_path / "test-update-acl.ps1"
+    script.write_text(bootstrap + version + update + r"""
+$env:TEMP = $PSScriptRoot
+$Quiet = $true
+function Get-InstalledVersion { "14" }
+function Invoke-RestMethod($Uri, $TimeoutSec) {
+  if ($Uri -notlike "*/releases/latest") { throw "Unexpected checksum request" }
+  @{tag_name="server-v15"; assets=@(
+    @{name="KodiXRayServerSetup.exe"; browser_download_url="fixture:installer"},
+    @{name="KodiXRayServerSetup.exe.sha256"; browser_download_url="fixture:checksum"})}
+}
+function icacls { $script:LASTEXITCODE = 5 }
+function Invoke-WebRequest { throw "Reached download" }
+function Start-Process { throw "Reached Setup" }
+try {
+  Update-Server
+  throw "Update unexpectedly succeeded"
+} catch {
+  if ($_.Exception.Message -ne "Could not protect the update folder.") { throw }
+}
+if (Get-ChildItem -LiteralPath $PSScriptRoot -Directory) { throw "Update folder was left behind" }
+""", encoding="utf-8")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Downloading..." not in result.stdout

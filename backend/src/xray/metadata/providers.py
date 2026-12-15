@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
+from threading import local
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -193,6 +196,36 @@ class TmdbMetadataProvider(MetadataProvider):
     def __init__(self, settings: Settings):
         self.settings = settings
         self.token = settings.tmdb_token.get_secret_value() if settings.tmdb_token else None
+        self._cast_http = local()
+
+    @staticmethod
+    def _new_client(base_url: str, headers: dict[str, str]) -> httpx.Client:
+        return httpx.Client(base_url=base_url, headers=headers, timeout=8)
+
+    @contextmanager
+    def _cast_http_scope(self) -> Iterator[None]:
+        # This synchronous call owns its client, even when the provider is shared by threads.
+        previous = getattr(self._cast_http, "client_for", None)
+        with ExitStack() as stack:
+            client: httpx.Client | None = None
+            config: tuple[str, dict[str, str]] | None = None
+
+            def client_for(base_url: str, headers: dict[str, str]) -> AbstractContextManager[httpx.Client]:
+                nonlocal client, config
+                if client is None:
+                    client = stack.enter_context(self._new_client(base_url, headers))
+                    config = base_url, headers
+                if config != (base_url, headers):
+                    return self._new_client(base_url, headers)
+                # Each request used to start with an empty cookie jar.
+                client.cookies.clear()
+                return nullcontext(client)
+
+            self._cast_http.client_for = client_for
+            try:
+                yield
+            finally:
+                self._cast_http.client_for = previous
 
     def resolve_media(self, media: MediaPayload) -> dict[str, Any]:
         return media.model_dump(exclude={"cast"})
@@ -232,48 +265,70 @@ class TmdbMetadataProvider(MetadataProvider):
         return ordered[: self.MAX_CREW]
 
     def _credits(self, media: MediaPayload) -> dict[str, Any]:
-        cache_key = (
-            media.media_type, tuple(sorted(media.unique_ids.items())),
-            tuple(sorted(media.show_unique_ids.items())), media.season, media.episode,
-            media.show, media.title,
-        )
-        cache = self.__dict__.setdefault("_credits_cache", {})
-        if cache_key in cache:
-            return cache[cache_key]
-        data = self._fetch_credits(media)
-        if len(cache) > 64:
-            cache.clear()
-        cache[cache_key] = data
-        return data
-
-    def _fetch_credits(self, media: MediaPayload) -> dict[str, Any]:
         if not self.token:
             return {}
         identity = episode_identity(media)
         # Kodi's episode uniqueid is the episode ID, not its parent show's ID.
         # Keep the namespaces separate; old clients can still resolve by title.
+        imdb_id = None
         if media.media_type == "episode" or identity is not None:
-            tmdb_id = media.show_unique_ids.get("tmdb") or self._search_tv_id(identity)
+            tmdb_id = media.show_unique_ids.get("tmdb")
         else:
-            tmdb_id = media.unique_ids.get("tmdb") or self._find_movie_by_imdb(media.unique_ids.get("imdb"))
-        if not tmdb_id:
-            return {}
+            tmdb_id = media.unique_ids.get("tmdb")
+            if not tmdb_id:
+                imdb_id = media.unique_ids.get("imdb")
+        search = None
         if identity and identity.season is not None and identity.episode is not None:
-            path = f"/tv/{tmdb_id}/season/{identity.season}/episode/{identity.episode}/credits"
+            path = f"/tv/{{}}/season/{identity.season}/episode/{identity.episode}/credits"
+            if not tmdb_id:
+                search = identity
         else:
             media_kind = "tv" if media.media_type == "episode" else "movie"
-            path = f"/{media_kind}/{tmdb_id}/credits"
-        return self._get(path)
+            path = f"/{media_kind}/{{}}/credits"
+        if not (tmdb_id or imdb_id or search):
+            return {}
 
-    def _people_from_cast(self, cast: list[dict[str, Any]]) -> list[PersonMetadata]:
+        # Cache the requested endpoint and lookup identity. A search title can come from the
+        # playing file, so keep only the digest of these inputs in the cache.
+        cache_key = hashlib.sha256(repr((path, tmdb_id, imdb_id, search)).encode()).digest()
+        cache = self.__dict__.setdefault("_credits_cache", {})
+        if cache_key in cache:
+            return cache[cache_key]
+        data = self._fetch_credits(path, tmdb_id, imdb_id, search)
+        if len(cache) > 64:
+            cache.clear()
+        cache[cache_key] = data
+        return data
+
+    def _fetch_credits(
+        self, path: str, tmdb_id: str | None, imdb_id: str | None, search: EpisodeIdentity | None,
+    ) -> dict[str, Any]:
+        if search:
+            resolved_id = self._search_tv_id(search)
+        else:
+            resolved_id = tmdb_id or self._find_movie_by_imdb(imdb_id)
+        return self._get(path.format(resolved_id)) if resolved_id else {}
+
+    def _people_from_cast(self, cast: list[Any]) -> list[PersonMetadata]:
         people: list[PersonMetadata] = []
         seen: set[int] = set()
         for item in cast:
+            if not isinstance(item, dict):
+                continue
             person_id = item.get("id")
             if not person_id or person_id in seen:
                 continue
             seen.add(person_id)
-            role = item.get("character") or item.get("roles", [{}])[0].get("character")
+            role = item.get("character")
+            if not isinstance(role, str) or not role:
+                role = None
+                roles = item.get("roles")
+                if isinstance(roles, list):
+                    for entry in roles:
+                        character = entry.get("character") if isinstance(entry, dict) else None
+                        if isinstance(character, str) and character:
+                            role = character
+                            break
             images = []
             if item.get("profile_path"):
                 images.append(self.settings.metadata.tmdb_image_base_url + item["profile_path"])
@@ -298,12 +353,23 @@ class TmdbMetadataProvider(MetadataProvider):
     def series_cast_by_episodes(self, show_id: str) -> list[PersonMetadata]:
         """The show's whole cast, most episodes first (TMDb order breaks ties)."""
         cast = self._get(f"/tv/{show_id}/aggregate_credits").get("cast", [])
-        ranked = sorted(enumerate(cast), key=lambda item: (-int(item[1].get("total_episode_count") or 0), item[0]))
-        return self._people_from_cast([item for _, item in ranked])
+        ranked = sorted(
+            (item for item in cast if isinstance(item, dict)),
+            key=lambda item: -int(item.get("total_episode_count") or 0),
+        )
+        return self._people_from_cast(ranked)
+
+    @staticmethod
+    def _tmdb_person_id(person_id: str) -> str | None:
+        namespace, _, value = person_id.partition(":")
+        return value if namespace == "tmdb" and value.isascii() and value.isdigit() else None
 
     @lru_cache(maxsize=512)
     def person_aliases(self, person_id: str) -> tuple[str, ...]:
-        payload = self._get(f"/person/{person_id.split(':', 1)[1]}")
+        tmdb_id = self._tmdb_person_id(person_id)
+        if not tmdb_id:
+            return ()
+        payload = self._get(f"/person/{tmdb_id}")
         return tuple(payload.get("also_known_as", []))
 
     def _find_movie_by_imdb(self, imdb_id: str | None) -> int | None:
@@ -337,9 +403,10 @@ class TmdbMetadataProvider(MetadataProvider):
         return int(candidates[0]["id"]) if candidates and candidates[0].get("id") else None
 
     def get_person_images(self, person_id: str) -> list[str]:
-        if not self.token or not person_id.startswith("tmdb:"):
+        tmdb_id = self._tmdb_person_id(person_id)
+        if not self.token or not tmdb_id:
             return []
-        payload = self._get(f"/person/{person_id.split(':', 1)[1]}/images")
+        payload = self._get(f"/person/{tmdb_id}/images")
         profiles = sorted(payload.get("profiles", []), key=lambda item: item.get("vote_average", 0), reverse=True)
         return [
             self.settings.metadata.tmdb_image_base_url + item["file_path"]
@@ -360,10 +427,13 @@ class TmdbMetadataProvider(MetadataProvider):
         `exclude` holds "movie:<id>" / "tv:<id>" (the title being watched). None without TMDb."""
         if not self.token:
             return None
-        tmdb_id = person_id.split(":", 1)[1] if person_id and person_id.startswith("tmdb:") else None
+        tmdb_id = self._tmdb_person_id(person_id) if person_id else None
+        if person_id and person_id.startswith("tmdb:") and not tmdb_id:
+            return None
         if not tmdb_id and name:
             found = self._get("/search/person", {"query": name, "include_adult": "false"}).get("results") or []
-            tmdb_id = str(found[0]["id"]) if found and found[0].get("id") else None
+            if found and isinstance(found[0], dict):
+                tmdb_id = self._tmdb_person_id(f"tmdb:{found[0].get('id')}")
         if not tmdb_id:
             return None
         cache = self.__dict__.setdefault("_person_cache", {})
@@ -429,7 +499,8 @@ class TmdbMetadataProvider(MetadataProvider):
         else:
             # Long "API Read Access Token": sent as a bearer token.
             headers = {"Authorization": f"Bearer {token}"}
-        with httpx.Client(base_url=self.settings.metadata.tmdb_base_url, headers=headers, timeout=8) as client:
+        client_for = getattr(self.__dict__.get("_cast_http"), "client_for", None) or self._new_client
+        with client_for(self.settings.metadata.tmdb_base_url, headers) as client:
             response = client.get(path, params=query)
             try:
                 response.raise_for_status()
@@ -636,41 +707,46 @@ class CompositeMetadataProvider(MetadataProvider):
             crew = []
         if crew:
             return crew
+        return self.kodi_crew(media)
+
+    @staticmethod
+    def kodi_crew(media: MediaPayload) -> list[dict[str, Any]]:
         # Fall back to the names Kodi knows; the add-on opens POV by name then.
         fallback = [{"id": None, "name": name, "job": "Director"} for name in media.director]
         fallback += [{"id": None, "name": name, "job": "Writer"} for name in media.writer]
         return fallback[: TmdbMetadataProvider.MAX_CREW]
 
-    def cast_scope(self, media: MediaPayload) -> str:
-        """"film"; "episode" when TMDb has credits for this very episode (we are sure the list is
-        the episode's); "show" when only the show's credits or Kodi's list were found."""
-        identity = episode_identity(media)
-        if media.media_type != "episode" and identity is None:
-            return "film"
-        if identity is None or identity.season is None or identity.episode is None or not self.tmdb.token:
-            return "show"
-        try:
-            data = self.tmdb._credits(media)
-        except httpx.HTTPError:
-            return "show"
-        return "episode" if data.get("cast") or data.get("guest_stars") else "show"
-
-    def series_cast(self, media: MediaPayload) -> list[PersonMetadata]:
-        """Everyone credited anywhere in the series of this episode (TMDb), [] otherwise."""
-        identity = episode_identity(media)
-        if media.media_type != "episode" and identity is None:
+    def series_cast(self, media: MediaPayload) -> list[PersonMetadata] | None:
+        """A failed refresh must not clear the last successful series order."""
+        if media.media_type != "episode" and episode_identity(media) is None:
+            return []
+        if not self.tmdb.token:
             return []
         try:
-            show_id = media.show_unique_ids.get("tmdb") or self.tmdb._search_tv_id(identity)
-            return list(self.tmdb.series_cast_by_episodes(str(show_id))) if show_id and self.tmdb.token else []
+            show_id = media.show_unique_ids.get("tmdb") or self.tmdb._search_tv_id(episode_identity(media))
+            return list(self.tmdb.series_cast_by_episodes(str(show_id))) if show_id else []
         except httpx.HTTPError:
-            return []
+            return None
 
     def get_cast(self, media: MediaPayload) -> list[PersonMetadata]:
+        return self.session_cast(media)[0]
+
+    def session_cast(self, media: MediaPayload) -> tuple[list[PersonMetadata], str, bool]:
+        """Derive membership and scope from one lookup, including on transient failure."""
+        with self.tmdb._cast_http_scope():
+            return self._get_cast(media)
+
+    def _get_cast(self, media: MediaPayload) -> tuple[list[PersonMetadata], str, bool]:
+        identity = episode_identity(media)
+        scope = "show" if media.media_type == "episode" or identity else "film"
+        failed = False
         kodi_cast = self.kodi.get_cast(media)
         try:
             tmdb_cast = self.tmdb.get_cast(media)
+            if tmdb_cast and identity and identity.season is not None and identity.episode is not None:
+                scope = "episode"
         except httpx.HTTPError:
+            failed = True
             tmdb_cast = []
         try:
             tvmaze_cast = self.tvmaze.get_cast(media)
@@ -678,7 +754,7 @@ class CompositeMetadataProvider(MetadataProvider):
             tvmaze_cast = []
         fallback_cast = _merge_cast(tvmaze_cast, kodi_cast)
         if not tmdb_cast:
-            return fallback_cast[: self.max_cast]
+            return fallback_cast[: self.max_cast], scope, failed
 
         references = []
         show_id = media.show_unique_ids.get("tmdb")
@@ -706,7 +782,7 @@ class CompositeMetadataProvider(MetadataProvider):
         ]
         return _merge_cast(
             _merge_cast(tmdb_cast, relevant_references), fallback_cast
-        )[: self.max_cast]
+        )[: self.max_cast], scope, failed
 
     def get_person_images(self, person_id: str) -> list[str]:
         return self.tmdb.get_person_images(person_id)

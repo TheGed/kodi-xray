@@ -171,13 +171,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.3.1** | Through the Kodi X-Ray Repository |
-| Face engine and Docker image | **23** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **14** | **Check for Kodi X-Ray Server Updates** in the Start menu |
+| Kodi add-on | **1.3.2** | Through the Kodi X-Ray Repository |
+| Face engine and Docker image | **24** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **15** | **Check for Kodi X-Ray Server Updates** in the Start menu |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**In 1.3.0**, Screen capture works with MediaCodec (Surface) on supported Android devices. New installs start with Automatic. Engine 23 checks that a saved result belongs to the same screenshot, and Windows server 13 lets you replace a missing TMDb key during setup. [Full changelog](CHANGELOG.md).
+**In 1.3.2** · Engine 24 can prepare the cast faster when you start a TV episode. If the first cast request fails, X-Ray tries again when you press the button. Screen capture waits for Kodi to pause before taking a screenshot. [Full changelog](CHANGELOG.md).
 
 ## Privacy
 

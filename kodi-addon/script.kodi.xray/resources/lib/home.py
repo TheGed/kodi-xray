@@ -87,7 +87,10 @@ def check(addon, server=None):
             return "start_failed", error
         if home.getProperty("XRay.EngineIdle") == "true":
             # 1.2.0: stopped while nothing plays. Its models were checked when it last ran.
-            health = home.getProperty("XRay.EngineModels") != "missing"
+            models = home.getProperty("XRay.EngineModels")
+            if models not in ("ok", "missing"):
+                return "starting", STARTING
+            health = models == "ok"
             if health:
                 return None, "Ready \u00b7 Internal engine (this device). It starts when you play a video."
         else:
@@ -172,7 +175,13 @@ def finish_setup(addon, step):
             # An installed engine that answers without its models is downloaded again, not "up to date".
             install_engine(force=os.path.isfile(default_engine_path()))  # the service restarts it afterwards
     elif step in ("server", "start_failed"):
-        addon.openSettings()
+        _open_settings(addon)
+
+
+def _open_settings(addon):
+    addon.openSettings()
+    if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
+        wait_for_engine_download()  # its dialog first: this list never comes back over it
 
 
 def wait_for_engine_download(start=0.6, step=100):
@@ -206,7 +215,8 @@ def menu_rows(step, status, key, storage, versions):
 
 
 def _internal_config(addon):
-    return tuple(addon.getSetting(key) for key in ("engine_path", "engine_port", "tmdb_token"))
+    return (addon.getSetting("engine_path"), addon.getSetting("engine_port") or "8789",
+            addon.getSetting("tmdb_token"))
 
 
 def _menu_status(wait_for_start, failed=None):
@@ -217,12 +227,20 @@ def _menu_status(wait_for_start, failed=None):
         addon = xbmcaddon.Addon()
         server = external_engine.snapshot(addon.getSetting("backend_url")) if addon.getSetting("engine_mode") == "external" else {}
         step, status = check(addon, server)
+        if step == "starting" and status == STARTING and addon.getSetting("engine_mode") != "external":
+            # Only opening Home requests a fresh check after two inconclusive probes.
+            # Diagnostics stays read-only, and a verified idle engine stays asleep.
+            window = xbmcgui.Window(10000)
+            if window.getProperty("XRay.EngineIdle") == "true" and not window.getProperty("XRay.EngineModels"):
+                window.setProperty("XRay.RestartEngine", "true")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return addon, server, step, status
         # Kodi can return from Settings before the service sees the corrected port.
         if (step == "start_failed" and failed and failed[0] != _internal_config(addon)
                 and failed[1] == xbmcgui.Window(10000).getProperty("XRay.EngineAttempt")):
             step, status = "starting", STARTING
-        remaining = deadline - time.monotonic()
-        if step != "starting" or remaining <= 0:
+        if step != "starting":
             return addon, server, step, status
         if MONITOR.waitForAbort(min(remaining, 0.35)):
             break
@@ -265,9 +283,7 @@ def show():
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
-            addon.openSettings()
-            if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
-                wait_for_engine_download()  # its dialog first: this list never comes back over it
+            _open_settings(addon)
             wait_for_start = True
         elif choice == "storage":
             options = [("clear_data", "Clear saved data ({})".format(maintenance.human(maintenance.size("clear_data"))))]

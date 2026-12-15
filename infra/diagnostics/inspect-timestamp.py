@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -35,11 +36,12 @@ def main() -> None:
         raise SystemExit("matching media was not found")
 
     extractor = FrameExtractor(settings)
-    probe = extractor.probe(media["path"])
-    workspace, frames = extractor.extract(media["path"], args.timestamp, probe)
-    image = load_bgr(frames[1])
+    path = Path(media["path"])
+    probe = extractor.probe(path)
+    workspace, frames = extractor.extract(path, args.timestamp, probe)
     results = []
     try:
+        image = load_bgr(frames[1])
         for threshold in (float(value) for value in args.thresholds.split(",")):
             settings.recognition.detector_threshold = threshold
             recognizer = OpenCvSFaceBackend(settings)

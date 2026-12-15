@@ -226,6 +226,23 @@ def _note(args: argparse.Namespace, text: str) -> None:
         pass
 
 
+def _finish_on_demand_child(child: subprocess.Popen, *, graceful: bool) -> None:
+    # EOF on stdin lets a Windows child stop through its listener watch.
+    try:
+        child.stdin.close()
+    except OSError:
+        pass  # Closing a failed handoff pipe can repeat the write error.
+    if child.poll() is not None:
+        return
+    if not graceful:
+        child.terminate()
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+
+
 def serve_on_demand(args: argparse.Namespace) -> int:
     """The small listener: a few MB while idle, the engine only while it is asked for."""
     listening = socket.create_server((args.listen, args.port), backlog=64)
@@ -242,40 +259,45 @@ def serve_on_demand(args: argparse.Namespace) -> int:
         command = [sys.executable, "-m", "xray.engine"]
     command += [arg for arg in sys.argv[1:]]
     _note(args, "listening on {}:{}; the engine starts at the first request".format(args.listen, args.port))
-    child = None
+    windows = os.name == "nt"
     try:
         while not stopping.is_set():
             readable, _, _ = select.select([listening], [], [], 1.0)
             if not readable:
                 continue
             started = time.monotonic()
-            if os.name == "nt":
-                child = subprocess.Popen(command + ["--inherit-socket", "stdin"], stdin=subprocess.PIPE,
-                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                shared = listening.share(child.pid)
-                child.stdin.write(len(shared).to_bytes(4, "big") + shared)
-                child.stdin.flush()
-            else:
-                os.set_inheritable(listening.fileno(), True)
-                child = subprocess.Popen(command + ["--inherit-socket", str(listening.fileno())],
-                                         stdin=subprocess.PIPE, pass_fds=(listening.fileno(),))
-            _note(args, "a request came: engine started (pid {})".format(child.pid))
-            while child.poll() is None and not stopping.is_set():
-                time.sleep(0.5)
-            if stopping.is_set():
-                break
-            _note(args, "engine stopped after {:.0f} s (exit {})".format(time.monotonic() - started,
-                                                                         child.returncode))
-            if child.returncode != 0 and time.monotonic() - started < 30:
-                stopping.wait(10.0)  # one that fails at start is not restarted in a tight loop
             child = None
-    finally:
-        if child is not None and child.poll() is None:
-            child.terminate()
+            needs_backoff = False
             try:
-                child.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                child.kill()
+                if windows:
+                    child = subprocess.Popen(command + ["--inherit-socket", "stdin"], stdin=subprocess.PIPE,
+                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    shared = listening.share(child.pid)
+                    child.stdin.write(len(shared).to_bytes(4, "big") + shared)
+                    child.stdin.flush()
+                else:
+                    fd = listening.fileno()
+                    os.set_inheritable(fd, True)
+                    child = subprocess.Popen(command + ["--inherit-socket", str(fd)],
+                                             stdin=subprocess.PIPE, pass_fds=(fd,))
+            except OSError as exc:
+                needs_backoff = True
+                _note(args, "engine launch or socket handoff failed: {}".format(exc))
+            else:
+                _note(args, "a request came: engine started (pid {})".format(child.pid))
+                while child.poll() is None and not stopping.is_set():
+                    time.sleep(0.5)
+                if stopping.is_set():
+                    break
+                elapsed = time.monotonic() - started
+                _note(args, "engine stopped after {:.0f} s (exit {})".format(elapsed, child.returncode))
+                needs_backoff = child.returncode != 0 and elapsed < 30
+            finally:
+                if child is not None:
+                    _finish_on_demand_child(child, graceful=windows and not needs_backoff)
+            if needs_backoff:
+                stopping.wait(10.0)  # one that fails at start is not restarted in a tight loop
+    finally:
         listening.close()
     return 0
 

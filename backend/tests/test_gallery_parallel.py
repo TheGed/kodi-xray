@@ -1,10 +1,15 @@
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
+from xray.config.settings import Settings
+from xray.db.store import Database
 from xray.gallery.builder import GalleryBuilder
+from xray.recognition.backend import load_bgr
 
 
 class FakeDb:
@@ -63,41 +68,214 @@ def test_downloads_run_together_and_bad_images_are_skipped():
     assert elapsed < 0.7  # two parallel batches, not six sequential downloads
 
 
-def test_prune_stale_removes_old_titles_orphans_and_shrinks_portraits(tmp_path):
-    import cv2
-    from xray.config.settings import Settings
-    from xray.db.store import Database
-
-    database = Database(tmp_path / "xray.db")
+@pytest.fixture
+def portrait_cache(tmp_path):
+    path = tmp_path / "画像_ğüş" / "xray.db"
+    settings = Settings.model_validate(
+        {"database": {"path": str(path)}, "screen": {"enabled": True}, "api_token": "x" * 32}
+    )
+    database = Database(path)
     database.initialize()
+    return GalleryBuilder(settings, database, None, None)
+
+
+def legacy_portrait(builder, name="古い.jpg"):
+    import cv2
+
+    path = builder.portrait_dir / name
+    path.parent.mkdir(exist_ok=True)
+    ok, encoded = cv2.imencode(".jpg", np.zeros((750, 500, 3), np.uint8))
+    assert ok
+    path.write_bytes(encoded.tobytes())
+    return path
+
+
+def test_prune_stale_removes_old_titles_orphans_and_shrinks_portraits(portrait_cache):
+    builder = portrait_cache
+    database = builder.database
     old = database.upsert_media("old-key", "kodi-screen", 0.0, {"title": "Old"})
     new = database.upsert_media("new-key", "kodi-screen", 0.0, {"title": "New"})
     shared = database.upsert_person("tmdb:1", "Shared Actor")
     only_old = database.upsert_person("tmdb:2", "Old Actor")
+    old_collision = database.upsert_person("kodi:a-b", "Old Legacy Actor")
     database.set_roles(old, shared, ["A"])
     database.set_roles(new, shared, ["A"])
     database.set_roles(old, only_old, ["B"])
-    portrait = tmp_path / "portraits" / "tmdb_2.jpg"
-    portrait.parent.mkdir()
-    cv2.imwrite(str(portrait), np.zeros((750, 500, 3), np.uint8))
+    database.set_roles(old, old_collision, ["C"])
+    portrait = legacy_portrait(builder, "tmdb_2.jpg")
     database.set_portrait(only_old, portrait)
-    big = tmp_path / "portraits" / "tmdb_1.jpg"
-    cv2.imwrite(str(big), np.zeros((750, 500, 3), np.uint8))
+    big = legacy_portrait(builder)
+    database.set_portrait(shared, big)
+    database.set_portrait(old_collision, big)
     with database.connect() as connection:
         connection.execute("UPDATE media SET updated_at=0 WHERE id=?", (old,))
 
-    builder = GalleryBuilder.__new__(GalleryBuilder)
-    builder.settings = Settings.model_validate(
-        {"database": {"path": str(tmp_path / "xray.db")}, "screen": {"enabled": True}, "api_token": "x" * 32}
-    )
-    builder.database = database
-    builder.portrait_dir = tmp_path / "portraits"
     result = builder.maintain()
 
-    assert result["media"] == 1 and result["people"] == 1
+    assert result["media"] == 1 and result["people"] == 2
     assert not portrait.exists()
     assert database.person(shared) is not None and database.person(only_old) is None
-    assert cv2.imread(str(big)).shape[1] == 200 and result["portraits_shrunk"] == 1
+    assert load_bgr(big).shape[1] == 200 and result["portraits_shrunk"] == 1
+
+
+def portrait_claim(database, external_id):
+    media = database.upsert_media(external_id, "kodi-screen", 0, {})
+    person = database.upsert_person(external_id, external_id)
+    database.set_roles(media, person, ["Actor"])
+    database.enqueue_gallery(media, person, ["photo"])
+    job = database.claim_gallery_job()
+    assert job["person_id"] == person
+    return job
+
+
+def test_colliding_legacy_ids_and_stale_claims_keep_their_own_files(portrait_cache):
+    builder = portrait_cache
+    db = builder.database
+    paths = []
+    for external_id, color in [("kodi:a-b", 0), ("kodi:a_b", 255)]:
+        stale = portrait_claim(db, external_id)
+        db.recover_gallery_jobs()
+        current = db.claim_gallery_job()
+        builder._store_portrait(current, np.full((10, 10, 3), color, np.uint8))
+        path = db.portrait(external_id)
+        builder._store_portrait(stale, np.full((10, 10, 3), 128, np.uint8))
+        # A current claim seeing an already-filled row leaves the existing file alone too.
+        builder._store_portrait(current, np.full((10, 10, 3), 128, np.uint8))
+        assert db.portrait(external_id) == path and load_bgr(path).mean() == color
+        db.finish_gallery_job(current["id"], claim=current)
+        paths.append(path)
+
+    assert len(set(paths)) == 2 and sorted(builder.portrait_dir.iterdir()) == sorted(paths)
+
+
+def test_failed_resize_preserves_legacy_jpeg_and_does_not_count_it(portrait_cache, monkeypatch):
+    path = legacy_portrait(portrait_cache)
+    original = path.read_bytes()
+
+    def fail_replace(self, target):
+        assert self.is_file() and target == path
+        raise OSError("simulated replacement failure")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    assert portrait_cache.maintain()["portraits_shrunk"] == 0
+    assert path.read_bytes() == original
+    assert list(path.parent.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("failure", ["encode", "write", "replace", "database"])
+def test_portrait_write_failure_leaves_no_unpublished_file(portrait_cache, monkeypatch, failure):
+    import cv2
+    from xray.gallery import builder as module
+
+    db = portrait_cache.database
+    job = portrait_claim(db, "kodi:actor")
+
+    def fail(*args, **kwargs):
+        raise OSError("simulated storage failure")
+
+    if failure == "encode":
+        monkeypatch.setattr(cv2, "imencode", lambda *_args: (False, None))
+    elif failure == "write":
+        create_temp = module.NamedTemporaryFile
+
+        def short_write(*args, **kwargs):
+            output = create_temp(*args, **kwargs)
+            write = output.write
+            output.write = lambda data: write(data[:10])
+            return output
+
+        monkeypatch.setattr(module, "NamedTemporaryFile", short_write)
+    elif failure == "replace":
+        monkeypatch.setattr(Path, "replace", fail)
+    else:
+        monkeypatch.setattr(db, "set_portrait", fail)
+    with pytest.raises((OSError, RuntimeError)):
+        portrait_cache._store_portrait(job, np.zeros((10, 10, 3), np.uint8))
+    assert db.portrait("kodi:actor") is None
+    assert list(portrait_cache.portrait_dir.iterdir()) == []
+
+
+def test_eviction_after_portrait_write_leaves_no_file(portrait_cache, monkeypatch):
+    db = portrait_cache.database
+    job = portrait_claim(db, "kodi:evicted")
+    set_portrait = db.set_portrait
+
+    def evict_then_set(person_id, path, *, claim):
+        assert path.is_file()
+        with db.connect() as connection:
+            connection.execute("DELETE FROM media WHERE id=?", (job["media_id"],))
+            db._drop_orphans(connection)
+        return set_portrait(person_id, path, claim=claim)
+
+    monkeypatch.setattr(db, "set_portrait", evict_then_set)
+    portrait_cache._store_portrait(job, np.zeros((10, 10, 3), np.uint8))
+    assert db.person(job["person_id"]) is None
+    assert list(portrait_cache.portrait_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+def test_portrait_failure_never_costs_a_match_or_repeats_inference(portrait_cache, monkeypatch, persistent):
+    builder = portrait_cache
+    db = builder.database
+    job = portrait_claim(db, "kodi:actor")
+    image = np.zeros((10, 10, 3), np.uint8)
+    builder.metadata = SimpleNamespace(get_person_images=lambda _id: [])
+    builder.recognizer = SimpleNamespace(ready=True, model_id="m", model_version="1",
+                                        align=lambda img, face: img, embed=lambda img: np.ones(4))
+    builder._download = lambda _url: image
+    builder._select_reference_face = lambda img: ("face", 1.0, img)
+    builder.REST = 0
+
+    attempts, embeddings = [], []
+    replace = Path.replace
+    builder.recognizer.embed = lambda img: embeddings.append(True) or np.ones(4)
+
+    def flaky_replace(path, target):
+        attempts.append(path)
+        if persistent or len(attempts) == 1:
+            raise OSError("simulated replacement failure")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    builder.process(job)
+    assert db.embedding_sources(job["person_id"], "m", "1") == {"photo"}
+    assert db.gallery_counts(job["media_id"], "m", "1") == (1, 0)
+    assert not builder.run_one()
+    assert len(embeddings) == 1 and len(attempts) == 2
+    if persistent:
+        assert db.portrait("kodi:actor") is None and not list(builder.portrait_dir.iterdir())
+    else:
+        assert load_bgr(db.portrait("kodi:actor")).shape == image.shape
+
+
+def test_recover_interrupted_portrait_publication_preserves_references(portrait_cache, monkeypatch):
+    db = portrait_cache.database
+    kept = portrait_claim(db, "kodi:kept")
+    portrait_cache._store_portrait(kept, np.zeros((10, 10, 3), np.uint8))
+    db.finish_gallery_job(kept["id"], claim=kept)
+    path = db.portrait("kodi:kept")
+    old = legacy_portrait(portrait_cache)
+    unrelated = path.parent / "other.tmp"
+    unrelated.touch()
+    job = portrait_claim(db, "kodi:lost")
+    # Simulate exit between file publication and the claim check. No finally runs.
+    leftover = []
+
+    def interrupted(_, target, **kwargs):
+        leftover.extend(target.parent.glob("xray-p-*.tmp"))
+        leftover.append(target)
+        return False
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(db, "set_portrait", interrupted)
+        ctx.setattr(Path, "unlink", lambda *a, **kw: None)
+        ctx.setattr(Path, "replace", lambda src, dst: dst.write_bytes(src.read_bytes()))
+        portrait_cache._store_portrait(job, np.ones((10, 10, 3), np.uint8))
+    assert len(leftover) == 2
+    assert all(f.is_file() for f in leftover)
+    assert db.recover_gallery_jobs() == 1
+    assert not any(f.exists() for f in leftover)
+    assert path.is_file() and old.is_file() and unrelated.is_file()
 
 
 def test_person_checked_for_another_title_this_week_is_not_asked_again():

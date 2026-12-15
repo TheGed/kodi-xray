@@ -265,6 +265,53 @@ def test_session_result_of_an_earlier_playback_is_ignored(session, kodi):
     assert c.home.getProperty("XRay.Ready") == "true"
 
 
+@pytest.mark.parametrize("startup", ["failed", "skipped", "pending", "ready"])
+def test_xray_press_recovers_session_once(session, kodi, controller, monkeypatch, startup):
+    c = session
+    calls = []
+
+    def spawn(kind, generation, path, payload):
+        calls.append((kind, generation, path, payload))
+
+    c._spawn = spawn
+    generation = c.playback_generation
+    failed = ("session", generation, None, c.api.ApiError("x", refused=True))
+    if startup == "skipped":
+        monkeypatch.setattr(controller, "current_media", lambda **_: None)
+    c.session_start()
+    if startup == "failed":
+        feed(c, failed)
+    elif startup == "ready":
+        feed(c, ("session", generation, {"media_key": "film", "crew": []}, None))
+
+    _press(c, kodi, controller, monkeypatch, spawn=spawn)
+    if startup == "pending":
+        assert [kind for kind, *_ in calls] == ["session", "xray"]
+        feed(c, failed)  # the press raced the initial failure
+    session_calls = [call for call in calls if call[0] == "session"]
+    expected = 2 if startup in ("failed", "pending") else 1
+    assert len(session_calls) == expected
+    assert session_calls[-1][1:3] == (generation, "/api/v1/session/start")
+    assert session_calls[-1][3]["media"] == {"title": "Film"}
+    assert any(call[0] == "xray" for call in calls)
+
+    if startup == "failed":
+        assert c._session_pending
+        feed(c, ("session", generation, {"media_key": "film", "crew": []}, None))
+        assert c._media_now()["gallery"] and c._media_now()["media_key"] == "film"
+    elif startup != "ready":
+        assert c._session_pending
+        feed(c, failed)
+    c.close_overlay()
+    _press(c, kodi, controller, monkeypatch, spawn=spawn)
+    assert sum(call[0] == "session" for call in calls) == expected
+
+    c.stop()
+    c.session_start()
+    feed(c, ("session", generation, {"media_key": "old"}, None))
+    assert sum(call[0] == "session" for call in calls) == expected + 1 and c._session_pending
+
+
 # -- 7. All cast is capped well below the request timeout --------------------------
 
 def test_all_cast_uses_a_short_timeout(service, kodi, controller, monkeypatch):
@@ -959,6 +1006,107 @@ def _answer(count=1, unknown=0, queued=0, ready=3):
             "unknown_faces": unknown, "gallery_queued": queued, "gallery_ready": ready, "latency_ms": 123}
 
 
+@pytest.mark.parametrize("flow", ["single", "credits", "legacy", "cancel", "disabled"])
+def test_debug_timing_follows_press_through_workers_and_panel(progressive, kodi, controller, monkeypatch, flow):
+    c = progressive
+    c.engine_live = True
+    c.playback_generation = 1
+    c._session_pending = flow in ("credits", "cancel")
+    c._session_ready = not c._session_pending
+    kodi.settings.update(debug_logging="false" if flow == "disabled" else "true", show_portrait="true")
+    first = _answer(unknown=flow in ("credits", "legacy", "cancel"), queued=1 if flow == "legacy" else 0)
+    first["people"][0]["actor"]["name"] = "Private actor name"
+    answers = iter((first, _answer(2, ready=8)))
+    workers, logs = {}, []
+
+    class Api:
+        def post(self, path, payload):
+            c.clock[0] += 0.25
+            return next(answers)
+
+        def get(self, path):
+            c.clock[0] += 0.5
+            return {"gallery_ready": 8, "gallery_queued": 0}
+
+    def capture():
+        c.clock[0] += 0.125
+        return b"\0" * 16, 2, 2
+
+    def prepare(_image):
+        c.clock[0] += 0.125
+        return object()
+
+    def portraits(*_):
+        c.clock[0] += 0.125
+
+    def run_match():
+        workers.pop("kodi-xray-xray")()
+        c.clock[0] += 0.125  # reply is queued
+        c.tick()
+
+    monkeypatch.setattr(controller, "XRayApi", lambda *_: Api())
+    monkeypatch.setattr(controller, "FrameImage", prepare)
+    monkeypatch.setattr(controller.xbmc, "log", lambda message, *_: logs.append(message))
+    monkeypatch.setattr(c, "_add_portraits", portraits)
+    monkeypatch.setattr(c, "_thread", lambda target, name: workers.update({name: target}))
+    monkeypatch.setattr(c, "_ping_engine", lambda: None)
+    _press(c, kodi, controller, monkeypatch, capture=capture, spawn=c._spawn)
+    panel = c.overlay
+    show_result = panel.show_result
+    refresh_result = panel.refresh_result
+
+    def render(method, *args, **kwargs):
+        if not kwargs.get("partial"):
+            c.clock[0] += 0.25
+        return method(*args, **kwargs)
+
+    monkeypatch.setattr(panel, "show_result", lambda *a, **kw: render(show_result, *a, **kw))
+    monkeypatch.setattr(panel, "refresh_result", lambda *a, **kw: render(refresh_result, *a, **kw))
+    run_match()
+    credits = gallery = retry = 0
+    if flow in ("credits", "cancel"):
+        c.clock[0] += 0.5
+        c.tick()
+        assert any("screen partial panel 1250 ms" in line for line in logs)
+        assert not any("final stages" in line for line in logs)
+        c.clock[0] += 1.5
+        credits = 2000
+        if flow == "cancel":
+            panel.close()
+        feed(c, ("session", 1, dict(_answer(ready=4, queued=2), crew=CREW), None))
+        if flow == "cancel":
+            assert "kodi-xray-gallery" not in workers
+            assert not any("final stage" in line or "final panel" in line for line in logs)
+            return
+        workers.pop("kodi-xray-gallery")()
+        gallery = 500
+        c.tick()
+        run_match()
+    elif flow == "legacy":
+        c.clock[0] += c.LEGACY_EVERY
+        retry = c.LEGACY_EVERY * 1000
+        c.tick()
+        run_match()
+
+    summaries = [line for line in logs if "final stages" in line]
+    assert c._analysing is None and len(c.timings) == 1
+    if flow == "disabled":
+        assert c._analysis_timing is None and not summaries
+        assert not any("analysis round trip" in line or "final panel" in line for line in logs)
+        return
+    passes = 2 if flow in ("credits", "legacy") else 1
+    assert len(summaries) == 1
+    prefix = "Kodi X-Ray: screen final stages (ms), "
+    assert summaries[0].startswith(prefix)
+    stages = dict(pair.split("=") for pair in summaries[0][len(prefix):].split(", "))
+    assert {name: float(ms) for name, ms in stages.items()} == {
+        "prepare": 125, "capture": 125, "gallery_wait": gallery, "credits_wait": credits, "retry_wait": retry,
+        "roundtrip": 250 * passes, "portraits": 125 * passes, "match_other": 125 * passes, "panel": 250,
+    }
+    elapsed = sum(map(float, stages.values()))
+    assert "Kodi X-Ray: screen final panel {:.0f} ms, people={}, analyses={}".format(elapsed, passes, passes) in logs
+
+
 def test_progressive_complete_early_match_ends_even_when_more_photos_are_due(progressive, panels):
     c = progressive
     g = c.press(gallery_queued=18)
@@ -1331,6 +1479,49 @@ def test_guest_cast_after_eight_seconds_updates_the_same_panel(progressive, queu
     assert c.captures == [None] and [x[0] for x in c.calls].count("xray") == 2
 
 
+@pytest.mark.parametrize("queued", [0, 1])
+@pytest.mark.parametrize("finish", ["success", "failed", "show", "cancel", "timeout"])
+def test_session_recovery_keeps_one_bounded_wait(progressive, session, queued, finish):
+    c = progressive
+    g = c.press()
+    c._session_deadline = 102.0
+    feed(c, ("xray", g, _answer(2, unknown=1, queued=queued), None))
+    c.clock[0] = c._analysing["next_at"]  # failure already queued at the cutoff
+    failed = ("session", 1, None, c.api.ApiError("x", refused=True))
+    feed(c, failed)
+    assert c._session_retried and c._session_pending
+    assert c._analysing["next_at"] == c._session_deadline > c.clock[0]
+    assert [r[0] for r in c.calls] == ["xray", "session"]
+    if finish == "show":
+        c._show_now(g)
+    elif finish == "cancel":
+        c.close_overlay()
+    elif finish == "failed":
+        feed(c, failed)
+        assert not c._session_pending
+        if queued:
+            assert c._analysing["next_at"] <= c.clock[0] + c.LEGACY_EVERY
+        else:
+            assert c._analysing is None
+        return
+    elif finish == "timeout":
+        c.clock[0] = c._session_deadline + .1
+        c.tick()
+        assert (c.calls[-1][0] == "xray") if queued else c._analysing is None
+        return
+    c.clock[0] += 2
+    feed(c, ("session", 1, dict(_answer(ready=8), crew=CREW), None))
+    if finish == "success":
+        if queued:
+            feed(c, ("gallery", g, {"gallery_ready": 8, "gallery_queued": 0}, None))
+        assert c.calls[-1][0] == "xray" and c.calls[-1][2] is c.calls[0][2]
+        feed(c, ("xray", g, _answer(3, ready=8), None))
+        assert len(c.last_people) == 3 and len(c.timings) == 1
+    else:
+        assert len(c.calls) == 2
+    assert c._analysing is None and len(c.captures) == 1
+
+
 def test_wait_for_guest_cast_still_has_a_deadline(progressive):
     c = progressive
     g = c.press()
@@ -1421,6 +1612,48 @@ def test_service_stops_the_engine_then_deletes_and_answers(service, controller, 
     controller.HOME.setProperty("XRay.Maintenance", "remove_engine")
     service.tick()
     assert not (tmp_path / "engine").exists()
+
+
+def test_engine_removal_retires_runtime_and_its_notice(service, controller, monkeypatch):
+    home = importlib.import_module("resources.lib.home")
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    monkeypatch.setattr(maintenance, "perform", lambda _: [])
+    model_checks = []
+    monkeypatch.setattr(service, "_thread", lambda run, name: model_checks.append(run)
+                        if name == "kodi-xray-models" else None)
+    monkeypatch.setattr(home, "_health", lambda _: True)
+
+    def stop(wait=2):
+        service.engine.serial += 1
+        service.engine.alive = False
+
+    monkeypatch.setattr(service.engine, "stop", stop)
+    assert service.start_engine()
+    feed(service, ready(service))
+    assert service.engine_live and service.engine_idle_at is not None
+    service._tell("Unrelated notice")
+    service._engine_failed("Previous engine error")
+    service.home.setProperty("XRay.EngineModels", "missing")
+    service.home.setProperty("XRay.EngineIdle", "true")
+    service.engine_wait_failed = service.retry_pending = True
+    cool_down_over(service)
+    service.next_ping = 0
+    service.home.setProperty("XRay.Maintenance", "remove_engine")
+    service.tick()
+    model_checks.pop()()  # a health check from before removal returns late
+    service.tick()
+    assert service.home.getProperty(maintenance.DONE) == "remove_engine"
+    assert service.engine.starts == 1 and service.engine_failures == 0
+    assert not (service.engine_live or service.engine_starting or service.engine_wait_failed or service.retry_pending)
+    assert service.engine_idle_at is None and service.engine_signature is None
+    assert all(not service.home.getProperty("XRay." + prop) for prop in (
+        "EngineStartError", "EngineModels", "EngineIdle"))
+    assert service._later_engine is None and service._later == "Unrelated notice"
+
+    service.engine.error = "The port is used by another program"
+    assert not service.start_engine()
+    assert "port is in use" in service.home.getProperty("XRay.EngineStartError")
+    assert "port is in use" in service._later_engine
 
 
 def _menu(kodi, monkeypatch, tmp_path, service_running, answer=None, abort_after=None):
@@ -1954,12 +2187,13 @@ def test_only_current_engine_warnings_reach_the_next_dock(service, kodi, control
         assert c.overlay.notices[0].startswith("No face engine for this device.")
 
 
-@pytest.mark.parametrize("outcome", ["corrected", "conflict", "unchanged"])
+@pytest.mark.parametrize("outcome", ["corrected", "conflict", "unchanged", "normalized", "timeout"])
 def test_finish_setup_waits_for_a_corrected_port(service, kodi, monkeypatch, tmp_path, outcome):
     home = importlib.import_module("resources.lib.home")
     binary = tmp_path / "engine"
     binary.touch()
-    kodi.settings.update(engine_mode="internal", engine_port="8789", tmdb_token="key")
+    kodi.settings.update(engine_mode="internal", engine_port="" if outcome == "normalized" else "8789",
+                         tmdb_token="key")
     monkeypatch.setattr(home, "internal_supported", lambda: True)
     monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
     monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
@@ -1969,12 +2203,17 @@ def test_finish_setup_waits_for_a_corrected_port(service, kodi, monkeypatch, tmp
     failed = (home._internal_config(service.addon), service.home.getProperty("XRay.EngineAttempt"))
     assert home.check(service.addon)[0] == "start_failed"
     if outcome != "unchanged":
-        kodi.settings["engine_port"] = "8790"
+        kodi.settings["engine_port"] = "8789" if outcome == "normalized" else "8790"
     waits = []
+    clock = [1.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
     def deliver(seconds):
         waits.append(seconds)
         assert len(waits) == 1
+        if outcome == "timeout":
+            clock[0] += home.STARTUP_WAIT
+            return False
         if outcome == "corrected":
             service.engine.error = None
         service.settings_changed()
@@ -1983,9 +2222,61 @@ def test_finish_setup_waits_for_a_corrected_port(service, kodi, monkeypatch, tmp
         return False
 
     monkeypatch.setattr(home.MONITOR, "waitForAbort", deliver)
-    step = home._menu_status(True, failed)[2]
+    step, status = home._menu_status(True, failed)[2:]
     assert step == (None if outcome == "corrected" else "start_failed")
-    assert bool(waits) == (outcome != "unchanged")
+    if step == "start_failed":
+        assert "port is in use" in status
+    assert bool(waits) == (outcome in ("corrected", "conflict", "timeout"))
+
+
+@pytest.mark.parametrize("settings_row", [0, 2])
+def test_home_settings_routes_wait_for_a_delayed_download_from_start_error(
+        service, kodi, monkeypatch, tmp_path, settings_row):
+    home = importlib.import_module("resources.lib.home")
+    binary = tmp_path / "engine"
+    binary.touch()
+    kodi.settings.update(engine_mode="internal", tmdb_token="key")
+    monkeypatch.setattr(home, "apply_defaults", lambda: None)
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home, "_health", lambda _: True)
+    monkeypatch.setattr(home, "current_key", lambda: "F4")
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    service.engine.error = "The port is used by another program"
+    assert not service.start_engine()
+    events = []
+    monkeypatch.setattr(home.xbmcaddon.Addon, "openSettings", lambda _: events.append("closed"), raising=False)
+
+    def wait(_):
+        if events[-1] == "closed":
+            events.append("download")
+            service.home.setProperty("XRay.Downloading", "true")
+        else:
+            events.append("installed")
+            service.engine.error = None
+            service.home.setProperty("XRay.RestartEngine", "true")
+            feed(service)
+            service.home.clearProperty("XRay.Downloading")
+        return False
+
+    class Row:
+        def __init__(self, label, _status):
+            self.label = label
+
+        def setArt(self, _art):
+            pass
+
+    def select(_dialog, _heading, items, useDetails):
+        events.append(items[0].label)
+        return settings_row if len(events) == 1 else -1
+
+    monkeypatch.setattr(home.MONITOR, "waitForAbort", wait)
+    monkeypatch.setattr(home.xbmcgui, "ListItem", Row, raising=False)
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert events == ["Finish Setup", "closed", "download", "installed", "Status"]
 
 
 @pytest.mark.parametrize("outcome", ["ready", "switch", "failed", "slow", "abort", "later"])
@@ -3010,6 +3301,58 @@ def test_the_start_page_says_ready_while_the_engine_waits_for_a_playback(kodi, m
         window.clearProperty("XRay.EngineModels")
 
 
+@pytest.mark.parametrize("previous, healthy", [("ok", True), ("missing", True),
+                                               ("missing", False), ("", True), ("missing", None)])
+def test_replacement_of_an_idle_engine_rechecks_unhealthy_or_unknown_models(
+        service, kodi, controller, monkeypatch, tmp_path, previous, healthy):
+    home = importlib.import_module("resources.lib.home")
+    binary = tmp_path / "engine"
+    binary.touch()
+    kodi.settings["tmdb_token"] = "key"
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    probes = []
+    monkeypatch.setattr(home, "_health", lambda url: probes.append(url) or healthy)
+    monkeypatch.setattr(service, "_thread", lambda run, name: run() if name == "kodi-xray-models" else None)
+    monkeypatch.setattr(service.engine, "idle_stop", lambda: None, raising=False)
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    service.home.setProperty("XRay.EngineIdle", "true")
+    service.home.setProperty("XRay.EngineModels", previous)
+    if previous == "ok":
+        service._engine_update_tick()
+        service._engine_update["ready"] = "engine-new"
+        service.tick()  # automatic update requests the restart once idle
+    else:
+        service.home.setProperty("XRay.RestartEngine", "true")  # repair from Finish Setup
+    service.tick()
+    if previous == "ok":
+        assert service.engine.starts == 0 and probes == []
+        assert home.check(service.addon)[0] is None
+        assert not service._engine_for_playback() and service.engine.starts == 1
+    else:
+        assert service.engine.starts == 1 and service.engine_starting
+    assert not service.home.getProperty("XRay.EngineIdle")
+    assert not service.home.getProperty("XRay.RestartEngine")
+    feed(service, ready(service))
+    assert probes == [service.engine.url] * (2 if healthy is None else 1)
+    if healthy is None:
+        feed(service, ("engine_models", service.engine.serial - 1, True, None))
+    expected = "" if healthy is None else ("ok" if healthy else "missing")
+    assert service.home.getProperty("XRay.EngineModels") == expected
+
+    clock[0] = service.engine_idle_at
+    service.tick()
+    assert service.home.getProperty("XRay.EngineIdle") == "true"
+    assert home.check(service.addon)[0] == ("starting" if healthy is None else (None if healthy else "engine"))
+    assert len(probes) == (2 if healthy is None else 1)  # Home never probes a stopped engine
+    assert not service.home.getProperty("XRay.RestartEngine")
+    home._menu_status(False)
+    assert (service.home.getProperty("XRay.RestartEngine") == "true") == (healthy is None)
+
+
 def test_an_engine_is_never_started_on_a_port_another_program_holds(kodi, monkeypatch, tmp_path):
     engine = importlib.import_module("resources.lib.engine")
     path = tmp_path / "xray-engine"
@@ -3262,9 +3605,9 @@ def test_ping_restart_reuses_clean_capture_and_refreshes_video_token(service, ko
     sent = []
     c._spawn = lambda kind, generation, path, payload: sent.append((kind, payload))
     c.engine.token = "replacement"
-    monkeypatch.setattr(c, "session_start", lambda: None)
     feed(c, ready(c))
-    assert sent == [("xray", captured)] and not c.requests
+    assert [kind for kind, _ in sent] == ["session", "xray"] and not c.requests
+    assert sent[1][1] is captured
     assert c.open_video[-1] == "replacement" and not c.retry_pending
 
 
@@ -3318,6 +3661,10 @@ def test_install_progress_tracks_real_work(dialogs, controller, download, monkey
         def update(self, percent, heading, message):
             events.append((percent, message.split()[0], (download["live"] / "xray-engine").read_text()))
 
+        def close(self):
+            assert controller.HOME.getProperty("XRay.Downloading") == "true"
+            assert controller.HOME.getProperty("XRay.RestartEngine") == "true"
+
     monkeypatch.setattr(controller.xbmcgui, "DialogProgressBG", Progress)
     assert controller.install_engine(force=True) is None
     assert events[0][:2] == (75 if known_size else 0, "Downloading")
@@ -3325,6 +3672,7 @@ def test_install_progress_tracks_real_work(dialogs, controller, download, monkey
     assert [s for _, s, _ in events[1:-1]] == ["Verifying", "Unpacking", "Unpacking", "Unpacking", "Installing"]
     assert all(content == "old" for _, _, content in events[:-1])
     assert events[-1][2] == "new" and not dialogs
+    assert not controller.HOME.getProperty("XRay.Downloading")
 
 
 def test_rejected_install_never_reports_completion(dialogs, controller, download, monkeypatch):

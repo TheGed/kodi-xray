@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -46,7 +47,7 @@ def main() -> None:
     if not target_gallery:
         raise SystemExit("target has no initial reference embedding")
 
-    image = load_bgr(args.image)
+    image = load_bgr(Path(args.image))
     ranked = []
     for face in recognizer.detect(image):
         vector = recognizer.embed(recognizer.align(image, face))

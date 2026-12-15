@@ -4,11 +4,14 @@ import ipaddress
 import json
 import logging
 import socket
+import sqlite3
 import threading
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 import numpy as np
@@ -17,6 +20,7 @@ from xray.config import Settings
 from xray.db import Database
 from xray.metadata import MetadataProvider
 from xray.recognition import FaceRecognitionBackend
+from xray.recognition.backend import load_bgr
 
 
 class GalleryBuilder:
@@ -68,7 +72,7 @@ class GalleryBuilder:
         self.database = database
         self.recognizer = recognizer
         self.metadata = metadata
-        self.portrait_dir = database.path.parent / "portraits"
+        self.portrait_dir = database.portrait_dir()
 
     def maintain(self) -> dict[str, Any]:
         """Daily housekeeping: prune old data and shrink oversized portraits."""
@@ -79,19 +83,17 @@ class GalleryBuilder:
         result = self.database.prune_stale(
             now - db.analysis_retention_days * 86400, now - db.media_retention_days * 86400
         )
-        for path in result.pop("portraits"):
-            try:
-                Path(path).unlink(missing_ok=True)
-            except OSError:
-                pass
+        self.database.remove_orphan_portraits(result.pop("portraits"))
         shrunk = 0
         if self.portrait_dir.is_dir():
             for path in self.portrait_dir.glob("*.jpg"):
-                image = cv2.imread(str(path))
-                if image is None or image.shape[1] <= db.portrait_width:
+                try:
+                    image = load_bgr(path)
+                    if image.shape[1] > db.portrait_width:
+                        shrunk += self._write_portrait(path, image, shrink_existing=True)
+                except (OSError, RuntimeError, cv2.error):
+                    # A corrupt legacy photo or a failed resize should not stop housekeeping.
                     continue
-                cv2.imwrite(str(path), shrink(image, db.portrait_width), [cv2.IMWRITE_JPEG_QUALITY, 85])
-                shrunk += 1
         result["portraits_shrunk"] = shrunk
         return result
 
@@ -165,6 +167,7 @@ class GalleryBuilder:
                 int(job["person_id"]), self.recognizer.model_id, self.recognizer.model_version
             )
             urls = [url for url in urls if url not in existing_sources]
+            needs_portrait = not person.get("portrait_path")
             successes = 0
             failures: list[str] = []
             for url, image in self._download_batches(urls, lambda: wanted - existing - successes, failures):
@@ -176,6 +179,11 @@ class GalleryBuilder:
                         continue
                     aligned = self.recognizer.align(inference_image, face)
                     vector = self.recognizer.embed(aligned)
+                if needs_portrait:
+                    # A presentation failure must not discard a valid embedding. Retry
+                    # from these pixels once, without another download or inference.
+                    self._try_portrait(job, image)
+                    needs_portrait = False
                 self.database.add_embedding(
                     int(job["person_id"]),
                     vector,
@@ -185,10 +193,6 @@ class GalleryBuilder:
                     quality,
                     claim=job,
                 )
-                if not person.get("portrait_path"):
-                    with self._cpu:
-                        self._store_portrait(job, person["external_id"], image)
-                    person["portrait_path"] = "stored"
                 successes += 1
             if existing + successes == 0:
                 raise RuntimeError(failures[0] if failures else "no valid reference faces were available")
@@ -289,9 +293,12 @@ class GalleryBuilder:
             addresses = {item[4][0] for item in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)}
         except socket.gaierror as exc:
             raise RuntimeError("reference host could not be resolved") from exc
+        if not addresses:
+            raise RuntimeError("reference host could not be resolved")
         for address in addresses:
             ip = ipaddress.ip_address(address)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            ip = getattr(ip, "ipv4_mapped", None) or ip
+            if not ip.is_global or ip.is_multicast or ip.is_reserved or getattr(ip, "is_site_local", False):
                 raise RuntimeError("private reference hosts are not allowed")
 
     def _select_reference_face(self, image: np.ndarray):
@@ -331,17 +338,53 @@ class GalleryBuilder:
         quality = min(1.0, best.detector_confidence * min(1.0, area_ratio / 0.08))
         return best, quality, inference_image
 
-    def _store_portrait(self, job, external_id: str, image: np.ndarray) -> None:
+    def _try_portrait(self, job, image: np.ndarray) -> None:
         import cv2
 
-        safe_name = "".join(character if character.isalnum() else "_" for character in external_id)
+        for attempt in range(2):
+            try:
+                with self._cpu:
+                    self._store_portrait(job, image)
+                return
+            except (OSError, RuntimeError, sqlite3.Error, cv2.error):
+                if attempt:
+                    logging.warning("Could not save a portrait, keeping the face reference")
+
+    def _store_portrait(self, job, image: np.ndarray) -> None:
         self.portrait_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
-        target = self.portrait_dir / f"{safe_name}.jpg"
-        # The panel shows portraits at about 68x102; keep a small copy only.
-        cv2.imwrite(str(target), shrink(image, self.settings.database.portrait_width),
-                    [cv2.IMWRITE_JPEG_QUALITY, 85])
-        target.chmod(0o640)
-        self.database.set_portrait(int(job["person_id"]), target, claim=job)
+        # Each write owns its file, so a stale claim can only remove its own copy (Neon #7).
+        target = self.portrait_dir / f"xray-p-{uuid4().hex}.jpg"
+        self._write_portrait(target, image)
+        saved = False
+        try:
+            saved = self.database.set_portrait(int(job["person_id"]), target, claim=job)
+        finally:
+            if not saved:
+                target.unlink(missing_ok=True)
+
+    def _write_portrait(self, target: Path, image: np.ndarray, *, shrink_existing: bool = False) -> bool:
+        import cv2
+
+        # Pass bytes through OpenCV so Windows paths outside the ANSI code page work.
+        small = shrink(image, self.settings.database.portrait_width)
+        encoded, data = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not encoded:
+            raise RuntimeError("portrait could not be encoded")
+        output = NamedTemporaryFile(dir=target.parent, prefix="xray-p-", suffix=".tmp", delete=False)
+        staged = Path(output.name)
+        try:
+            with output:
+                if output.write(data.tobytes()) != data.nbytes:
+                    raise OSError("short write while saving portrait")
+            staged.chmod(0o640)
+            with self.database.portrait_lock:
+                # Cache reclamation may have removed the old file while it was decoded.
+                if shrink_existing and not target.is_file():
+                    return False
+                staged.replace(target)
+            return True
+        finally:
+            staged.unlink(missing_ok=True)
 
 
 def shrink(image: np.ndarray, width: int) -> np.ndarray:

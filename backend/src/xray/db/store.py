@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -123,6 +124,7 @@ class Database:
         # One clean-up at a time in this process: a second caller skips, the running one
         # clears for both (owner, 2026-12-12: clean-ups must never pile up).
         self._room_lock = threading.Lock()
+        self.portrait_lock = threading.Lock()
 
     # -- cache limit (engine-v16): what X-Ray may keep here, in bytes --------------------------
     def get_setting(self, key: str) -> str | None:
@@ -242,6 +244,7 @@ class Database:
 
     def _clear(self, removed: dict[str, int], limit: int | None) -> dict[str, int]:
         while self._over(limit, target=True):
+            portraits = []
             with self.connect() as connection:
                 ids = [row[0] for row in connection.execute(
                     "SELECT id FROM analyses ORDER BY created_at LIMIT 200").fetchall()]
@@ -261,11 +264,7 @@ class Database:
                     removed["media"] += 1
                     portraits = self._drop_orphans(connection)
                     removed["people"] += len(portraits)
-                    for portrait in filter(None, portraits):
-                        try:
-                            Path(portrait).unlink(missing_ok=True)
-                        except OSError:
-                            pass
+            self.remove_orphan_portraits(portraits)
             time.sleep(self.CHUNK_PAUSE)
         return removed
 
@@ -279,6 +278,24 @@ class Database:
             connection.execute("DELETE FROM person_aliases WHERE person_id=?", (row["id"],))
             connection.execute("DELETE FROM people WHERE id=?", (row["id"],))
         return [row["portrait_path"] for row in orphans]
+
+    def remove_orphan_portraits(self, paths: list[str | None]) -> None:
+        """Remove files after eviction commits, preserving shared legacy paths."""
+        candidates = {path for path in paths if path}
+        if not candidates:
+            return
+        with self.portrait_lock, self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            referenced = {
+                os.path.normcase(os.path.abspath(row[0]))
+                for row in connection.execute("SELECT DISTINCT portrait_path FROM people WHERE portrait_path IS NOT NULL")
+            }
+            for path in candidates:
+                if os.path.normcase(os.path.abspath(path)) not in referenced:
+                    try:
+                        Path(path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -371,10 +388,13 @@ class Database:
             ).fetchone()
         return json.loads(row[0]) if row and row[0] is not None else None
 
-    def upsert_person(self, external_id: str, name: str, aliases: list[str] | None = None) -> int:
+    def upsert_person(
+        self, external_id: str, name: str, aliases: list[str] | None = None,
+        *, connection: sqlite3.Connection | None = None,
+    ) -> int:
         now = time.time()
         identifiers = list(dict.fromkeys([external_id] + (aliases or [])))
-        with self.connect() as connection:
+        with (self.connect() if connection is None else connection) as connection:
             connection.execute("BEGIN IMMEDIATE")
             placeholders = ",".join("?" for _ in identifiers)
             rows = connection.execute(
@@ -406,11 +426,14 @@ class Database:
                 "SELECT external_id FROM person_aliases WHERE person_id=? ORDER BY external_id", (person_id,)
             )]
 
-    def set_roles(self, media_id: int, person_id: int, roles: list[str], series: bool = False) -> None:
+    def set_roles(
+        self, media_id: int, person_id: int, roles: list[str], series: bool = False,
+        *, connection: sqlite3.Connection | None = None,
+    ) -> None:
         # A credited actor with no character name still belongs to the title: an empty role keeps
         # them in matching and in All Cast (review #16). Lists leave the empty name out.
         roles = [role.strip() for role in roles if role.strip()] or [""]
-        with self.connect() as connection:
+        with (self.connect() if connection is None else connection) as connection:
             changed = False
             for role in roles:
                 cursor = connection.execute(
@@ -427,11 +450,14 @@ class Database:
             if changed:
                 connection.execute("DELETE FROM analyses WHERE media_id=?", (media_id,))
 
-    def enqueue_gallery(self, media_id: int, person_id: int, urls: list[str]) -> None:
+    def enqueue_gallery(
+        self, media_id: int, person_id: int, urls: list[str],
+        *, connection: sqlite3.Connection | None = None,
+    ) -> None:
         if not urls:
             return
         now = time.time()
-        with self.connect() as connection:
+        with (self.connect() if connection is None else connection) as connection:
             connection.execute(
                 """INSERT INTO gallery_jobs(media_id,person_id,urls_json,state,created_at,updated_at)
                    VALUES(?,?,?,'queued',?,?)
@@ -465,9 +491,22 @@ class Database:
         interrupted try not counted. One worker per database (the engine's thread, the container's
         worker), so whatever is running now has no owner."""
         with self.connect() as connection:
-            return connection.execute(
+            recovered = connection.execute(
                 "UPDATE gallery_jobs SET state='queued',attempts=MAX(0,attempts-1) WHERE state='running'"
             ).rowcount
+        # The single worker has not started any writers yet. Only reclaim our
+        # own interrupted files, never legacy names or a referenced portrait.
+        try:
+            with os.scandir(self.portrait_dir()) as entries:
+                leftovers = [
+                    entry.path for entry in entries
+                    if re.fullmatch(r"xray-p-(?:[0-9a-f]{32}\.jpg|[a-z0-9_]{8}\.tmp)", entry.name)
+                    and entry.is_file(follow_symlinks=False)
+                ]
+            self.remove_orphan_portraits(leftovers)
+        except OSError:
+            pass  # A missing or unreadable portrait cache must not prevent startup.
+        return recovered
 
     def claim_gallery_job(self) -> sqlite3.Row | None:
         with self.connect() as connection:
@@ -587,7 +626,7 @@ class Database:
         with self.connect() as connection:
             rows = connection.execute(
                 """SELECT p.id person_id,p.external_id,p.name,p.portrait_path,e.vector,e.dimension,
-                          GROUP_CONCAT(DISTINCT r.role) roles,MIN(r.series) series
+                          json_group_array(DISTINCT r.role) roles,MIN(r.series) series
                    FROM roles r JOIN people p ON p.id=r.person_id
                    JOIN embeddings e ON e.person_id=p.id
                    WHERE r.media_id=? AND e.model_id=? AND e.model_version=?
@@ -601,7 +640,7 @@ class Database:
                 "external_id": row["external_id"],
                 "name": row["name"],
                 "portrait_path": row["portrait_path"],
-                "roles": [role for role in (row["roles"] or "").split(",") if role],
+                "roles": [role for role in json.loads(row["roles"]) if role],
                 "series": bool(row["series"]),
                 "vector": np.frombuffer(row["vector"], dtype=np.float32, count=row["dimension"]).copy(),
             }
@@ -656,14 +695,16 @@ class Database:
                     ),
                 )
 
-    def set_portrait(self, person_id: int, path: Path, *, claim: sqlite3.Row | None = None) -> None:
+    def set_portrait(self, person_id: int, path: Path, *, claim: sqlite3.Row | None = None) -> bool:
         with self.connect() as connection:
             if claim is not None and not self._owns_claim(connection, claim, person_id):
-                return
-            connection.execute(
-                "UPDATE people SET portrait_path=?,updated_at=? WHERE id=?",
-                (str(path), time.time(), person_id),
-            )
+                return False
+            # A gallery claim may only fill a missing portrait. Existing cache paths stay valid.
+            return connection.execute(
+                """UPDATE people SET portrait_path=?,updated_at=? WHERE id=?
+                   AND (? OR portrait_path IS NULL OR portrait_path='')""",
+                (str(path), time.time(), person_id, claim is None),
+            ).rowcount == 1
 
     def person(self, person_id: int) -> dict[str, Any] | None:
         with self.connect() as connection:
@@ -683,7 +724,7 @@ class Database:
             if media is None:
                 return None
             rows = connection.execute(
-                f"""SELECT p.external_id,p.name,p.portrait_path,GROUP_CONCAT(DISTINCT r.role) roles,
+                f"""SELECT p.external_id,p.name,p.portrait_path,json_group_array(DISTINCT r.role) roles,
                           MIN(r.id) billing,MIN(r.series) series,g.urls_json,g.state,
                           EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=p.id) embedded,
                           COALESCE({self.PENDING} OR (g.state='retry' AND g.attempts < 4), 0) busy
@@ -697,7 +738,7 @@ class Database:
         for row in rows:
             urls = json.loads(row["urls_json"]) if row["urls_json"] else []
             image = next((url for url in urls if str(url).startswith("https://")), None)
-            roles = [role for role in (row["roles"] or "").split(",") if role]
+            roles = [role for role in json.loads(row["roles"]) if role]
             entry = {"id": row["external_id"], "name": row["name"], "roles": roles,
                      "portrait": bool(row["portrait_path"]), "image": image}
             if series:

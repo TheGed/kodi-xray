@@ -176,6 +176,14 @@ def test_match_details_settings_read_profile(service, kodi, profile, expected):
     assert (settings["show_score"], settings["match_details_show"], settings["match_score"]) == expected
 
 
+def test_portrait_setting_uses_xml_default_when_unset(service, kodi):
+    settings = ElementTree.parse(ADDON / "resources" / "settings.xml")
+    default = settings.findtext(".//setting[@id='show_portrait']/default") == "true"
+    assert service.settings()["show_portrait"] is default
+    kodi.settings["show_portrait"] = "false"
+    assert service.settings()["show_portrait"] is False
+
+
 def feed(c, *results):
     for result in results:
         c.results.put(result)

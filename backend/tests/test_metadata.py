@@ -1,5 +1,6 @@
 from pydantic import SecretStr
 import httpx
+import pytest
 
 from xray.api.schemas import CastMember, MediaPayload
 from xray.config import Settings
@@ -208,6 +209,87 @@ def test_tmdb_searches_show_then_uses_episode_credits(tmp_path, monkeypatch):
             roles=["Daenerys Targaryen"],
             image_urls=["https://image.tmdb.org/t/p/w300/emilia.jpg"],
         )
+    ]
+
+
+@pytest.mark.parametrize(("first", "second", "searches"), [
+    (
+        MediaPayload(show="The Office", season=1, episode=1, year=2001),
+        MediaPayload(show="The Office", season=1, episode=1, year=2005),
+        [("The Office", 2001), ("The Office", 2005)],
+    ),
+    (
+        MediaPayload(file="smb://nas/tv/First.Show.S01E01.mkv"),
+        MediaPayload(file="smb://nas/tv/Second.Show.S01E01.mkv"),
+        [("First Show", None), ("Second Show", None)],
+    ),
+])
+def test_tmdb_credits_cache_separates_resolved_episode_identities(tmp_path, monkeypatch, first, second, searches):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    calls = []
+
+    def fake_get(path, params=None):
+        if path == "/search/tv":
+            calls.append((params["query"], params.get("first_air_date_year")))
+            return {"results": [{"id": len(calls), "name": params["query"]}]}
+        return {"cast": [{"id": int(path.split("/")[2]), "name": "Actor"}]}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    assert provider.get_cast(first)[0].external_id == "tmdb:1"
+    assert provider.get_cast(second)[0].external_id == "tmdb:2"
+    assert provider.get_cast(first)[0].external_id == "tmdb:1"
+    assert calls == searches
+
+
+def test_tmdb_credits_cache_reuses_identity_from_different_media_locations(tmp_path, monkeypatch):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append(path)
+        if path == "/search/tv":
+            return {"results": [{"id": 1, "name": "Example"}]}
+        return {"cast": [{"id": 2, "name": "Actor"}], "crew": [{"id": 3, "name": "Director", "job": "Director"}]}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    media = MediaPayload(file="https://user:password@mirror.invalid/private/Example.S02E03.mkv?sig=secret")
+    same_episode = MediaPayload(show="Example", season=2, episode=3)
+    assert provider.get_cast(media)[0].external_id == "tmdb:2"
+    assert provider.get_crew(same_episode)[0]["id"] == "tmdb:3"
+    assert calls == ["/search/tv", "/tv/1/season/2/episode/3/credits"]
+
+
+def test_tmdb_aggregate_credits_tolerate_malformed_roles_and_keep_fallback_cast(tmp_path, monkeypatch):
+    provider = CompositeMetadataProvider(settings(tmp_path, tmdb_token="token"))
+    aggregate_cast = [
+        {"id": 1, "name": "First", "roles": [], "total_episode_count": 2},
+        {"id": 2, "name": "Second", "roles": None, "total_episode_count": 1},
+        {"id": 3, "name": "Third", "roles": [None, "bad", {}, {"character": "Valid"}]},
+        {"id": 4, "name": "Fourth", "roles": {"character": "Wrong shape"}},
+        {"id": 5, "name": "Fifth", "character": "Direct", "roles": [{"character": "Secondary"}]},
+        None,
+    ]
+
+    def fake_get(path, params=None):
+        if path == "/tv/10/aggregate_credits":
+            return {"cast": aggregate_cast}
+        if path in {"/person/2", "/person/3", "/person/4", "/person/5"}:
+            return {"also_known_as": []}
+        assert path == "/tv/10/credits"
+        return {"cast": [{"id": 1, "name": "First", "roles": []}]}
+
+    monkeypatch.setattr(provider.tmdb, "_get", fake_get)
+    monkeypatch.setattr(provider.tvmaze, "get_cast", lambda media: [])
+    media = MediaPayload(
+        media_type="episode", show_unique_ids={"tmdb": "10"},
+        cast=[CastMember(name="First", roles=["Kodi role"]), CastMember(name="Kodi-only")],
+    )
+
+    assert [(p.name, p.roles) for p in provider.series_cast(media)] == [
+        ("First", []), ("Second", []), ("Third", ["Valid"]), ("Fourth", []), ("Fifth", ["Direct"]),
+    ]
+    assert [(p.name, p.roles) for p in provider.get_cast(media)] == [
+        ("First", ["Kodi role"]), ("Kodi-only", []),
     ]
 
 
@@ -531,7 +613,8 @@ def test_tmdb_person_info_picks_known_for_without_self_talk_guest_or_current(tmp
     assert calls == ["/person/5294"]  # cached
 
 
-def test_tmdb_person_info_crew_uses_their_department_and_name_search(tmp_path, monkeypatch):
+@pytest.mark.parametrize("person_id", [None, "kodi:578", "tvmaze:578"])
+def test_tmdb_person_info_crew_uses_their_department_and_name_search(tmp_path, monkeypatch, person_id):
     provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
 
     def fake_get(path, params=None):
@@ -547,7 +630,7 @@ def test_tmdb_person_info_crew_uses_their_department_and_name_search(tmp_path, m
             ]}}
 
     monkeypatch.setattr(provider, "_get", fake_get)
-    info = provider.person_info(None, name="Ridley Scott")
+    info = provider.person_info(person_id, name="Ridley Scott")
     assert info["id"] == "tmdb:578"
     assert [k["title"] for k in info["known_for"]] == ["Blade Runner"]
     assert info["biography"] == "" and info["birthday"] is None
@@ -555,3 +638,29 @@ def test_tmdb_person_info_crew_uses_their_department_and_name_search(tmp_path, m
 
 def test_tmdb_person_info_without_token_is_none(tmp_path):
     assert TmdbMetadataProvider(settings(tmp_path)).person_info("tmdb:1") is None
+
+
+@pytest.mark.parametrize("person_id", ["tmdb:", "tmdb:1/2", "tmdb:１２", "tmdb:a"])
+def test_tmdb_person_requests_skip_invalid_ids(tmp_path, monkeypatch, person_id):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+
+    def unexpected_request(path, params=None):
+        pytest.fail("Invalid TMDb person ID triggered a provider request")
+
+    monkeypatch.setattr(provider, "_get", unexpected_request)
+    assert provider.person_info(person_id, name="Actor") is None
+    assert provider.get_person_images(person_id) == []
+    assert provider.person_aliases(person_id) == ()
+    assert provider.get_person_images("tvmaze:1") == []
+    assert provider.person_aliases("kodi:1") == ()
+
+
+def test_tmdb_person_info_checks_id_from_search_result(tmp_path, monkeypatch):
+    provider = TmdbMetadataProvider(settings(tmp_path, tmdb_token="token"))
+
+    def fake_get(path, params=None):
+        assert path == "/search/person"
+        return {"results": [{"id": "invalid"}]}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+    assert provider.person_info(None, name="Actor") is None

@@ -181,43 +181,45 @@ def external_engine() -> dict | None:
 )
 def session_start(request: SessionStartRequest) -> dict:
     svc = services()
-    if not svc.settings.path_maps or not request.media.file.lower().startswith("nfs://"):
+    mapped = bool(svc.settings.path_maps) and request.media.file.lower().startswith("nfs://")
+    if not mapped:
         if not svc.settings.screen.enabled:
             raise HTTPException(status_code=422, detail="screen mode is disabled")
         media_id, media_key = svc.analyzer.register_screen_media(
             request.media, cast_from_metadata=False
         )
-        # Same as file mode: merge Kodi's cast with TMDb/TVmaze credits once per
-        # playback start; the worker then fetches extra reference portraits.
-        svc.analyzer.sync_metadata_cast(media_id, svc.metadata.get_cast(request.media))
-        series = getattr(svc.metadata, "series_cast", None)
-        if series:  # an episode: the rest of the series too, in the background
-            svc.analyzer.sync_series_cast(media_id, series(request.media))
-        scope = getattr(svc.metadata, "cast_scope", None)
-        if scope:
-            svc.database.set_cast_scope(media_id, scope(request.media))
-        crew = svc.metadata.get_crew(request.media)
-        svc.database.set_media_crew(media_id, crew)
-        gallery_ready, gallery_queued = svc.database.gallery_counts(
-            media_id, svc.recognizer.model_id, svc.recognizer.model_version
+    else:
+        resolved = svc.resolver.resolve(request.media.file)
+        probe = svc.extractor.probe(resolved.path)
+        media_key = resolved.media_key(probe.duration)
+        media_id = svc.database.upsert_media(
+            media_key, resolved.path, probe.duration, svc.metadata.resolve_media(request.media)
         )
-        return {
-            "state": "accepted",
-            "media_key": media_key,
-            "gallery_ready": gallery_ready,
-            "gallery_queued": gallery_queued,
-            # engine-v15: the add-on shows the crew from the X-Ray press on, before any answer
-            "crew": crew,
-            "cast_scope": svc.database.cast_scope_by_id(media_id),
-            "external_engine": external_engine(),
-        }
-    resolved = svc.resolver.resolve(request.media.file)
-    probe = svc.extractor.probe(resolved.path)
-    media_key = resolved.media_key(probe.duration)
-    media_id = svc.database.upsert_media(
-        media_key, resolved.path, probe.duration, svc.metadata.resolve_media(request.media)
-    )
-    svc.analyzer.sync_metadata_cast(media_id, svc.metadata.get_cast(request.media))
+    # Both registrations prepare the same credits. The worker fetches the
+    # episode's reference portraits before the rest of the series.
+    media = request.media
+    if hasattr(svc.metadata, "session_cast"):
+        cast, scope, failed = svc.metadata.session_cast(media)
+    else:
+        cast = svc.metadata.get_cast(media)
+        scope = svc.metadata.cast_scope(media) if hasattr(svc.metadata, "cast_scope") else None
+        failed = False
+    svc.analyzer.sync_metadata_cast(media_id, cast)
+    if hasattr(svc.metadata, "series_cast"):
+        series = svc.metadata.series_cast(media)
+        if series is not None:
+            svc.analyzer.sync_series_cast(media_id, series)
+    if scope and (not failed or not svc.database.cast_scope_by_id(media_id)):
+        svc.database.set_cast_scope(media_id, scope)
+    if failed:
+        # 1.3.2: preserve saved credits. Another lookup here could return an
+        # episode that was never added to this session's cast.
+        crew = svc.database.media_crew(media_id) or svc.metadata.kodi_crew(media)
+    elif mapped:
+        crew = svc.analyzer.crew_for(media_id, media)
+    else:
+        crew = svc.metadata.get_crew(media)
+        svc.database.set_media_crew(media_id, crew)
     gallery_ready, gallery_queued = svc.database.gallery_counts(
         media_id, svc.recognizer.model_id, svc.recognizer.model_version
     )
@@ -226,7 +228,8 @@ def session_start(request: SessionStartRequest) -> dict:
         "media_key": media_key,
         "gallery_ready": gallery_ready,
         "gallery_queued": gallery_queued,
-        "crew": svc.analyzer.crew_for(media_id, request.media),
+        # engine-v15: the add-on shows the crew from the X-Ray press on, before any answer
+        "crew": crew,
         "cast_scope": svc.database.cast_scope_by_id(media_id),
         "external_engine": external_engine(),
     }

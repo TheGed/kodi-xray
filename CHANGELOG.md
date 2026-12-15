@@ -4,6 +4,22 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.3.2, engine 24, Windows server 15
+
+- **Engine 24** can prepare the cast faster when you start a TV episode.
+  X-Ray reuses the connection to TMDb while it looks up cast members.
+- If the first cast request fails, X-Ray tries again when you press the
+  button. The panel can update when the missing cast photos arrive.
+- **Screen capture** waits for Kodi to pause before taking a screenshot.
+  On Android, the Screen capture helper (1.0.1) frees the image when a
+  capture finishes after a timeout.
+- The start page checks the Internal engine again if it couldn't confirm
+  that the face models were ready.
+- Engine 24 keeps saved credits when a refresh fails. Character names
+  containing a comma stay together. Older results are checked again once.
+- **Windows server 15** includes engine 24. Starting or updating the server
+  can continue if Windows couldn't start the PowerShell transcript.
+
 ## Add-on 1.3.1, Windows server 14
 
 - **Finish Setup** waits briefly for the Internal engine to start before

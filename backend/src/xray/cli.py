@@ -33,7 +33,11 @@ def _doctor() -> int:
         "background_index_disabled": not settings.background_index.enabled,
     }
     print(json.dumps(checks, indent=2))
-    return 0 if all(value for key, value in checks.items() if key != "disk_free_bytes") else 1
+    optional = {"disk_free_bytes"}
+    # Only the direct NFS extractor calls the binaries. Video file uses PyAV.
+    if not settings.path_maps:
+        optional.update(("ffmpeg", "ffprobe"))
+    return 0 if all(value for key, value in checks.items() if key not in optional) else 1
 
 
 def _health() -> int:

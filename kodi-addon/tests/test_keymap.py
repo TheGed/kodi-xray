@@ -3,6 +3,7 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
+from xml.etree import ElementTree
 
 import pytest
 
@@ -40,19 +41,71 @@ def test_current_key(keymap, section, open_tag, close_tag, expected):
     assert keymap.current_key() == expected
 
 
-def test_panel_keymap_only_while_the_panel_is_open(keymap):
+def _global_actions(directory):
+    actions = {}
+    # Kodi Piers loads files by name and replaces an earlier action for the same button.
+    for path in sorted(directory.glob("*.xml"), key=lambda path: path.name):
+        for device in ElementTree.parse(path).getroot().find("global"):
+            for button in device:
+                actions[device.tag, button.tag] = button.text
+    return actions
+
+
+@pytest.mark.parametrize("android", [False, True])
+@pytest.mark.parametrize("colour", ["red", "green", "yellow", "blue"])
+def test_panel_keymap_only_overrides_global_colours_while_open(keymap, tmp_path, android, colour):
     calls = []
     keymap.xbmc.executebuiltin = calls.append
+    _android(keymap, android)
+    keymap.write_keymap("remote", f"<{colour}>", f"</{colour}>", also=[("keyboard", "<f4>", "</f4>")])
+    before = {p.name: p.read_bytes() for p in tmp_path.glob("*.xml")}
+    actions = _global_actions(tmp_path)
+    assert actions["remote", colour] == keymap.ACTION
+    if android:
+        assert actions["keyboard", colour] == keymap.ACTION
+
+    legacy = tmp_path / "xray-panel.xml"
+    legacy.write_text(keymap.panel_keymap_xml(), encoding="utf-8")
+    calls.clear()
     keymap.set_panel_keys(True)
-    text = open(keymap.panel_keymap_path(), encoding="utf-8").read()
-    for tag in ("red", "green", "yellow", "blue"):
-        assert "<{0}>{1}</{0}>".format(tag, tag.capitalize()) in text
-    assert text.count("<red>Red</red>") == 2  # keyboard (Android) and remote (CEC, IR)
+    opened = _global_actions(tmp_path)
+    for device in ("remote", "keyboard"):
+        for tag in ("red", "green", "yellow", "blue"):
+            assert opened[device, tag] == tag.capitalize()
+    assert opened["keyboard", "f4"] == keymap.ACTION
+    assert not legacy.exists()
     keymap.set_panel_keys(False)
-    assert not os.path.exists(keymap.panel_keymap_path())
+    assert {p.name: p.read_bytes() for p in tmp_path.glob("*.xml")} == before
+    assert _global_actions(tmp_path) == actions
     keymap.set_panel_keys(False)  # nothing left: no reload
     assert calls == ["Action(reloadkeymaps)"] * 2
 
+
+@pytest.mark.parametrize("also_new", [False, True])
+def test_panel_keymap_removes_legacy_on_startup(keymap, tmp_path, also_new):
+    calls = []
+    keymap.xbmc.executebuiltin = calls.append
+    legacy = tmp_path / "xray-panel.xml"
+    legacy.write_text(keymap.panel_keymap_xml(), encoding="utf-8")
+    current = Path(keymap.panel_keymap_path())
+    if also_new:
+        current.write_text(keymap.panel_keymap_xml(), encoding="utf-8")
+    keymap.set_panel_keys(False)
+    assert not legacy.exists() and not current.exists()
+    assert calls == ["Action(reloadkeymaps)"]
+
+
+@pytest.mark.parametrize("filename", ["xray-panel.xml", "zz-xray-panel.xml"])
+def test_panel_keymap_leaves_an_unrelated_file_alone(keymap, tmp_path, filename):
+    keymap.xbmc.executebuiltin = lambda _: None
+    other = tmp_path / filename
+    custom = b"<keymap><global><remote><blue>Info</blue></remote></global></keymap>"
+    other.write_bytes(custom)
+    for on in (False, True, False):
+        keymap.set_panel_keys(on)
+        assert other.read_bytes() == custom
+        assert _global_actions(tmp_path).get(("remote", "green")) == ("Green" if on else None)
+    assert list(tmp_path.glob("*.xml")) == [other]
 
 
 def _android(keymap, on):

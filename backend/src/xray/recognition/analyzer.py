@@ -5,6 +5,7 @@ import hmac
 import logging
 import secrets
 import shutil
+import sqlite3
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -27,7 +28,7 @@ logger = logging.getLogger("xray.analyzer")
 
 # Part of the analysis cache key: a paused frame is analysed again after an
 # engine update instead of returning a result made with the old rules.
-ANALYZER_VERSION = "8"  # 1.2.1: discard results from incomplete video reads
+ANALYZER_VERSION = "9"  # 1.3.2: older answers split role names at commas
 
 
 class SceneAnalyzer:
@@ -494,9 +495,12 @@ class SceneAnalyzer:
             )
         return response
 
-    def _cast_person(self, person) -> int | None:
+    def _cast_person(self, person, *, connection: sqlite3.Connection | None = None) -> int | None:
         try:
-            return self.database.upsert_person(person.external_id, person.name, person.external_aliases)
+            fields = (person.external_id, person.name, person.external_aliases)
+            if connection is None:
+                return self.database.upsert_person(*fields)
+            return self.database.upsert_person(*fields, connection=connection)
         except PersonIdentityConflict:
             # Engine 23: an existing Kodi credit may have a separate TMDb record
             # on another title. Never merge roles or photos on a name match alone.
@@ -506,14 +510,19 @@ class SceneAnalyzer:
     def _sync_cast(self, media_id: int, cast: list[Any]) -> None:
         from xray.metadata.providers import KodiMetadataProvider
 
+        if not cast:
+            return
         provider = KodiMetadataProvider()
-        for item in cast:
-            person = provider._person(item)
-            person_id = self._cast_person(person)
-            if person_id is None:
-                continue
-            self.database.set_roles(media_id, person_id, person.roles)
-            self.database.enqueue_gallery(media_id, person_id, person.image_urls)
+        # 1.4.0: reuse the handle for this Kodi cast only. Each DB method commits
+        # or rolls back on exit, so the gallery worker can write between steps.
+        with self.database.connect() as connection:
+            for item in cast:
+                person = provider._person(item)
+                person_id = self._cast_person(person, connection=connection)
+                if person_id is None:
+                    continue
+                self.database.set_roles(media_id, person_id, person.roles, connection=connection)
+                self.database.enqueue_gallery(media_id, person_id, person.image_urls, connection=connection)
 
     def sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         self._sync_metadata_cast(media_id, cast)

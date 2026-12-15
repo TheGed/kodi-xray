@@ -448,8 +448,9 @@ function Update-Server {
   # A new folder of its own, readable and writable by administrators only.
   $work = Join-Path $env:TEMP ("KodiXRayServerUpdate-" + [guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory $work | Out-Null
-  icacls $work /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
   try {
+    icacls $work /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
+    if ($LASTEXITCODE) { throw "Could not protect the update folder." }
     $setup = Join-Path $work "KodiXRayServerSetup.exe"
     Write-Host "  Downloading..."
     Invoke-WebRequest $setupAsset.browser_download_url -OutFile $setup -UseBasicParsing -TimeoutSec 600
@@ -520,15 +521,19 @@ try {
       Start-ScheduledTask -TaskName $name -TaskPath "\"
       Write-Host "Starting..."
       if (-not (Wait-Ready (Read-Saved)["XRAY_API_TOKEN"])) { throw "The server did not start. See $data\server.log" }
-      Stop-Transcript | Out-Null
-      $transcript = $false
+      if ($transcript) {
+        Stop-Transcript | Out-Null
+        $transcript = $false
+      }
       if (-not $Quiet) { Show-Info }
     }
     "info" { Show-Info }
     "update" {
       # Setup writes control.log itself: this transcript stops first.
-      Stop-Transcript | Out-Null
-      $transcript = $false
+      if ($transcript) {
+        Stop-Transcript | Out-Null
+        $transcript = $false
+      }
       Update-Server
     }
   }

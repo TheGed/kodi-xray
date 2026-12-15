@@ -1,6 +1,6 @@
 """Review #4 and #7: every redirect is checked before it is requested, and a photo's size is
 bounded while it downloads and once it is decoded."""
-import threading
+import socket
 
 import httpx
 import numpy as np
@@ -89,3 +89,30 @@ def test_a_large_photo_is_kept_small_once_decoded(gallery):
     routes["https://img.example/a.jpg"] = lambda r: httpx.Response(200, content=jpeg(4000, 3000),
                                                                    headers={"content-type": "image/jpeg"})
     assert builder._download("https://img.example/a.jpg").shape == (1200, 1600, 3)
+
+
+@pytest.mark.parametrize("addresses,public", [
+    (["1.1.1.1", "2606:4700::1111", "::ffff:1.1.1.1"], True),
+    (["1.1.1.1", "192.168.1.20"], False),  # all DNS answers must be public
+    (["::ffff:100.64.0.1"], False),
+    (["100.64.0.1"], False),
+    (["::ffff:127.0.0.1"], False),
+    (["::ffff:224.0.0.1"], False),
+    (["224.0.0.1"], False),
+    (["ff02::1"], False),
+    (["fec0::1"], False),
+    (["0.0.0.0"], False),
+    (["::"], False),
+    ([], False),
+])
+def test_gallery_requires_public_unicast_dns_answers(monkeypatch, addresses, public):
+    def resolve(host, port, *, type):
+        assert (host, port, type) == ("images.example", 443, socket.SOCK_STREAM)
+        return [(None, None, None, None, (address, port)) for address in addresses]
+
+    monkeypatch.setattr(module.socket, "getaddrinfo", resolve)
+    if public:
+        GalleryBuilder._reject_private_host("images.example")
+    else:
+        with pytest.raises(RuntimeError):
+            GalleryBuilder._reject_private_host("images.example")

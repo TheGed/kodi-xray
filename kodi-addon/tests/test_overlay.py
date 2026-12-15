@@ -1517,19 +1517,49 @@ def _episode_window(overlay, info, scope="episode"):
     return window, calls
 
 
-def test_incremental_draw_does_not_hold_superseded_text(overlay, monkeypatch):
+@pytest.mark.parametrize("style, target", [("bottom", "faces"), ("faces", "bottom")])
+def test_style_holds_replaced_backdrop_even_when_face_outlines_are_kept(overlay, monkeypatch, style, target):
+    window = render(overlay, style)
+    backdrop = next(c for c in window.window.controls if isinstance(c, Image) and c.w == 1920)
+    markers = frame_parts(window)
+    held = []
+
+    def sleep(duration):
+        if duration == window.STALE_HOLD_MS:
+            held.extend(window.window.controls)
+
+    monkeypatch.setattr(overlay.xbmc, "sleep", sleep)
+    window._on_action(0, 61585)  # F2
+    assert window.style == target
+    current = window.window.controls
+    replacement = next(c for c in current if isinstance(c, Image) and c.w == 1920)
+    assert any(marker in current for marker in markers)
+    assert backdrop not in current
+    assert replacement.color == backdrop.color
+    assert backdrop in held and replacement in held
+    assert window.selectables[window.selected]["kind"] == "style"
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_incremental_draw_does_not_hold_superseded_text(overlay, monkeypatch, style):
     waits = []
     monkeypatch.setattr(overlay.xbmc, "sleep", waits.append)
-    window = render(overlay, "bottom")
+    window = render(overlay, style)
+    backdrop = next(c for c in window.window.controls if isinstance(c, Image) and c.w == 1920)
+    focus = window.selected
     waits.clear()
-    window._on_action(0, 61586)
+    window._on_action(0, 61586)  # F3
+    assert backdrop in window.window.controls and window.selected == focus
     assert window.STALE_HOLD_MS not in waits
     window, _ = _episode_window(overlay, SERIES_INFO)
     window._open_cast()
     assert window.STALE_HOLD_MS in waits  # replacement backdrop still gets its hold
+    backdrop = window.window.controls[0]
     waits.clear()
     window._move(0, -1)
+    assert window._hint_mode == "tab" and window.STALE_HOLD_MS not in waits
     window._switch_cast("series")
+    assert backdrop in window.window.controls and window.selectables[window.selected]["id"] == "series"
     assert window.STALE_HOLD_MS not in waits
 
 

@@ -110,6 +110,8 @@ def test_unreadable_video_is_a_read_error(served):
     "https://192.168.1.10:8790/x", "http://kodi.local:8790/x", "http://8.8.8.8:8790/x",
     "http://192.168.1.10/x", "http://u:p@192.168.1.10:8790/x", "http://192.168.1.10:8790/x?y=1",
     "file:///etc/passwd",
+    "http://[::ffff:8.8.8.8]:8790/v", "http://0.0.0.0:8790/v", "http://[::]:8790/v",
+    "http://224.0.0.1:8790/v", "http://[ff02::1]:8790/v", "http://192.0.2.10:8790/v",
 ])
 def test_only_the_home_network_over_plain_http(url):
     with pytest.raises(ValueError):
@@ -118,7 +120,9 @@ def test_only_the_home_network_over_plain_http(url):
 
 @pytest.mark.parametrize("url", ["http://192.168.1.10:8790/a/video", "http://127.0.0.1:40000/a/video",
                                  "http://10.0.0.5:1/v", "http://[fe80::1]:8790/v",
-                                 "http://100.87.73.69:8790/v"])  # Tailscale
+                                 "http://[fd7a:115c:a1e0::1]:8790/v",
+                                 "http://100.87.73.69:8790/v", "http://[::ffff:100.87.73.69]:8790/v",
+                                 "http://[::ffff:192.168.1.10]:8790/v", "http://[::1]:8790/v"])
 def test_home_network_addresses_are_fine(url):
     assert check_video_url(url) == url
 
@@ -262,7 +266,7 @@ def test_answers_saved_before_silent_eof_fix_are_never_served():
     """Previously cached answers could contain a frame from before a silent EOF."""
     from xray.recognition import analyzer
 
-    assert analyzer.ANALYZER_VERSION == "8"
+    assert int(analyzer.ANALYZER_VERSION) >= 8
 
 
 class _FakeFrame:

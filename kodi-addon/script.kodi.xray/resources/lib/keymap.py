@@ -311,7 +311,10 @@ def sync_android_keys(reload=True):
 # blue Play). Kodi maps them globally to the TV, Videos, Music and Pictures windows, and an
 # add-on dialog never sees a key the keymap turned into a window change, so a second keymap maps
 # them to Kodi's Red/Green/Yellow/Blue actions, only while the panel is open.
-PANEL_KEYMAP = "xray-panel.xml"
+# Kodi loads keymaps by filename and the last mapping wins within the same context.
+# The panel's global colour actions must load after xray.xml and xray-android.xml.
+PANEL_KEYMAP = "zz-xray-panel.xml"
+LEGACY_PANEL_KEYMAP = "xray-panel.xml"
 
 
 def panel_keymap_path():
@@ -328,16 +331,34 @@ def panel_keymap_xml():
 def set_panel_keys(on):
     """Install (on) or remove the panel's colour-button keymap and reload Kodi's keymaps."""
     path = panel_keymap_path()
-    if on:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(panel_keymap_xml())
-    else:
+    legacy = os.path.join(os.path.dirname(path), LEGACY_PANEL_KEYMAP)
+    # Never replace a user's mapping. Both temporary names sort after the
+    # normal X-Ray maps, even when the first name is already in use.
+    fallback = os.path.join(os.path.dirname(path), "zzz-xray-panel.xml")
+    expected = panel_keymap_xml()
+    changed = active = False
+    for candidate in (legacy, path, fallback):
         try:
-            os.remove(path)
+            if os.path.islink(candidate):
+                continue
+            with open(candidate, encoding="utf-8", errors="replace") as handle:
+                if handle.read(len(expected) + 1) != expected:
+                    continue
+            if on and candidate != legacy and not active:
+                active = True
+            else:
+                os.remove(candidate)
+                changed = True
         except FileNotFoundError:
-            return
-    xbmc.executebuiltin("Action(reloadkeymaps)")
+            if on and candidate != legacy and not active:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(candidate, "x", encoding="utf-8") as handle:
+                    handle.write(expected)
+                active = True
+    if changed or active:
+        xbmc.executebuiltin("Action(reloadkeymaps)")
+    if on and not active:
+        raise OSError("panel keymap filenames are already in use")
 
 
 def install_default_key(addon):

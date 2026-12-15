@@ -6,14 +6,16 @@ import json
 import logging
 import sqlite3
 import sys
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from xray.api.schemas import FrameXRayRequest, MediaPayload
+from xray.api.schemas import CastMember, FrameXRayRequest, MediaPayload
 from xray.config import Settings
 from xray.db import Database
 from xray.privacy import media_identity_key, redact_url
@@ -159,6 +161,28 @@ def frame_request(**media) -> FrameXRayRequest:
     )
 
 
+def test_screen_refreshes_pre_upgrade_split_roles_once(tmp_path, monkeypatch):
+    from xray.recognition import analyzer as module
+
+    _, db, analyzer = build(tmp_path)
+    request = frame_request()
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(db, media_id)
+    person = db.upsert_person("tmdb:3084", "Marlon Brando")
+    db.set_roles(media_id, person, ["Role, Jr."])
+    pixels = png(320, 180)
+    with monkeypatch.context() as old:
+        old.setattr(module, "ANALYZER_VERSION", "8")
+        analyzer.analyze_frame(request, pixels)
+        assert analyzer.analyze_frame(request, pixels)["cache_hit"]
+    with db.connect() as con:
+        con.execute("UPDATE analyses SET response_json = replace(response_json, ?, ?)",
+                    ('"Role, Jr."', '"Role", "Jr."'))
+    fresh = analyzer.analyze_frame(request, pixels)
+    assert not fresh["cache_hit"] and "Role, Jr." in fresh["people"][0]["roles"]
+    assert analyzer.analyze_frame(request, pixels)["cache_hit"]
+
+
 def test_analyze_frame_matches_single_frame_and_downscales(tmp_path):
     _settings, database, analyzer = build(tmp_path)
     request = frame_request(file=STREAM)
@@ -248,6 +272,109 @@ def test_frame_endpoint_and_session_start_without_file(client, caplog):
     assert svc.metadata.calls == 1
     everything = started.text + response.text + caplog.text
     assert SECRET not in everything
+
+
+@pytest.mark.parametrize("start_cached", [False, True])
+def test_session_refresh_keeps_cast_scope_crew_and_series_consistent(client, monkeypatch, start_cached):
+    import httpx
+    from xray.metadata.providers import CompositeMetadataProvider
+
+    http, svc = client
+    payload = {"client_id": "test", "media": {"media_type": "episode", "show": "Fixture",
+               "season": 1, "episode": 1, "show_unique_ids": {"tmdb": "1234"}}}
+    calls = []
+    actor = {"id": 1, "name": "First", "character": "Guest"}
+    other = {"id": 2, "name": "Other", "character": "Lead"}
+    director = {"id": 3, "name": "Director", "job": "Director"}
+
+    def start(fail=False, empty=False):
+        calls.clear()
+        provider = CompositeMetadataProvider(Settings.model_validate({
+            "api_token": "x" * 32, "tmdb_token": "fixture", "metadata": {"tvmaze_enabled": False}}))
+        svc.metadata = svc.analyzer.metadata = provider
+
+        def get(path, *args, **kwargs):
+            calls.append(path)
+            if path.endswith("/aggregate_credits"):
+                if fail and start_cached:
+                    raise httpx.ReadTimeout("series timeout")
+                return {"cast": [] if empty else [other, actor]}
+            assert path.endswith("/episode/1/credits")
+            if fail and calls.count(path) == 1:
+                raise httpx.ReadTimeout("episode timeout")
+            return {"cast": [], "crew": []} if empty else {"cast": [actor], "crew": [director]}
+
+        monkeypatch.setattr(provider.tmdb, "_get", get)
+        result = http.post("/api/v1/session/start", headers=AUTH, json=payload)
+        assert result.status_code == 202, result.text
+        return result.json()
+
+    if start_cached:
+        before = start()
+        assert before["cast_scope"] == "episode" and before["crew"]
+    result = start(fail=True)
+    key = result["media_key"]
+    assert len([p for p in calls if p.endswith("/episode/1/credits")]) == 1
+    assert result["cast_scope"] == ("episode" if start_cached else "show")
+    assert result["crew"] == (before["crew"] if start_cached else [])
+    cast = http.get(f"/api/v1/media/{key}/cast", headers=AUTH).json()
+    assert [p["name"] for p in cast["series"]] == ["Other", "First"]
+    assert [p["name"] for p in cast["cast"]] == (["First"] if start_cached else [])
+    refreshed = start()
+    assert refreshed["cast_scope"] == "episode" and refreshed["crew"]
+    assert [p["name"] for p in svc.database.media_cast(key)] == ["First"]
+    if start_cached:
+        empty = start(empty=True)
+        assert empty["cast_scope"] == "show" and empty["crew"] == []
+
+
+def test_mapped_nfs_session_prepares_episode_and_series_credits(client, tmp_path, monkeypatch):
+    from xray.media.paths import SecurePathResolver
+    from xray.metadata.providers import KodiMetadataProvider, PersonMetadata
+
+    http, svc = client
+    path = tmp_path / "Show.S01E01.mkv"
+    path.touch()
+    prefix = "nfs://nas/media/"
+    svc.settings = Settings.model_validate({
+        "api_token": "x" * 32,
+        "screen": {"enabled": False},
+        "media": {"roots": [tmp_path]},
+        "path_maps": [{"kodi_prefix": prefix, "backend_prefix": tmp_path}],
+    })
+    svc.resolver = SecurePathResolver(svc.settings)
+    svc.extractor = SimpleNamespace(probe=lambda _: SimpleNamespace(duration=60.0))
+    episode_actor = PersonMetadata("tmdb:11", "Episode Actor", ["Guest"], ["https://example.org/guest.jpg"])
+    series_actor = PersonMetadata("tmdb:22", "Series Actor", ["Lead"], ["https://example.org/lead.jpg"])
+    monkeypatch.setattr(svc.metadata, "resolve_media", KodiMetadataProvider().resolve_media, raising=False)
+    monkeypatch.setattr(svc.metadata, "get_cast", lambda _: [episode_actor])
+    monkeypatch.setattr(svc.metadata, "series_cast", lambda _: [series_actor], raising=False)
+    monkeypatch.setattr(svc.metadata, "cast_scope", lambda _: "episode", raising=False)
+    payload = {"client_id": "cb1", "media": {
+        "file": prefix + path.name, "media_type": "episode", "show": "Show", "season": 1, "episode": 1,
+    }}
+
+    started = http.post("/api/v1/session/start", headers=AUTH, json=payload)
+    assert started.status_code == 202, started.text
+    body = started.json()
+    media_id = svc.database.media_id(body["media_key"])
+    assert body["cast_scope"] == "episode" and body["gallery_queued"] == 1
+    assert body["crew"] and svc.database.media_crew(media_id) == svc.metadata.get_crew(None)
+    cast = http.get(f"/api/v1/media/{body['media_key']}/cast", headers=AUTH).json()
+    assert cast["scope"] == "episode"
+    assert [(p["id"], p["roles"]) for p in cast["cast"]] == [("tmdb:11", ["Guest"])]
+    assert {p["id"]: p["in_episode"] for p in cast["series"]} == {"tmdb:11": True, "tmdb:22": False}
+
+    saved_crew = svc.database.media_crew(media_id)
+    monkeypatch.setattr(svc.metadata, "get_crew", lambda _: [])
+    repeated = http.post("/api/v1/session/start", headers=AUTH, json=payload)
+    assert repeated.json()["crew"] == body["crew"]
+    assert svc.database.media_crew(media_id) == saved_crew
+
+    payload["media"]["file"] = "nfs://nas/other/" + path.name
+    rejected = http.post("/api/v1/session/start", headers=AUTH, json=payload)
+    assert rejected.status_code == 422
+    assert http.get(f"/api/v1/media/{body['media_key']}/cast", headers=AUTH).json() == cast
 
 
 def test_session_start_reports_the_packaged_server_version_only_on_authentication(client, monkeypatch):
@@ -916,3 +1043,97 @@ def test_session_skips_conflicting_alias_but_keeps_both_people_and_later_credits
         roles = db.execute("SELECT p.name,r.role FROM roles r JOIN people p ON p.id=r.person_id "
                            "WHERE r.media_id=? ORDER BY p.name", (media_id,)).fetchall()
     assert [tuple(row) for row in roles] == [("Actor One", "Sonny"), ("Actor Two", "Guest")]
+
+
+def test_kodi_cast_reuses_one_connection_and_preserves_roles_cache_and_gallery(tmp_path, monkeypatch):
+    _, database, analyzer = build(tmp_path)
+    media_id = database.upsert_media("key", "kodi-screen", 0, {})
+    person_id = database.upsert_person("kodi:1", "Actor One")
+    database.set_roles(media_id, person_id, ["Role, Jr."], series=True)
+    database.enqueue_gallery(media_id, person_id, ["https://images.example/old.jpg"])
+    claim = database.claim_gallery_job()
+    cached = {"people": []}
+    database.put_analysis(media_id, 12.5, 25, "model", cached, 1)
+    new_urls = ["https://images.example/new.jpg"]
+    cast = [CastMember(id="kodi:1", name="Actor One", roles=["Role, Jr."], image_urls=new_urls),
+            CastMember(id="kodi:2", name="Actor Two")]
+
+    connections = []
+    original_connect = database.connect
+
+    @contextmanager
+    def count_connections():
+        with original_connect() as connection:
+            connections.append(connection)
+            yield connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "connect", count_connections)
+        analyzer._sync_cast(media_id, [])
+        assert not connections
+        analyzer._sync_cast(media_id, cast)
+        assert len(connections) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connections[0].execute("SELECT 1")
+
+    assert database.get_cached(media_id, 25, "model") is None
+    assert [(row["id"], row["roles"]) for row in database.media_cast("key")] == [
+        ("kodi:1", ["Role, Jr."]), ("kodi:2", []),
+    ]
+    with database.connect() as connection:
+        jobs = connection.execute("SELECT claim_id,state,attempts,urls_json FROM gallery_jobs").fetchall()
+    assert [tuple(job) for job in jobs] == [(claim["lease_id"], "running", 1, json.dumps(new_urls))]
+    database.put_analysis(media_id, 12.5, 25, "model", cached, 1)
+    analyzer._sync_cast(media_id, cast)
+    assert database.get_cached(media_id, 25, "model") == cached
+
+
+def test_kodi_cast_rolls_back_conflict_before_next_credit(tmp_path, monkeypatch):
+    from xray.metadata.providers import KodiMetadataProvider
+
+    _, database, analyzer = build(tmp_path)
+    media_id = database.upsert_media("key", "kodi-screen", 0, {})
+    conflicting = database.upsert_person("kodi:conflict", "Kodi name")
+    separate = database.upsert_person("tmdb:1", "TMDb name")
+    cast = [CastMember(id="kodi:first", name="First", roles=["Lead"],
+                       image_urls=["https://images.example/first.jpg"]),
+            CastMember(id="kodi:conflict", name="Conflict", roles=["Wrong"]),
+            CastMember(id="kodi:last", name="Last", roles=["Guest"])]
+
+    statements = []
+    original_connect = database.connect
+
+    @contextmanager
+    def trace_connection():
+        with original_connect() as connection:
+            connection.set_trace_callback(statements.append)
+            yield connection
+
+    original_person = KodiMetadataProvider._person
+
+    def person(member):
+        if member is not cast[0]:
+            # A separate writer can take the lock after a valid actor and after a conflict.
+            with closing(sqlite3.connect(database.path, timeout=0)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                writer.rollback()
+        credit = original_person(member)
+        if member is cast[1]:
+            return replace(credit, external_aliases=["tmdb:1"])
+        return credit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "connect", trace_connection)
+        patch.setattr(KodiMetadataProvider, "_person", staticmethod(person))
+        analyzer._sync_cast(media_id, cast)
+
+    assert [sql.strip() for sql in statements if sql.startswith(("BEGIN", "COMMIT", "ROLLBACK"))] == [
+        "BEGIN IMMEDIATE", "COMMIT", "BEGIN", "COMMIT", "BEGIN", "COMMIT",
+        "BEGIN IMMEDIATE", "ROLLBACK",
+        "BEGIN IMMEDIATE", "COMMIT", "BEGIN", "COMMIT",
+    ]
+    assert database.person_external_ids(conflicting) == ["kodi:conflict"]
+    assert database.person_external_ids(separate) == ["tmdb:1"]
+    assert [(row["id"], row["roles"]) for row in database.media_cast("key")] == [
+        ("kodi:first", ["Lead"]), ("kodi:last", ["Guest"]),
+    ]

@@ -20,7 +20,9 @@ import numpy as np
 
 # Tailscale and other VPNs (RFC 6598 shared space): a Kodi device reached through a subnet
 # router has an address here, not a 192.168.x one.
-SHARED_SPACE = ipaddress.ip_network("100.64.0.0/10")
+LAN_NETWORKS = tuple(map(ipaddress.ip_network, (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7",
+)))
 OPEN_TIMEOUT_MS = 15000
 READ_TIMEOUT_MS = 15000
 
@@ -49,7 +51,10 @@ def check_video_url(url: str) -> str:
         address = ipaddress.ip_address(parsed.hostname)
     except ValueError as exc:
         raise ValueError("video_url must use an IP address") from exc
-    if not (address.is_private or address.is_loopback or address.is_link_local or address in SHARED_SPACE):
+    # ipaddress's special-use classification varies across Python releases. Allow actual LAN,
+    # VPN, link-local and loopback destinations, including their IPv4-mapped spellings (Neon #14).
+    address = getattr(address, "ipv4_mapped", None) or address
+    if not (address.is_loopback or address.is_link_local or any(address in network for network in LAN_NETWORKS)):
         raise ValueError("video_url must point into the home network")
     return url
 

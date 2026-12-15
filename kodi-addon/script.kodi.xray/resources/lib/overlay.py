@@ -127,6 +127,7 @@ class OverlayWindow:
     def __init__(self):
         self.window = xbmcgui.Window(12005)
         self.dynamic_controls = []
+        self._backdrop = None
         self.closed = False
         self.selectables = []
         self.click_extras = []  # mouse targets that are not focus targets (page arrows)
@@ -312,9 +313,10 @@ class OverlayWindow:
         """Attach every control of this draw in one call, then place the focus frame;
         the previous draw's controls go only after that."""
         pending, self._pending = self._pending or [], []
-        # 1.3.1: keeping a backdrop also leaves the outgoing text exposed. Do not
-        # hold it across frames underneath its replacement on incremental draws.
-        retained = hints_only or (self._draw_layers is not None and bool(self.dynamic_controls))
+        # 1.3.1 follow-up (Neon): keep the old draw through backdrop replacement even
+        # when face outlines were adopted. With a shared backdrop, retire outgoing
+        # text immediately so it cannot show through underneath the new text.
+        retained = hints_only or (self._draw_layers is not None and self._backdrop in self.dynamic_controls)
         if self._old_layers:
             # Kept controls are collected in drawing order, but Kodi leaves them where
             # they were attached. Remember that order for the next incremental draw.
@@ -1193,6 +1195,7 @@ class OverlayWindow:
         else:
             self._stale = stale
         self.dynamic_controls = []
+        self._backdrop = None
         self.selectables = []
         self.click_extras = []
         self.frame = []
@@ -1518,11 +1521,11 @@ class OverlayWindow:
         up = self._bottom_shift < 0
         if up:  # at the top (drawn 760 px higher): backdrop from the screen edge, OSD zone kept clear,
             top = -self.T_SHIFT  # buttons below the cards, a rule on the edge facing the picture
-            block(0, top, 1920, self.T_CARDS_H, self._backdrop_colour())
+            self._backdrop = block(0, top, 1920, self.T_CARDS_H, self._backdrop_colour())
             block(0, top + self.T_CARDS_H - 2, 1920, 2, b["rule"])
             self._bottom_header(label, selectable, block, Y, None, top + self.T_ROW_Y, crew=len(crew))
         else:
-            block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
+            self._backdrop = block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
             rule_end = self._crew_left(len(crew)) - self.C_DOCK_PAD - 16 if crew else self.B_RIGHT
             self._bottom_header(label, selectable, block, Y, rule_end, crew=len(crew))
         if self._prelim:
@@ -2601,7 +2604,7 @@ class OverlayWindow:
             top, end = self._faces_dock_top(), 1080
             area = top
         self._draw_frames(block, (top, end))
-        block(0, top, 1920, end - top, self._backdrop_colour())
+        self._backdrop = block(0, top, 1920, end - top, self._backdrop_colour())
         if up:
             block(0, end - 2, 1920, 2, b["rule"])
         # X-RAY, the buttons and two hint lines centred in the space left of the crew dock
@@ -2828,7 +2831,7 @@ class OverlayWindow:
         b = self.BOTTOM
         X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
         top = self.A_TOP
-        block(0, top, 1920, 1080 - top, self._backdrop_colour())
+        self._backdrop = block(0, top, 1920, 1080 - top, self._backdrop_colour())
         cast = self.cast or []
         rows = self._cast_rows()
         page = max(0, min(page, rows - self.A_VISIBLE_ROWS))
@@ -3050,7 +3053,7 @@ class OverlayWindow:
         X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
         x0, y0 = self.I_X, self.I_Y
         left, right = x0 + self.I_PAD, x0 + self.I_W - self.I_PAD
-        block(x0, y0, self.I_W, self.I_H, self._backdrop_colour())
+        self._backdrop = block(x0, y0, self.I_W, self.I_H, self._backdrop_colour())
         # Header: the All Cast pattern, Play on the right
         top = y0 + 20
         label(left, top, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
