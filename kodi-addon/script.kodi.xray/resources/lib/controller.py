@@ -280,7 +280,8 @@ class Controller:
 
     def _engine_settings(self):
         return (self.engine_mode(), self.addon.getSetting("engine_path"),
-                self.addon.getSetting("engine_port") or "8789", self.addon.getSetting("tmdb_token"))
+                self.addon.getSetting("engine_port") or "8789", self.addon.getSetting("tmdb_token"),
+                self.addon.getSetting("engine_mode") or "internal")
 
     def _source_signature(self):
         external = self.engine_mode() == "external"
@@ -326,26 +327,38 @@ class Controller:
                 self._start_error_logged = True
                 xbmc.log("Kodi X-Ray: engine start failed: {!r}".format(exc), xbmc.LOGWARNING)
             self.engine_starting = False
+            if HOME is not None and not stopping():
+                HOME.setProperty("XRay.EngineStartError", "Engine not available: see Settings")
             return False
 
     def _start_engine(self, force, quiet):
         self.addon = xbmcaddon.Addon()
         signature = self._engine_settings()
-        if not force and signature == self.engine_signature:
+        previous = self.engine_signature
+        if not force and signature == previous:
             return False
-        if signature != self.engine_signature:
+        unsupported = signature[0] == "external" and signature[-1] == "internal"
+        if signature != previous:
             self._engine_reset()  # new engine settings: automatic restarts may try again
+            if not unsupported:
+                if self._later_engine and previous and previous[0] == "external" and previous[-1] == "internal":
+                    HOME.clearProperty(NO_ENGINE_TOAST)  # the queued warning was never shown
+                self._clear_engine_notice()
         self.engine_signature = signature
         # Any start in flight is replaced (its result is ignored by serial): every
         # return below without a new start must not leave "Engine starting…" behind.
         self.engine_live = self.engine_starting = False
         self.engine_wait_failed = False
         self.engine_message = None
+        HOME.clearProperty("XRay.EngineStartError")
+        # Only an attempt marker crosses the service/menu boundary, never the key.
+        HOME.setProperty("XRay.EngineAttempt", repr(time.monotonic()))
         if self.engine_mode() != "internal":
             ENGINE.stop()
-            if (self.addon.getSetting("engine_mode") or "internal") == "internal":
+            if unsupported:
                 self._no_engine_notice()
             return False
+        HOME.clearProperty("XRay.EngineIdle")
         self.engine_restarted_at = time.monotonic()
         try:
             port = int(signature[2])
@@ -367,6 +380,7 @@ class Controller:
                 self.engine_message = "Engine not available: see Settings"
             self._engine_failed(self.engine_message, quiet=quiet)
             return False
+        self._clear_engine_notice()
         self.engine_starting = self.engine_live = True
         self.next_ping = time.monotonic() + 30
         # This start's own process, token and serial: another start may replace them.
@@ -386,7 +400,12 @@ class Controller:
             return
         HOME.setProperty(NO_ENGINE_TOAST, "true")
         self._tell("No face engine for this device. Choose External engine (your home server) "
-                   "in Settings \u2192 Setup.", seconds=8.0)
+                   "in Settings \u2192 Setup.", seconds=8.0, engine=True)
+
+    def _clear_engine_notice(self):
+        if self._later_engine:
+            self._later_engine = None
+            self.engine_notified = False
 
     def _engine_reset(self):
         self.engine_failures = 0
@@ -402,10 +421,15 @@ class Controller:
             # A hung engine would otherwise stay (one without --idle-exit until Kodi exits).
             ENGINE.stop()
             self.engine_starting = False
-        if quiet or self.engine_notified or not (message or self.engine_failures >= 2):
+        if message is None and self.engine_failures >= 2:
+            message = "Face engine keeps stopping. Details: engine.log in the add-on data folder."
+        if not message:
+            return
+        HOME.setProperty("XRay.EngineStartError", message)
+        if quiet or self.engine_notified:
             return
         self.engine_notified = True
-        self._tell(message or "Face engine keeps stopping. Details: engine.log in the add-on data folder.")
+        self._tell(message, engine=True)
 
     def _can_send(self):
         """1.2.1: only send data once our own process has answered with its token."""
@@ -428,6 +452,8 @@ class Controller:
             if retry:
                 self._set_state("unavailable", active=False, count=0)
             return
+        self._clear_engine_notice()
+        HOME.clearProperty("XRay.EngineStartError")
         HOME.clearProperty("XRay.EngineIdle")
         self._note_engine_models()
         with self._video_lock:
@@ -1052,18 +1078,21 @@ class Controller:
         self._track_browsing()
         self._watch_return()
         self._reopen_tick()
-        self._analysing_tick()
-        if self.overlay is not None and hasattr(self.overlay, "animate"):
-            self.overlay.animate()  # a notice on the panel goes after its time
-        FILES.tidy()  # a kept video handle nobody asked for in a minute is closed
         if HOME.getProperty("XRay.RestartEngine") == "true":
-            HOME.clearProperty("XRay.RestartEngine")
+            # 1.3.1 (CB1 first use): retire the old build's warning before a dock can open.
+            self._clear_engine_notice()
             self._engine_reset()
+            HOME.clearProperty("XRay.EngineStartError")
+            HOME.clearProperty("XRay.RestartEngine")
             if HOME.getProperty("XRay.EngineIdle") == "true" and not self.engine_starting \
                     and active_video_player_id() is None:
                 self.engine_signature = None  # stopped while nothing plays: the next playback starts the new one
             else:
                 self.start_engine(force=True)  # a new engine was installed
+        self._analysing_tick()
+        if self.overlay is not None and hasattr(self.overlay, "animate"):
+            self.overlay.animate()  # a notice on the panel goes after its time
+        FILES.tidy()  # a kept video handle nobody asked for in a minute is closed
         if HOME.getProperty("XRay.Maintenance"):
             self._maintenance(HOME.getProperty("XRay.Maintenance"))
         self._engine_update_tick()
@@ -1091,8 +1120,8 @@ class Controller:
                 break
             if owner and owner[0] != self._request_owner():
                 continue
-            if kind in ("engine", "ping") and generation != ENGINE.serial:
-                continue  # about an engine that has been started again since (serial)
+            if kind in ("engine", "ping") and (generation != ENGINE.serial or self.engine_mode() != "internal"):
+                continue  # from a replaced start, or Internal is no longer selected
             if kind == "engine":
                 self._engine_ready(result)
                 continue
@@ -1412,7 +1441,10 @@ class Controller:
         self.overlay.activate(self.open_person, self._overlay_closed)
         self.overlay.on_show_now = lambda: self._show_now(generation)
         xbmc.log("Kodi X-Ray: analysing dock ({}, {} crew)".format(endpoint, len(crew)), xbmc.LOGINFO)
-        later, self._later = self._later, None
+        if self._later_engine:
+            later, self._later_engine = self._later_engine, None
+        else:
+            later, self._later = self._later, None
         if later and hasattr(self.overlay, "notice"):
             self.overlay.notice(later, 6.0)  # said while nothing was on screen
 
@@ -1773,6 +1805,7 @@ class Controller:
 
     # -- what X-Ray tells the user: on its own panel, never Kodi's toasts (owner, 2026-12-12) --
     _later = None
+    _later_engine = None  # invalidated independently when the selected engine changes or recovers
 
     def _told(self, message):
         """What X-Ray said to the user lately (tests, support)."""
@@ -1780,7 +1813,7 @@ class Controller:
         told.append(message)
         del told[:-20]
 
-    def _tell(self, message, seconds=4.0):
+    def _tell(self, message, seconds=4.0, engine=False):
         """On the panel when it is up (a band on its edge); otherwise kept for the next X-Ray
         press. Always in the log: what the user saw, for support."""
         self._told(message)
@@ -1789,7 +1822,10 @@ class Controller:
                 and overlay.notice(message, seconds):
             return
         xbmc.log("Kodi X-Ray: shown at the next X-Ray press: {}".format(message), xbmc.LOGINFO)
-        self._later = message
+        if engine:
+            self._later_engine = message
+        else:
+            self._later = message
 
     def _just_resumed(self, window=1.5):
         """The panel's Play (F4/blue) resumed playback a moment ago: the same key press, seen by
@@ -2025,6 +2061,7 @@ class Controller:
         if automatic and preference.prefers_file and not retry_screen and not self._live_tv():
             self._automatic_file(generation, preference)
             return
+        capture_started = time.monotonic()
         try:
             image, width, height = self._capture_clean()
         except (CaptureError, RuntimeError) as exc:
@@ -2057,6 +2094,9 @@ class Controller:
             return
         if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
             return
+        if self._bool_setting("debug_logging", False):
+            xbmc.log("Kodi X-Ray: screen capture {:.1f} ms".format(
+                (time.monotonic() - capture_started) * 1000), xbmc.LOGINFO)
         preference.captured()
         self._open_analysing("/api/v1/xray/frame")  # after the picture: never in it
         media = current_media(include_file=False)
@@ -2243,8 +2283,12 @@ class Controller:
                 timeout = max(settings["timeout"], self.SESSION_TIMEOUT_MIN) if kind == "session" or path == "/api/v1/xray/video" \
                     else (min(settings["timeout"], 5) if kind == "gallery" else settings["timeout"])
                 api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
+                request_started = time.monotonic()
                 result = api.get(path) if payload is None else api.post(path, payload)
                 if kind == "xray" and self._bool_setting("debug_logging", False):
+                    # 1.3.1: round trip includes encoding, transfer and engine processing.
+                    xbmc.log("Kodi X-Ray: analysis round trip {:.1f} ms".format(
+                        (time.monotonic() - request_started) * 1000), xbmc.LOGINFO)
                     xbmc.log("Kodi X-Ray: result {} people, {} unknown, {} ms: {}".format(
                         len(result.get("people", [])), result.get("unknown_faces", 0), result.get("latency_ms"),
                         [(p.get("actor", {}).get("name"), p.get("similarity"), p.get("accepted"))
@@ -2586,10 +2630,10 @@ def install_engine(force=False):
         dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
         state, message = download_engine(progress, force=force)
     finally:
-        if not (state == "busy" and already):
-            HOME.clearProperty("XRay.Downloading")  # never the other install's (review #8)
         if state == "installed":
             HOME.setProperty("XRay.RestartEngine", "true")
+        if not (state == "busy" and already):
+            HOME.clearProperty("XRay.Downloading")  # never the other install's (review #8)
         try:
             if state == "installed" and not monitor.abortRequested():
                 dialog.update(100, "Kodi X-Ray", message)

@@ -133,3 +133,66 @@ def test_setup_transaction(tmp_path, case, state, trace):
         original["server.env"] += "\nXRAY_TMDB_TOKEN=replacement"
     assert {p.name: p.read_text() for p in data.iterdir()} == original
     assert not list(app.glob("previous-*"))
+
+
+@pytest.mark.parametrize("elevated", [False, True], ids=["direct", "relaunch"])
+@pytest.mark.parametrize("quiet", [False, True], ids=["interactive", "quiet"])
+def test_update_prompts_after_elevation(tmp_path, elevated, quiet):
+    script = tmp_path / "test server.ps1"
+    source = (SERVER / "server.ps1").read_text(encoding="utf-8")
+    admin_start = source.index("$admin =")
+    admin_end = source.index("if (-not $admin)", admin_start)
+    # Replace the admin check and UAC. Keep the real command line and parameter binding.
+    stubs = r'''
+$admin = $env:XRAY_TEST_ADMIN -eq "1"
+function Start-Process($FilePath, $Verb, $ArgumentList) {
+  if ($FilePath -ne "powershell.exe" -or $Verb -ne "RunAs") { throw "Unexpected launch" }
+  Write-Host "relaunch"
+  $env:XRAY_TEST_ADMIN = "1"
+  $child = Microsoft.PowerShell.Management\Start-Process -FilePath $FilePath `
+    -ArgumentList $ArgumentList -NoNewWindow -Wait -PassThru
+  exit $child.ExitCode
+}
+'''
+    dispatch = source.index('if ($Action -eq "preflight") {\n  try')
+    # Run the real prompt paths with a synthetic release. Stop before any download or Setup.
+    update_stubs = r'''
+$data = $PSScriptRoot
+function Read-Saved { @{} }
+function Start-Transcript {}
+function Stop-Transcript {}
+function Get-InstalledVersion { "13" }
+function Invoke-RestMethod {
+  @{tag_name="server-v14"; assets=@(
+    @{name="KodiXRayServerSetup.exe"; size=1MB},
+    @{name="KodiXRayServerSetup.exe.sha256"})}
+}
+function Read-Host($Prompt) {
+  if ($Prompt -like "*and install it now?*") { Write-Host "confirm prompt"; return "n" }
+  if ($Prompt -eq "Press Enter to close") { Write-Host "close prompt"; return }
+  throw "Unexpected prompt"
+}
+function New-Item { throw "reached download preparation" }
+function Invoke-WebRequest { throw "Unexpected download" }
+'''
+    script.write_text(source[:admin_start] + stubs + source[admin_end:dispatch] +
+                      update_stubs + source[dispatch:], encoding="utf-8")
+    args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", str(script), "update"]
+    if quiet:
+        args.append("-Quiet")
+    result = subprocess.run(
+        args, env={**os.environ, "XRAY_TEST_ADMIN": "0" if elevated else "1"},
+        capture_output=True, text=True, timeout=15,
+    )
+    assert ("relaunch" in result.stdout.splitlines()) == elevated
+    if quiet:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "reached download preparation" in result.stdout
+        assert "confirm prompt" not in result.stdout
+        assert "close prompt" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "confirm prompt" in result.stdout
+        assert "Not updated." in result.stdout
+        assert "close prompt" in result.stdout

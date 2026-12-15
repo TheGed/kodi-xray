@@ -171,9 +171,9 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.3.0** | Through the Kodi X-Ray Repository |
+| Kodi add-on | **1.3.1** | Through the Kodi X-Ray Repository |
 | Face engine and Docker image | **23** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **13** | **Check for Kodi X-Ray Server Updates** in the Start menu |
+| Windows server | **14** | **Check for Kodi X-Ray Server Updates** in the Start menu |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 

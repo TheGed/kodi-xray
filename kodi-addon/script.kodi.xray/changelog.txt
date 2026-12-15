@@ -4,6 +4,17 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.3.1, Windows server 14
+
+- **Finish Setup** waits briefly for the Internal engine to start before
+  showing the menu again. An old installation warning no longer appears
+  over a working panel after the engine starts or you switch engines.
+- **Style, Match details and All Cast** reuse controls that can stay in
+  place when you switch views. This reduces redrawing on the panel.
+- **Windows server 14** keeps the quiet update option when Windows asks
+  for administrator approval. The Start menu update still asks before
+  installing. The face engine stays at version 23.
+
 ## Add-on 1.3.0, engine 23, Windows server 13
 
 - **Screen capture on Android.** On supported Android devices you can leave

@@ -18,8 +18,11 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $admin) {
   if ($Action -in @("preflight", "setup", "upgrade")) { exit 1 }  # Setup itself must already be elevated.
   # The task runs as SYSTEM and the keys are readable by administrators only: Windows asks once (UAC).
-  Start-Process powershell.exe -Verb RunAs -ArgumentList @(
+  $elevationArguments = @(
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $Action)
+  # 1.3.1: keep unattended updates quiet after the UAC relaunch.
+  if ($Quiet) { $elevationArguments += "-Quiet" }
+  Start-Process powershell.exe -Verb RunAs -ArgumentList $elevationArguments
   exit
 }
 

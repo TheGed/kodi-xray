@@ -4,6 +4,7 @@ import importlib
 import itertools
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 from types import ModuleType
 
@@ -293,17 +294,32 @@ def test_play_box_is_blue_f4_by_default_and_resumes(overlay, monkeypatch):
     assert len(resumed) == 3
 
 
-def test_style_switch_adds_the_new_panel_before_removing_the_old(overlay):
-    window = render(overlay, "bottom")
+def paint_snapshot(window):
+    controls = [((c.x, c.y, c.w, c.h), c.text, c.font, c.source, c.color, c.align)
+                for c in visible_controls(window)]
+    layers = Counter((lower, upper) for i, upper in enumerate(controls)
+                     for lower in controls[:i] if window._hit(lower[0], upper[0]))
+    return Counter(controls), layers
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_style_switch_adds_the_new_panel_before_removing_the_old(overlay, style):
+    window = render(overlay, style)
     events = []
     real_add, real_remove = window.window.addControls, window.window.removeControls
     window.window.addControls = lambda c: (events.append("add"), real_add(c))
     window.window.removeControls = lambda c: (events.append("remove"), real_remove(c))
     before = list(window.window.controls)
-    window._cycle_style()
+    window._on_action(0, 61585)  # F2
+    assert window.selectables[window.selected]["kind"] == "style"
     assert events == ["add", "remove"]  # never an empty frame in between
-    assert not any(c in window.window.controls for c in before)
-    assert set(window.window.controls) == set(window.dynamic_controls)
+    assert 0 < len(set(before) & set(window.window.controls)) < len(before)
+    assert window.window.controls == window.dynamic_controls
+    painted = paint_snapshot(window)
+    selected = window.selected
+    window._clear()
+    window._draw_strip(selected)
+    assert paint_snapshot(window) == painted
     window.close()
     assert window.window.controls == []
 
@@ -1501,6 +1517,22 @@ def _episode_window(overlay, info, scope="episode"):
     return window, calls
 
 
+def test_incremental_draw_does_not_hold_superseded_text(overlay, monkeypatch):
+    waits = []
+    monkeypatch.setattr(overlay.xbmc, "sleep", waits.append)
+    window = render(overlay, "bottom")
+    waits.clear()
+    window._on_action(0, 61586)
+    assert window.STALE_HOLD_MS not in waits
+    window, _ = _episode_window(overlay, SERIES_INFO)
+    window._open_cast()
+    assert window.STALE_HOLD_MS in waits  # replacement backdrop still gets its hold
+    waits.clear()
+    window._move(0, -1)
+    window._switch_cast("series")
+    assert window.STALE_HOLD_MS not in waits
+
+
 def test_episode_cast_button_and_tabs_switch_to_the_whole_series(overlay):
     window, calls = _episode_window(overlay, SERIES_INFO)
     texts = [t.text for t in labels(window)]
@@ -1511,13 +1543,21 @@ def test_episode_cast_button_and_tabs_switch_to_the_whole_series(overlay):
     texts = [t.text for t in labels(window)]
     assert "Billing Order" in texts and "Episode Cast" in texts and "Whole Series" in texts
     assert {e["name"] for e in window.selectables if e["kind"] == "person"} == {"Guest 0", "Guest 1", "Guest 2"}
+    backdrop, title = window.window.controls[:2]
+    tiles = window.selectables
+    grid_hints = window._cast_hints
+    grid_controls = set(window.window.controls) - set(grid_hints)
     window._move(0, -1)  # Up from the first row: the active tab
+    assert window.selectables is tiles
+    assert set(window.window.controls) - set(window._cast_hints) == grid_controls
     tab = window.selectables[window.selected]
     assert tab["kind"] == "tab" and tab["id"] == "main"
     assert window._hint_mode == "tab" and "OK: Switch List" in [t.text for t in labels(window)]
     window._move(1, 0)
     window._on_action(window.ACTION_SELECT)
     assert window.cast_list == "series" and calls[-1] is True
+    assert backdrop in window.window.controls and title in window.window.controls
+    assert window.window.controls == window.dynamic_controls
     texts = [t.text for t in labels(window)]
     assert "By Episode Count" in texts
     assert any(t.startswith("Getting Photos: 5 of 12 Ready") for t in texts)
@@ -1525,6 +1565,9 @@ def test_episode_cast_button_and_tabs_switch_to_the_whole_series(overlay):
     window._move(0, 1)
     assert window.selectables[window.selected]["name"] == "Regular 0"
     assert window._hint_mode == "grid" and "OK: Switch List" not in [t.text for t in labels(window)]
+    painted = paint_snapshot(window)
+    window._show_view("cast")
+    assert paint_snapshot(window) == painted
     window._on_action(window.ACTION_BACK[0])  # back to X-Ray; opening again starts on the episode list
     window._open_cast()
     assert window.cast_list == "main"
@@ -1559,6 +1602,9 @@ def test_match_details_keeps_visibility_format_and_focus(overlay, monkeypatch, s
         selected = next(i for i, entry in enumerate(window.selectables) if entry["name"] == "Benedict Wong")
         window._select(selected)
         faces_before = window._face_cards
+        portrait_before = next(c for c in window.window.controls if c.source == "candidate.jpg")
+        crew_before = [e["base"] for e in window.selectables if e.get("section") == "crew"]
+        focus_before = PROPERTIES[overlay.FOCUS_PROPERTY]
         writes.clear()
         for action, key, details_on in ((0, 0, True), (0, 61586, False), (217, 0, True)):
             if action or key:
@@ -1574,12 +1620,20 @@ def test_match_details_keeps_visibility_format_and_focus(overlay, monkeypatch, s
             assert {Path(c.source).stem for c in match_images(window, entry)} == (tags if show_labels else set())
             assert_block_centred(window, entry)
             portrait = next(c for c in window.window.controls if c.source == "candidate.jpg")
+            assert portrait is portrait_before
             assert portrait.color == (window.B_DIM if show_labels else "FFFFFFFF")
+            assert [e["base"] for e in window.selectables if e.get("section") == "crew"] == crew_before
+            assert PROPERTIES[overlay.FOCUS_PROPERTY] == focus_before
+            assert window.window.controls == window.dynamic_controls
             assert any(c.color == window.MARK["possible"] for c in frame_parts(window)) == show_labels
             assert geometry(window) == initial
             assert window._face_cards is faces_before and window.selected == selected
             assert window.settings["match_details_show"] == show and window.settings["match_score"] == score_format
         assert writes == [("show_score", False), ("show_score", True)]
+        painted = paint_snapshot(window)
+        window._clear()
+        window._draw_strip(selected)
+        assert paint_snapshot(window) == painted
 
 
 def test_labels_only_stacks_three_boxes_beside_the_portrait(overlay):
@@ -1992,6 +2046,17 @@ def centre(entry):
 
 def click_on(window, entry_index, action_id=100):
     window.input.onAction(MouseAction(action_id, *centre(window.selectables[entry_index])))
+
+
+def test_score_shortcut_preserves_mouse_targets(overlay, mouse):
+    window = render(overlay, "bottom")
+    window.activate(None, None)
+    buttons = window.input.buttons
+    window._on_action(0, 61586)  # F3
+    assert window.input.buttons is buttons
+    assert len(window.input.targets) == len(buttons)
+    click_on(window, 2)
+    assert window._score_on()
 
 
 def test_every_target_has_a_mouse_button_in_the_dialogs_coordinates(overlay, mouse):

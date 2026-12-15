@@ -155,7 +155,7 @@ def test_no_engine_for_this_device_is_external_with_one_toast_per_session(servic
     assert c.engine_mode() == "external"
     assert c.settings()["backend_url"] == "http://server:8000"
     assert c.start_engine() is False and c.engine.starts == 0
-    assert len(c.told) == 1 and "No face engine for this device" in c.told[0] and c._later == c.told[0]
+    assert len(c.told) == 1 and "No face engine for this device" in c.told[0]
     again = controller.Controller()  # the service restarted in the same Kodi session
     again.start_engine()
     kodi.settings["engine_port"] = "8790"
@@ -1909,6 +1909,161 @@ def test_start_page_fits_without_scrolling(kodi):
     assert rows[1][2] == "Press F4 while a video plays." and "0.9.16" in rows[4][2]
     rows = home.menu_rows("key", "Add your TMDb key.", None, "", "0.9.16")
     assert rows[0][:2] == ("setup", "Finish Setup") and "Settings \u2192 Playback" in rows[1][2]
+
+
+@pytest.mark.parametrize("transition", ["install", "bad_install", "restart", "late", "external", "fallback", "failed"])
+def test_only_current_engine_warnings_reach_the_next_dock(service, kodi, controller, monkeypatch, transition):
+    c = service
+    monkeypatch.setattr(controller, "engine_asset", lambda: "engine.tar.gz")
+    missing = transition in ("install", "bad_install", "external", "failed")
+    c.engine.error = "X-Ray engine not found: x" if missing else None
+    if transition == "fallback":
+        monkeypatch.setattr(controller, "internal_usable", lambda *_: False)
+    c._tell("Unrelated notice")
+    assert c.start_engine() == (not missing and transition != "fallback")
+    if transition in ("install", "bad_install"):
+        c.engine.error = "The port is used by another program" if transition == "bad_install" else None
+        c.home.setProperty("XRay.RestartEngine", "true")
+        feed(c)
+        if transition == "install":
+            feed(c, ready(c))
+    elif transition in ("external", "fallback"):
+        kodi.settings["engine_mode"] = "external"
+        c.settings_changed()
+    elif transition in ("restart", "late"):
+        feed(c, ready(c, False))
+        if transition == "restart":
+            assert c.start_engine(force=True)
+            feed(c, ready(c))
+        else:
+            feed(c, ("ping", c.engine.serial, "ok", None))
+
+    c._open_analysing("/api/v1/xray/frame")
+    if transition in ("failed", "bad_install"):
+        expected = ("Face engine not installed: open Kodi X-Ray to get it" if transition == "failed" else
+                    "Face engine port is in use: change Local engine port in Settings")
+        assert c.overlay.notices == [expected]
+        c.close_overlay()
+        c._open_analysing("/api/v1/xray/frame")
+    assert c.overlay.notices == ["Unrelated notice"]
+    if transition == "fallback":
+        c.close_overlay()
+        kodi.settings["engine_mode"] = "internal"
+        c.settings_changed()
+        c._open_analysing("/api/v1/xray/frame")
+        assert c.overlay.notices[0].startswith("No face engine for this device.")
+
+
+@pytest.mark.parametrize("outcome", ["corrected", "conflict", "unchanged"])
+def test_finish_setup_waits_for_a_corrected_port(service, kodi, monkeypatch, tmp_path, outcome):
+    home = importlib.import_module("resources.lib.home")
+    binary = tmp_path / "engine"
+    binary.touch()
+    kodi.settings.update(engine_mode="internal", engine_port="8789", tmdb_token="key")
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home, "_health", lambda url: url.endswith(":8790"))
+    service.engine.error = "The port is used by another program"
+    assert not service.start_engine()
+    failed = (home._internal_config(service.addon), service.home.getProperty("XRay.EngineAttempt"))
+    assert home.check(service.addon)[0] == "start_failed"
+    if outcome != "unchanged":
+        kodi.settings["engine_port"] = "8790"
+    waits = []
+
+    def deliver(seconds):
+        waits.append(seconds)
+        assert len(waits) == 1
+        if outcome == "corrected":
+            service.engine.error = None
+        service.settings_changed()
+        if outcome == "corrected":
+            feed(service, ready(service))
+        return False
+
+    monkeypatch.setattr(home.MONITOR, "waitForAbort", deliver)
+    step = home._menu_status(True, failed)[2]
+    assert step == (None if outcome == "corrected" else "start_failed")
+    assert bool(waits) == (outcome != "unchanged")
+
+
+@pytest.mark.parametrize("outcome", ["ready", "switch", "failed", "slow", "abort", "later"])
+def test_home_rechecks_delayed_install_before_showing_menu(service, kodi, controller, monkeypatch, tmp_path, outcome):
+    home = importlib.import_module("resources.lib.home")
+    binary = tmp_path / "engine"
+    kodi.settings.update(tmdb_token="key", frame_source="auto",
+                         backend_url="http://example.invalid", api_token="token")
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    monkeypatch.setattr(sys.modules["resources.lib.first_run"], "internal_usable", lambda *_: True)
+    monkeypatch.setattr(home, "engine_asset", lambda: "engine.tar.gz")
+    monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home, "current_key", lambda: "F4")
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    monkeypatch.setattr(home.xbmcgui.Dialog, "yesno", lambda *_a, **_kw: outcome != "later", raising=False)
+    clock = [0.0]
+    answer = [None]
+    monkeypatch.setattr(home, "_health", lambda _: answer[0])
+
+    def install(force=False):
+        assert not force
+        binary.touch()
+        service.home.setProperty("XRay.RestartEngine", "true")
+
+    monkeypatch.setattr(controller, "install_engine", install)
+
+    def step(seconds):
+        clock[0] += seconds
+        if outcome == "abort":
+            kodi.aborting = True
+            return True
+        if service.home.getProperty("XRay.RestartEngine") and (outcome != "failed" or clock[0] >= 2):
+            if outcome == "failed":
+                service.engine.error = "The port is used by another program"
+            feed(service)
+        if clock[0] >= 2:
+            if outcome == "switch":
+                kodi.settings["engine_mode"] = "external"
+            elif outcome == "ready":
+                feed(service, ready(service))
+                answer[0] = True
+        return False
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(home.MONITOR, "waitForAbort", step)
+    menus = []
+
+    class Row:
+        def __init__(self, label, status):
+            self.label, self.status = label, status
+
+        def setArt(self, _art):
+            pass
+
+    def select(_dialog, _title, items, useDetails):
+        assert len(items) == 5 and useDetails
+        menus.append((items[0].label, items[0].status))
+        return 0 if len(menus) == 1 else -1
+
+    monkeypatch.setattr(home.xbmcgui, "ListItem", Row, raising=False)
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert menus[0][0] == "Finish Setup"
+    if outcome in ("ready", "switch"):
+        assert menus[1][0] == "Status"
+        assert len(kodi.oks) == 1 and "Picture source · Automatic" in kodi.oks[0]
+    elif outcome == "abort":
+        assert len(menus) == 1 and not kodi.oks
+    else:
+        assert menus[1][0] == "Finish Setup" and not kodi.oks
+        if outcome == "failed":
+            assert "port is in use" in menus[1][1]
+        elif outcome == "slow":
+            assert "Starting the face engine" in menus[1][1] and 2 < clock[0] <= 10
+        else:
+            assert not binary.exists() and clock[0] == 0
 
 
 # -- free space: X-Ray never fills the device ------------------------------------------

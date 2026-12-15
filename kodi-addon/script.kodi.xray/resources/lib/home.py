@@ -6,6 +6,7 @@ engine, server) and walks the user through the next step; otherwise it is
 """
 import json
 import os
+import time
 import urllib.request
 
 import xbmc
@@ -58,17 +59,19 @@ def _health(url):
 
 EXTERNAL_SETUP = "This device needs an External engine. Enter your server address and access token."
 INTERNAL_SETUP = "This device can run the Internal engine. Add your TMDb API key or token."
+STARTING = "Starting the face engine\u2026"
+STARTUP_WAIT = 8.0
 
 
 def check(addon, server=None):
     """Check local setup and show the external server's last observed connection."""
     mode = addon.getSetting("engine_mode") or "internal"
     home = xbmcgui.Window(10000)
-    if home.getProperty("XRay.Downloading") == "true":
-        return "starting", "Downloading the face engine\u2026"
     if mode == "internal" and not internal_supported():
         return "server", EXTERNAL_SETUP
     if mode == "internal":
+        if home.getProperty("XRay.Downloading") == "true":
+            return "starting", "Downloading the face engine\u2026"
         path = addon.getSetting("engine_path") or default_engine_path()
         if not os.path.isfile(path) and not engine_asset():
             return "server", EXTERNAL_SETUP
@@ -77,6 +80,11 @@ def check(addon, server=None):
         if not os.path.isfile(path):
             return ("engine", "Download the face engine (about 110 MB).") if engine_asset() else (
                 "server", EXTERNAL_SETUP)
+        if home.getProperty("XRay.RestartEngine") == "true":
+            return "starting", STARTING
+        error = home.getProperty("XRay.EngineStartError")
+        if error:
+            return "start_failed", error
         if home.getProperty("XRay.EngineIdle") == "true":
             # 1.2.0: stopped while nothing plays. Its models were checked when it last ran.
             health = home.getProperty("XRay.EngineModels") != "missing"
@@ -88,7 +96,7 @@ def check(addon, server=None):
             return None, "Ready \u00b7 Internal engine (this device)."
         if health is False:
             return "engine", "The face engine is incomplete: download it again."
-        return "starting", "Starting the face engine\u2026"
+        return "starting", STARTING
     url = (addon.getSetting("backend_url") or "").strip()
     token = addon.getSetting("api_token")
     if not url or not token or token == "__not_configured__":
@@ -163,10 +171,8 @@ def finish_setup(addon, step):
 
             # An installed engine that answers without its models is downloaded again, not "up to date".
             install_engine(force=os.path.isfile(default_engine_path()))  # the service restarts it afterwards
-    elif step == "server":
+    elif step in ("server", "start_failed"):
         addon.openSettings()
-    elif step == "starting":
-        xbmc.sleep(1500)
 
 
 def wait_for_engine_download(start=0.6, step=100):
@@ -199,14 +205,42 @@ def menu_rows(step, status, key, storage, versions):
     ]
 
 
+def _internal_config(addon):
+    return tuple(addon.getSetting(key) for key in ("engine_path", "engine_port", "tmdb_token"))
+
+
+def _menu_status(wait_for_start, failed=None):
+    # 1.3.1 (CB1 first use): the native select dialog's rows are static once shown.
+    # Let the service finish a normal start before opening the next copy of the menu.
+    deadline = time.monotonic() + (STARTUP_WAIT if wait_for_start else 0)
+    while not MONITOR.abortRequested():
+        addon = xbmcaddon.Addon()
+        server = external_engine.snapshot(addon.getSetting("backend_url")) if addon.getSetting("engine_mode") == "external" else {}
+        step, status = check(addon, server)
+        # Kodi can return from Settings before the service sees the corrected port.
+        if (step == "start_failed" and failed and failed[0] != _internal_config(addon)
+                and failed[1] == xbmcgui.Window(10000).getProperty("XRay.EngineAttempt")):
+            step, status = "starting", STARTING
+        remaining = deadline - time.monotonic()
+        if step != "starting" or remaining <= 0:
+            return addon, server, step, status
+        if MONITOR.waitForAbort(min(remaining, 0.35)):
+            break
+
+
 def show():
     apply_defaults()
     finishing_setup = False
+    wait_for_start = False
+    failed = None
     while True:
-        addon = xbmcaddon.Addon()
+        state = _menu_status(wait_for_start, failed)
+        failed = None
+        if state is None or MONITOR.abortRequested():
+            return
+        addon, server, step, status = state
+        wait_for_start = False
         icon = addon.getAddonInfo("icon")
-        server = external_engine.snapshot(addon.getSetting("backend_url")) if addon.getSetting("engine_mode") == "external" else {}
-        step, status = check(addon, server)
         if finishing_setup and step is None:
             finishing_setup = False
             xbmcgui.Dialog().ok("Finish Setup", "Picture source · {}\nChange it in Settings → Playback.".format(
@@ -222,15 +256,19 @@ def show():
         if index < 0:
             return
         choice = rows[index][0]
+        if step == "start_failed" and choice in ("setup", "settings"):
+            failed = (_internal_config(addon), xbmcgui.Window(10000).getProperty("XRay.EngineAttempt"))
         if choice == "setup":
             finishing_setup = True
             finish_setup(addon, step)
+            wait_for_start = True
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
             addon.openSettings()
             if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
                 wait_for_engine_download()  # its dialog first: this list never comes back over it
+            wait_for_start = True
         elif choice == "storage":
             options = [("clear_data", "Clear saved data ({})".format(maintenance.human(maintenance.size("clear_data"))))]
             if maintenance.size("remove_engine"):
