@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
+import warnings
 
-import httpx
 
 from xray import __version__
 from xray.config import load_settings
 from xray.db import Database
 from xray.media import FrameExtractor, SecurePathResolver
 from xray.recognition import OpenCvSFaceBackend
+from xray.server_auth import AdminPasswordError, AdminPasswordStore
 
 
 def _doctor() -> int:
@@ -42,10 +44,49 @@ def _doctor() -> int:
 
 def _health() -> int:
     settings = load_settings()
-    url = f"http://127.0.0.1:{settings.server.port}/ready"
-    response = httpx.get(url, timeout=3)
-    print(json.dumps(response.json(), indent=2))
-    return 0 if response.status_code == 200 else 1
+    from xray.server_runtime import check_windows_server, private_dir
+    ready = check_windows_server(private_dir(settings.database.path.parent), settings.server.port,
+                                 require_owner=False)
+    print(json.dumps({"status": "ready" if ready else "not-ready"}))
+    return 0 if ready else 1
+
+
+def _reset_password() -> int:
+    if not (sys.stdin and sys.stdin.isatty() and sys.stderr and sys.stderr.isatty()):
+        print("reset-password requires an interactive terminal.", file=sys.stderr)
+        return 1
+    store = AdminPasswordStore()
+    try:
+        if not store.is_initialized():
+            print("Set up the server administrator password before using reset-password.", file=sys.stderr)
+            return 1
+        try:
+            with warnings.catch_warnings():
+                # getpass otherwise falls back to echoed input when echo cannot be disabled.
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                password = getpass.getpass("New server administrator password: ")
+                confirm = getpass.getpass("Confirm new password: ")
+        except (KeyboardInterrupt, EOFError):
+            print("\nPassword reset cancelled.", file=sys.stderr)
+            return 1
+        if password != confirm:
+            print("The passwords do not match.", file=sys.stderr)
+            return 1
+        store.reset_password(password)
+    except KeyboardInterrupt:
+        print("\nPassword reset interrupted.", file=sys.stderr)
+        return 130
+    except getpass.GetPassWarning:
+        print("A terminal that can hide password input is required.", file=sys.stderr)
+        return 1
+    except AdminPasswordError as error:
+        print(error, file=sys.stderr)
+        return 1
+    except OSError:
+        print("The server administrator credential could not be accessed.", file=sys.stderr)
+        return 1
+    print("Server administrator password reset.")
+    return 0
 
 
 def main() -> None:
@@ -70,7 +111,13 @@ def main() -> None:
     rebuild = gallery_sub.add_parser("rebuild")
     rebuild.add_argument("--person", help="external person ID, for example tmdb:3223")
     sub.add_parser("benchmark")
+    sub.add_parser("reset-password", help="reset the server administrator password from a local terminal")
+    if sys.argv[1:2] == ["reset-password"] and sys.argv[2:] not in ([], ["-h"], ["--help"]):
+        # Avoid echoing an accidentally supplied password in argparse's error message.
+        parser.error("reset-password does not take arguments.")
     args = parser.parse_args()
+    if args.command == "reset-password":
+        raise SystemExit(_reset_password())
     settings = load_settings()
     database = Database(settings.database.path)
     database.initialize()

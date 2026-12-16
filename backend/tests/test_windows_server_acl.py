@@ -16,7 +16,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$errors)
 if ($errors) { throw "server.ps1 does not parse: $errors" }
 foreach ($f in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
-  if ($f.Name -in @("Test-WriteGrant", "Set-DataAcl")) { . ([scriptblock]::Create($f.Extent.Text)) }
+  if ($f.Name -in @("Get-AdministratorSids", "Test-WriteGrant", "Set-DataAcl")) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 $script:admins = @()
 New-Item -ItemType Directory $Dir | Out-Null

@@ -103,17 +103,12 @@ We can't test every device and stream. If you have one of these, please tell us 
 
 **2. Set up the engine**
 
-**Finish Setup** selects the Internal engine on devices that can run it. You can also use an External engine. On devices that need a server, Finish Setup asks for the server address and access token.
+Open **Kodi X-Ray**. First Setup checks your device. Use **Continue in Kodi** with your remote, or scan the QR code if Kodi’s web server is on. The address below it opens X-Ray on your Kodi device. If prompted, use your Kodi web server credentials. You can manage web access in **Kodi → Settings → Services → Control**.
 
-*Internal engine (this device):* open Kodi X-Ray → **Finish Setup**, enter your TMDb key and let it download the engine (about 110 MB). The progress indicator follows the download, verification and installation. It reaches 100% when the engine is in place.
+- **Internal engine** runs on supported Kodi devices. Confirm your TMDb API key or token and follow the prompts to install the engine. You can also choose an External engine.
+- **External engine** runs on a computer in your home. On Windows, open [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe) and choose a server password. On a Linux server or NAS, follow the [Docker instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). On a trusted home network, set the first Docker password within 15 minutes of startup. The first person to set one controls the server.
 
-*External engine (your home server):*
-1. Install the server. It has to be awake while you watch.
-   - **Windows:** run [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe) and enter your TMDb key. It shows the server address and access token at the end.
-   - **Linux server, NAS or VM:** [Docker Compose](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm), for x86-64 and 64-bit ARM.
-2. In Kodi X-Ray, open **Settings → Setup → Where faces are checked → External engine (your home server)** and enter the **Server address** (with the port) and **Server access token**.
-
-The start page shows **Ready** when everything is set. More in the [installation guide](docs/install.md).
+Enter the server address for an External engine and approve your Kodi device. Choose **Picture source** and your shortcut labels. **Finish Setup** takes you back to the start page. If you leave early, open **Finish Setup** to continue. See the [installation guide](docs/install.md) for pairing and recovery.
 
 ![Kodi X-Ray start page](docs/images/start-page.jpg)
 
@@ -171,13 +166,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.3.2** | Through the Kodi X-Ray Repository |
-| Face engine and Docker image | **24** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **15** | **Check for Kodi X-Ray Server Updates** in the Start menu |
+| Kodi add-on | **1.4.0** | Through the Kodi X-Ray Repository |
+| Face engine and Docker image | **25** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **16** | Open the new installer once to choose a password. For later updates use **Check for Kodi X-Ray Server Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**In 1.3.2** · Engine 24 can prepare the cast faster when you start a TV episode. If the first cast request fails, X-Ray tries again when you press the button. Screen capture waits for Kodi to pause before taking a screenshot. [Full changelog](CHANGELOG.md).
+**Upgrading to 1.4.0** · Everyone runs First Setup once. X-Ray keeps your preferences, including Picture source. If you use an External engine, update the server and all Kodi devices together. Approve each device again. The old shared access token no longer works. Older add-ons and servers cannot connect across this change. [Full changelog](CHANGELOG.md).
 
 ## Privacy
 

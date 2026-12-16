@@ -1,8 +1,7 @@
 """Start page shown when the add-on is opened from the add-on list.
 
-The first row is "Finish setup" while something is missing (TMDb key,
-engine, server) and walks the user through the next step; otherwise it is
-"Status". Ready is only shown after the engine has answered.
+First Setup opens automatically on the first explicit visit. The first row
+returns to an interrupted setup or shows Status once setup is complete.
 """
 import json
 import os
@@ -13,11 +12,13 @@ import xbmc
 import xbmcaddon
 import xbmcgui
 
+from . import server_profiles
 from .engine import MONITOR, default_engine_path, engine_asset, engine_version_number, internal_supported
-from .first_run import apply_defaults
-from . import external_engine, maintenance, updates
+from .first_run import apply_defaults, native_setup_lock, read_setup_progress
+from .setup_profile import Stage
+from . import connection as checks, external_engine, maintenance, updates
 from .keymap import current_key
-from .kodi import PICTURE_SOURCES, picture_source
+from .kodi import PICTURE_SOURCES
 
 HELP = (
     "Play a film or episode. Press your X-Ray button ({key}) to see who\u2019s on screen. "
@@ -57,7 +58,7 @@ def _health(url):
     return (checks.get("model") or {}).get("ready") is not False and checks.get("db") is not False
 
 
-EXTERNAL_SETUP = "This device needs an External engine. Enter your server address and access token."
+EXTERNAL_SETUP = "This device needs an External engine. Enter your server address."
 INTERNAL_SETUP = "This device can run the Internal engine. Add your TMDb API key or token."
 STARTING = "Starting the face engine\u2026"
 STARTUP_WAIT = 8.0
@@ -101,7 +102,7 @@ def check(addon, server=None):
             return "engine", "The face engine is incomplete: download it again."
         return "starting", STARTING
     url = (addon.getSetting("backend_url") or "").strip()
-    token = addon.getSetting("api_token")
+    token = server_profiles.credential_for(addon)
     if not url or not token or token == "__not_configured__":
         path = addon.getSetting("engine_path") or default_engine_path()
         if not internal_supported() or not (os.path.isfile(path) or engine_asset()):
@@ -109,15 +110,18 @@ def check(addon, server=None):
     if not url:
         return "server", "Enter your server address."
     if not token or token == "__not_configured__":
-        return "server", "Enter your server\u2019s access token in Settings."
-    connection = (external_engine.snapshot(url) if server is None else server).get("connection")
+        return "server", "Finish Setup"
+    record = external_engine.snapshot(url) if server is None else server
+    connection = record.get("connection")
+    if record.get("checked"):
+        return (None if connection == "connected" else "server"), checks.message(record)
     if connection == "unavailable":
         return "server", "Couldn\u2019t reach your X-Ray server during playback. Check the server address."
     if connection == "token":
-        return "server", "The server rejected the access token during playback."
+        return "server", "Finish Setup"
     text = "External engine (your home server)."
     if connection is None:
-        return None, text + " Connection checked during playback."
+        return "server", "Test connection"
     return None, text + " Last connection succeeded."
 
 
@@ -179,9 +183,20 @@ def finish_setup(addon, step):
 
 
 def _open_settings(addon):
+    previous = checks.credentials(addon)
     addon.openSettings()
     if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
         wait_for_engine_download()  # its dialog first: this list never comes back over it
+        return
+    current = checks.credentials(xbmcaddon.Addon())
+    if current and current != previous and all(current):
+        # Settings can close before Kodi dispatches the service callback. Wait only
+        # after an edit, never on an ordinary Home visit.
+        window = xbmcgui.Window(10000)
+        for _ in range(6):
+            if (window.getProperty("XRay.Service") != "true"
+                    or window.getProperty(checks.BUSY) or MONITOR.waitForAbort(0.1)):
+                break
 
 
 def wait_for_engine_download(start=0.6, step=100):
@@ -235,11 +250,16 @@ def _menu_status(wait_for_start, failed=None):
                 window.setProperty("XRay.RestartEngine", "true")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if addon.getSetting("engine_mode") == "external" and xbmcgui.Window(10000).getProperty(checks.BUSY):
+                return addon, {}, "server", "Test connection"
             return addon, server, step, status
         # Kodi can return from Settings before the service sees the corrected port.
         if (step == "start_failed" and failed and failed[0] != _internal_config(addon)
                 and failed[1] == xbmcgui.Window(10000).getProperty("XRay.EngineAttempt")):
             step, status = "starting", STARTING
+        if (addon.getSetting("engine_mode") == "external"
+                and xbmcgui.Window(10000).getProperty(checks.BUSY) == "true"):
+            step = "starting"
         if step != "starting":
             return addon, server, step, status
         if MONITOR.waitForAbort(min(remaining, 0.35)):
@@ -247,26 +267,49 @@ def _menu_status(wait_for_start, failed=None):
 
 
 def show():
-    apply_defaults()
-    finishing_setup = False
+    with native_setup_lock() as active:
+        if active:
+            _show()
+
+
+def _show():
+    from .first_setup import Wizard
+
+    profile = apply_defaults()
+    if profile.setup_action == "start":
+        wizard = Wizard()
+        wizard.run(profile)
+        if getattr(wizard, "opened_services", False):
+            return
     wait_for_start = False
     failed = None
-    while True:
-        state = _menu_status(wait_for_start, failed)
-        failed = None
-        if state is None or MONITOR.abortRequested():
-            return
-        addon, server, step, status = state
+    while not MONITOR.abortRequested():
+        # A phone can finish setup while the native Start page is open.
+        profile = read_setup_progress()
+        pending = profile.stage != Stage.COMPLETE
+        if pending:
+            addon = xbmcaddon.Addon()
+            server = external_engine.snapshot(addon.getSetting("backend_url")) if addon.getSetting("engine_mode") == "external" else {}
+            step = "pending"
+            status = ("Continue where you left off." if profile.stage != Stage.UNKNOWN
+                      else "Couldn’t read First Setup. Check the add-on profile and try again.")
+        else:
+            state = _menu_status(wait_for_start, failed)
+            failed = None
+            if state is None or MONITOR.abortRequested():
+                return
+            addon, server, step, status = state
         wait_for_start = False
         icon = addon.getAddonInfo("icon")
-        if finishing_setup and step is None:
-            finishing_setup = False
-            xbmcgui.Dialog().ok("Finish Setup", "Picture source · {}\nChange it in Settings → Playback.".format(
-                PICTURE_SOURCES[picture_source(addon)]))
         key = current_key()
         rows = menu_rows(step, status, key, maintenance.summary(), version_summary(addon, server))
         items = []
         for _id, label, label2 in rows:
+            if _id == "settings":
+                from .web_address import configured_endpoint
+                endpoint = configured_endpoint(xbmc)
+                if endpoint.url and xbmc.getCondVisibility("System.HasAddon(webinterface.xray)"):
+                    label2 = "Web UI · " + endpoint.url
             item = xbmcgui.ListItem(label, label2)
             item.setArt({"icon": icon, "thumb": icon})
             items.append(item)
@@ -277,9 +320,16 @@ def show():
         if step == "start_failed" and choice in ("setup", "settings"):
             failed = (_internal_config(addon), xbmcgui.Window(10000).getProperty("XRay.EngineAttempt"))
         if choice == "setup":
-            finishing_setup = True
-            finish_setup(addon, step)
-            wait_for_start = True
+            if pending:
+                wizard = Wizard()
+                profile = wizard.run(profile)
+                if getattr(wizard, "opened_services", False):
+                    return
+            elif step == "server" and addon.getSetting("engine_mode") == "external":
+                Wizard().external(profile)
+            else:
+                finish_setup(addon, step)
+                wait_for_start = True
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
@@ -296,4 +346,5 @@ def show():
         elif choice == "updates":
             if updates.run():
                 return  # Kodi is replacing the add-on: no X-Ray dialog stays open meanwhile
-        # "status" just rechecks
+        elif choice == "status":
+            xbmcgui.Dialog().ok("Status", status)

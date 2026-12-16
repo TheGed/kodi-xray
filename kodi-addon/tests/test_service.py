@@ -97,6 +97,12 @@ def kodi(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ADDON))
     for name in [n for n in sys.modules if n.startswith("resources")]:
         monkeypatch.delitem(sys.modules, name)
+    # Tests that exercise playback supply a synthetic device grant independently of
+    # legacy Settings. Real grant selection and rejection have separate tests.
+    profiles = importlib.import_module("resources.lib.server_profiles")
+    lookup = profiles.credential_for
+    monkeypatch.setattr(profiles, "credential_for", lambda addon:
+                        state.settings["linked_key"] if "linked_key" in state.settings else lookup(addon))
     return state
 
 

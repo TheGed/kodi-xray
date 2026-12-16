@@ -132,7 +132,9 @@ class Settings(BaseModel):
     background_index: BackgroundIndexSettings = Field(default_factory=BackgroundIndexSettings)
     # Optional: only the upstream NFS file mode needs path maps.
     path_maps: list[PathMap] = Field(default_factory=list)
-    api_token: SecretStr
+    # Set only by the loopback engine launcher. Shared server credentials from
+    # 1.3.x are never carried forward into the device authorization scheme.
+    api_token: SecretStr | None = None
     tmdb_token: SecretStr | None = None
 
     @model_validator(mode="after")
@@ -142,14 +144,22 @@ class Settings(BaseModel):
         return self
 
 
+_local_key = None
+
+
+def configure_loopback_key(key: str | None) -> None:
+    global _local_key
+    if key is not None and len(key) < 24:
+        raise RuntimeError("Missing Internal engine credential")
+    _local_key = key
+    load_settings.cache_clear()
+
+
 @lru_cache(maxsize=1)
 def load_settings() -> Settings:
     config_path = Path(os.environ.get("XRAY_CONFIG", "/etc/xray/xray.yaml"))
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    token = os.environ.get("XRAY_API_TOKEN", "")
-    if len(token) < 24:
-        raise RuntimeError("XRAY_API_TOKEN must contain at least 24 characters")
-    raw["api_token"] = token
+    raw["api_token"] = _local_key
     tmdb_token = os.environ.get("XRAY_TMDB_TOKEN")
     if tmdb_token:
         raw["tmdb_token"] = tmdb_token

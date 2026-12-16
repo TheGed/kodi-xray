@@ -134,7 +134,7 @@ def main() -> int:
     port = free_port()
     base = "http://127.0.0.1:%d" % port
     data_dir = tempfile.mkdtemp(prefix="xray-smoke-")
-    env = dict(os.environ, XRAY_API_TOKEN=token)
+    env = dict(os.environ, XRAY_INTERNAL_KEY=token)
     env.pop("XRAY_TMDB_TOKEN", None)
     engine = subprocess.Popen([os.path.abspath(args.engine), "--data-dir", data_dir, "--port", str(port)], env=env)
     try:

@@ -1,7 +1,7 @@
 """Single-process engine for the Kodi add-on's "Internal" mode.
 
 Runs the API and the gallery worker together, bound to 127.0.0.1. The add-on
-starts it with XRAY_API_TOKEN (random, per start) and optionally
+starts it with a random loopback credential for each run and optionally
 XRAY_TMDB_TOKEN (the user's own key from the add-on settings).
 
 With --listen 0.0.0.0 the same engine is a server for Kodi devices on the home
@@ -69,7 +69,7 @@ def load_env_file(path: Path) -> None:
     """Set XRAY_* variables from KEY=VALUE lines; values already in the environment win."""
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         name, sep, value = line.strip().partition("=")
-        if sep and name.startswith("XRAY_") and value.strip():
+        if sep and name.strip() == "XRAY_TMDB_TOKEN" and value.strip():
             os.environ.setdefault(name.strip(), value.strip())
 
 
@@ -80,7 +80,7 @@ def main() -> None:
     parser.add_argument("--listen", default="127.0.0.1",
                         help="address to listen on; 0.0.0.0 serves other devices on the network")
     parser.add_argument("--env-file", default="",
-                        help="KEY=VALUE lines (XRAY_API_TOKEN, XRAY_TMDB_TOKEN) for a server started by a task")
+                        help="Optional TMDb configuration for a server started by a task")
     parser.add_argument("--log-file", default="", help="write the log here instead of to the console")
     parser.add_argument("--parent-pid", type=int, default=0, help="exit when this process is gone")
     parser.add_argument("--idle-exit", type=int, default=0,
@@ -91,7 +91,29 @@ def main() -> None:
     parser.add_argument("--config", default="",
                         help="use this settings file as it is (Docker, systemd) instead of writing engine.yaml")
     parser.add_argument("--inherit-socket", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--check-server", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--reset-admin-file", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--init-admin-file", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--listener-started", type=float, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.check_server:
+        from xray.server_runtime import check_windows_server, private_dir
+        try:
+            ok = check_windows_server(private_dir(Path(args.data_dir)), args.port)
+        except (OSError, ValueError):
+            ok = False
+        sys.exit(0 if ok else 1)
+    if args.reset_admin_file:
+        from xray.server_runtime import private_dir, AdminPasswordStore
+        if os.name != "nt":
+            sys.exit(1)
+        store = AdminPasswordStore(private_dir(Path(args.data_dir)))
+        store.reset_password(Path(args.reset_admin_file).read_text(encoding="utf-8-sig"))
+        return
+    if args.init_admin_file:
+        from xray.server_runtime import initialize_windows, private_dir
+        initialize_windows(private_dir(Path(args.data_dir)), Path(args.init_admin_file))
+        return
     if args.on_demand and not args.inherit_socket:
         sys.exit(serve_on_demand(args))
 
@@ -110,6 +132,16 @@ def main() -> None:
             encoding="utf-8",
         )
     os.environ["XRAY_CONFIG"] = str(config)
+    # 1.4.0: only Kodi's locally launched engine may use the per-process key.
+    # In particular, never accept a 1.3.x server.env key on a LAN listener.
+    from xray.config.settings import configure_loopback_key
+
+    local = args.listen == "127.0.0.1" and not (args.env_file or args.config)
+    key = os.environ.get("XRAY_INTERNAL_KEY") if local else None
+    if local and (args.idle_exit or args.parent_pid) and not (args.on_demand or args.inherit_socket):
+        # Compatibility with Kodi clients that launch their own Internal engine.
+        key = key or os.environ.get("XRAY_API_TOKEN") or ""
+    configure_loopback_key(key)
     log_options = {}
     if args.log_file:
         from logging.handlers import RotatingFileHandler
@@ -125,6 +157,23 @@ def main() -> None:
     from xray.worker import run_loop
 
     # Engine 20: one set of face models and one database object for the API and the gallery.
+    tls = {}
+    if not local:
+        from xray.server_runtime import private_dir, bootstrap_deadline, tls_options, configure
+        from xray.server_web import ServerWeb
+        from xray.api.app import app, external_engine
+        from xray.config import load_settings
+
+        folder = private_dir(data)
+        if not folder.is_dir() or folder.is_symlink():
+            raise RuntimeError("Missing server private directory")
+        tls, identity = tls_options(folder)
+        configure(folder, load_settings())
+        started = args.listener_started if args.listener_started is not None else time.monotonic()
+        deadline = bootstrap_deadline(started, docker=os.name == "posix" and os.getenv("XRAY_CONTAINER") == "1")
+        app.state.auth_dir = folder
+        app.state.server_web = ServerWeb(folder, deadline, identity, services(), external_engine)
+
     shared = services()
     threading.Thread(target=run_loop, args=(stop.is_set, shared.recognizer, shared.database),
                      name="gallery-worker", daemon=True).start()
@@ -152,6 +201,9 @@ def main() -> None:
             while True:
                 time.sleep(5)
                 now = time.monotonic()
+                manager = getattr(app.state, "server_web", None)
+                if manager is not None and manager.awaiting_approval():
+                    continue
                 if now - api_module.LAST_AUTH[0] > args.on_demand and now - worker.BUSY[0] > args.on_demand \
                         and server_holder:
                     logging.info("nothing asked for %ss: the engine stops until the next request", args.on_demand)
@@ -175,6 +227,8 @@ def main() -> None:
     try:
         # With --log-file uvicorn's own messages go to the same file (log_config=None keeps our handlers).
         extra = {"log_config": None} if args.log_file else {}
+        extra.update(tls)
+        extra["proxy_headers"] = False  # Forwarded headers cannot establish a secure device connection.
         if args.inherit_socket:
             if os.name == "nt":
                 # A Windows socket joins one I/O completion port for life: the first engine's
@@ -257,7 +311,7 @@ def serve_on_demand(args: argparse.Namespace) -> int:
         command = [sys.executable]
     else:
         command = [sys.executable, "-m", "xray.engine"]
-    command += [arg for arg in sys.argv[1:]]
+    command += [arg for arg in sys.argv[1:]] + ["--listener-started", str(time.monotonic())]
     _note(args, "listening on {}:{}; the engine starts at the first request".format(args.listen, args.port))
     windows = os.name == "nt"
     try:

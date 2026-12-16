@@ -50,6 +50,7 @@ Type: files; Name: "{app}\Install X-Ray Server.cmd"
 Type: files; Name: "{app}\Uninstall X-Ray Server.cmd"
 ; Shortcut names before they all said "Kodi X-Ray" (Windows search finds them by name).
 Type: files; Name: "{group}\Address and Token.lnk"
+Type: files; Name: "{group}\Kodi X-Ray Server Address and Token.lnk"
 Type: files; Name: "{group}\Start Server.lnk"
 Type: files; Name: "{group}\Stop Server.lnk"
 Type: files; Name: "{group}\Server Log.lnk"
@@ -60,15 +61,16 @@ Type: filesandordirs; Name: "{app}\xray-engine"
 Type: files; Name: "{app}\server.ps1"
 
 [Icons]
-Name: "{group}\Kodi X-Ray Server Address and Token"; Filename: "powershell.exe"; Parameters: "{#PS} info"; IconFilename: "{app}\xray.ico"; Comment: "What to enter in Kodi"
+Name: "{group}\Kodi X-Ray Server Address"; Filename: "powershell.exe"; Parameters: "{#PS} info"; IconFilename: "{app}\xray.ico"; Comment: "What to enter in Kodi"
 Name: "{group}\Start Kodi X-Ray Server"; Filename: "powershell.exe"; Parameters: "{#PS} start"; IconFilename: "{app}\xray.ico"; Comment: "Start the server and start it with Windows"
 Name: "{group}\Stop Kodi X-Ray Server"; Filename: "powershell.exe"; Parameters: "{#PS} stop"; IconFilename: "{app}\xray.ico"; Comment: "Stop the server until you start it again"
+Name: "{group}\Reset Kodi X-Ray Server Password"; Filename: "powershell.exe"; Parameters: "-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\server.ps1"" reset-password"; IconFilename: "{app}\xray.ico"; Comment: "Choose a new Server Setup password with Windows administrator approval"
 Name: "{group}\Check for Kodi X-Ray Server Updates"; Filename: "powershell.exe"; Parameters: "{#PS} update"; IconFilename: "{app}\xray.ico"; Comment: "Download and install a new version, keeping your keys and data"
 Name: "{group}\Kodi X-Ray Server Log"; Filename: "notepad.exe"; Parameters: """{commonappdata}\{#AppName}\server.log"""; Comment: "What the server did"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "powershell.exe"; Parameters: "{#PS} info"; Description: "Show the address and token for Kodi"; Flags: postinstall nowait skipifsilent; Check: ServerStarted
+Filename: "powershell.exe"; Parameters: "{#PS} info"; Description: "Show the server address for Kodi"; Flags: postinstall nowait skipifsilent; Check: ServerStarted
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "{#PS} remove -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveServer"
@@ -82,10 +84,11 @@ function SendTextMessage(Wnd: HWND; Msg: Cardinal; WParam: Longint; LParam: Stri
   external 'SendMessageW@user32.dll stdcall';
 
 var
-  KeyPage: TInputQueryWizardPage;
+  KeyPage, PasswordPage: TInputQueryWizardPage;
+  NeedPassword: Boolean;
   HasSavedKey: Boolean;
   ServerFailed, Extracted, Upgrading: Boolean;
-  Stage, PreviousVersion: String;
+  Stage, PreviousVersion, InputDir: String;
 
 function PayloadDir(Param: String): String;
 begin
@@ -116,6 +119,12 @@ var
   Lines: TArrayOfString;
   I: Integer;
 begin
+  if FileExists(ExpandConstant('{commonappdata}\{#AppName}\private\tmdb.key')) then
+  begin
+    // A private value, including an explicit empty value, takes precedence.
+    Result := True;
+    exit;
+  end;
   Result := False;
   if not LoadStringsFromFile(EnvFile, Lines) then
     Log('No saved keys read from ' + EnvFile)
@@ -128,9 +137,14 @@ end;
 
 procedure InitializeWizard;
 begin
+  NeedPassword := not FileExists(ExpandConstant('{commonappdata}\{#AppName}\private\server-admin.json'));
+  PasswordPage := CreateInputQueryPage(wpWelcome, 'Server password', 'Who can connect to this server?',
+    'Choose a password for Server Setup. Use it to approve your Kodi devices. You only need to do this once.');
+  PasswordPage.Add('Server password:', True);
+  PasswordPage.Add('Confirm password:', True);
   HasSavedKey := SavedKeyExists;
-  KeyPage := CreateInputQueryPage(wpWelcome, 'TMDb key', 'Where X-Ray gets cast lists and photos',
-    'X-Ray needs a free TMDb key for cast lists and photos. Get one at ' +
+  KeyPage := CreateInputQueryPage(PasswordPage.ID, 'TMDb key (optional)', 'Where X-Ray gets cast lists and photos',
+    'You can also enter your key later in Server Setup. Get a free key at ' +
     'https://www.themoviedb.org/settings/api (the API key or the read access token).');
   KeyPage.Add('TMDb key:', True);
   if HasSavedKey then
@@ -138,15 +152,47 @@ begin
     SendTextMessage(KeyPage.Edits[0].Handle, EM_SETCUEBANNER, 1, 'A key is saved: leave empty to keep it');
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
+function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := True;
-  if (CurPageID = KeyPage.ID) and (Trim(KeyPage.Values[0]) = '') and not HasSavedKey then
-  begin
-    // Suppressible: a silent install (/SUPPRESSMSGBOXES) with no key stops here without a box.
-    SuppressibleMsgBox('No saved TMDb key was found on this PC: paste your key to continue.', mbError, MB_OK, IDOK);
-    Result := False;
-  end;
+  Result := ((PageID = PasswordPage.ID) and not NeedPassword) or
+            ((PageID = KeyPage.ID) and HasSavedKey);
+end;
+
+function PasswordError: String;
+begin
+  Result := '';
+  if NeedPassword then
+    if (Trim(PasswordPage.Values[0]) = '') or (PasswordPage.Values[0] <> PasswordPage.Values[1]) then
+      Result := 'Enter the same server password twice.'
+    else if Length(UTF8Encode(PasswordPage.Values[0])) > 1024 then
+      Result := 'Enter a server password of up to 1024 UTF-8 bytes.';
+end;
+
+function TmdbError: String;
+var
+  Key: String;
+  I: Integer;
+begin
+  Result := '';
+  Key := Trim(KeyPage.Values[0]);
+  if Key = '' then exit;
+  if (Length(Key) < 12) or (Length(Key) > 1024) then
+    Result := 'Enter a TMDb API key or read access token, or leave it empty.'
+  else
+    for I := 1 to Length(Key) do
+      if Pos(Key[I], 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.=-') = 0 then
+        Result := 'Enter a TMDb API key or read access token, or leave it empty.';
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  ErrorText: String;
+begin
+  ErrorText := '';
+  if CurPageID = PasswordPage.ID then ErrorText := PasswordError;
+  if CurPageID = KeyPage.ID then ErrorText := TmdbError;
+  Result := ErrorText = '';
+  if not Result then SuppressibleMsgBox(ErrorText, mbError, MB_OK, IDOK);
 end;
 
 function RunScript(Script, Args: String; var Output: TExecOutput): Boolean;
@@ -169,13 +215,34 @@ begin
       Result := Trim(Copy(Output.StdOut[I], Pos('Failed: ', Output.StdOut[I]) + 8, MaxInt));
 end;
 
+procedure DeleteInputs;
+begin
+  if InputDir = '' then exit;
+  DeleteFile(InputDir + '\password');
+  DeleteFile(InputDir + '\tmdb');
+  RemoveDir(InputDir);
+  InputDir := '';
+end;
+
+procedure DeinitializeSetup;
+begin
+  DeleteInputs;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I: Integer;
-  Preflight: String;
   Output: TExecOutput;
 begin
-  Result := '';
+  if NeedPassword and WizardSilent then
+  begin
+    Result := 'This update needs a server password. Open Kodi X-Ray Server Setup without silent mode.';
+    Log(Result);
+    exit;
+  end;
+  Result := PasswordError;
+  if Result = '' then Result := TmdbError;
+  if Result <> '' then exit;
   if not Extracted then
   begin
     ExtractTemporaryFile('server.ps1');
@@ -183,9 +250,7 @@ begin
   end;
   // Never stop a running server while checking permissions or copying the new build.
   Upgrading := FileExists(ExpandConstant('{app}\xray-engine\xray-engine.exe'));
-  Preflight := 'preflight';
-  if Trim(KeyPage.Values[0]) <> '' then Preflight := Preflight + ' -ReplacingTmdb';
-  if not RunScript(ExpandConstant('{tmp}\server.ps1'), Preflight, Output) then
+  if not RunScript(ExpandConstant('{tmp}\server.ps1'), 'preflight', Output) then
   begin
     Result := FailureReason(Output);
     exit;
@@ -201,23 +266,49 @@ begin
       exit;
     end;
   end;
+  if NeedPassword or (Trim(KeyPage.Values[0]) <> '') then
+  begin
+    DeleteInputs;
+    if not RunScript(ExpandConstant('{tmp}\server.ps1'), 'prepare-input', Output) then
+    begin
+      Result := FailureReason(Output);
+      exit;
+    end;
+    for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+      if Pos('Input directory: ', Output.StdOut[I]) = 1 then
+        InputDir := Copy(Output.StdOut[I], Length('Input directory: ') + 1, MaxInt);
+    if InputDir = '' then
+    begin
+      Result := 'Could not prepare protected setup input.';
+      exit;
+    end;
+    if (NeedPassword and not SaveStringToFile(InputDir + '\password', UTF8Encode(PasswordPage.Values[0]), False)) or
+       ((Trim(KeyPage.Values[0]) <> '') and not SaveStringToFile(InputDir + '\tmdb', Trim(KeyPage.Values[0]), False)) then
+    begin
+      DeleteInputs;
+      Result := 'Could not save protected server setup input.';
+    end;
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  KeyFile, Action: String;
+  Action: String;
   Output: TExecOutput;
 begin
   if CurStep <> ssPostInstall then exit;
-  KeyFile := ExpandConstant('{tmp}\tmdb.txt');
   if Upgrading then Action := 'upgrade' else Action := 'setup';
   WizardForm.StatusLabel.Caption := 'Starting the X-Ray server...';
   ServerFailed := True;
   try
-    if SaveStringToFile(KeyFile, Trim(KeyPage.Values[0]), False) then
-      ServerFailed := not RunScript(PayloadDir('') + '\server.ps1', Action + ' -TmdbKeyFile "' + KeyFile + '"', Output);
+    if NeedPassword then Action := Action + ' -PasswordFile "' + InputDir + '\password"';
+    if Trim(KeyPage.Values[0]) <> '' then Action := Action + ' -TmdbKeyFile "' + InputDir + '\tmdb"';
+    ServerFailed := not RunScript(PayloadDir('') + '\server.ps1', Action, Output);
   finally
-    DeleteFile(KeyFile);
+    DeleteInputs;
+    PasswordPage.Values[0] := '';
+    PasswordPage.Values[1] := '';
+    KeyPage.Values[0] := '';
     if Upgrading then
     begin
       if ServerFailed and not RegWriteStringValue(HKLM64, UninstallKey, 'DisplayVersion', PreviousVersion) then

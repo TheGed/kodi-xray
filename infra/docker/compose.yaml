@@ -1,6 +1,4 @@
-# Kodi X-Ray backend (screenshot mode). Secrets come from xray.env next to this
-# file: XRAY_API_TOKEN (>= 24 chars, shared with the Kodi add-on) and
-# XRAY_TMDB_TOKEN (TMDb API read access token). Make the first with `openssl rand -hex 12`.
+# First Setup stores server state on the persistent data volume.
 services:
   xray-api:
     # The published image, rebuilt with every engine release. To build from this
@@ -11,11 +9,15 @@ services:
       dockerfile: infra/docker/Dockerfile
     container_name: xray-api
     restart: unless-stopped
-    env_file: xray.env
+    # Optional for upgraded servers that keep their TMDb key here.
+    env_file:
+      - path: xray.env
+        required: false
     ports:
       - "8787:8787"
     volumes:
-      - ./xray.yaml:/etc/xray/xray.yaml:ro
+      # Optional overrides for advanced deployments:
+      # - ./xray.yaml:/etc/xray/xray.yaml:ro
       - xray-data:/var/lib/xray
     # The gallery worker runs inside since 1.2.0 (there was an xray-worker container before).
     # While nothing is asked only a small listener runs; the engine starts at the next request.

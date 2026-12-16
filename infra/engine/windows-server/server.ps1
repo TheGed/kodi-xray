@@ -1,11 +1,11 @@
 # Kodi X-Ray Server for Windows: sets up and controls the face engine's background task.
 # The setup program (KodiXRayServerSetup.exe) runs "preflight", "setup", "upgrade" and "remove"; the Start menu
-# shortcuts run "start", "stop", "info" and "update".
+# shortcuts run "start", "stop", "info", "update" and "reset-password".
 param(
-  [Parameter(Position = 0)][ValidateSet("preflight", "upgrade", "setup", "start", "stop", "info", "remove", "update")][string]$Action = "info",
+  [Parameter(Position = 0)][ValidateSet("preflight", "upgrade", "setup", "start", "stop", "info", "remove", "update", "prepare-input", "reset-password")][string]$Action = "info",
   [string]$InstallDir = "",
   [string]$TmdbKeyFile = "",
-  [switch]$ReplacingTmdb,
+  [string]$PasswordFile = "",
   [switch]$Quiet
 )
 # After server 11: a PowerShell 7 parent can put incompatible modules ahead of
@@ -16,10 +16,12 @@ $ErrorActionPreference = "Stop"
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) {
-  if ($Action -in @("preflight", "setup", "upgrade")) { exit 1 }  # Setup itself must already be elevated.
+  if ($Action -in @("preflight", "setup", "upgrade", "prepare-input")) { exit 1 }  # Setup itself must already be elevated.
   # The task runs as SYSTEM and the keys are readable by administrators only: Windows asks once (UAC).
-  $elevationArguments = @(
-    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $Action)
+  $elevationArguments = @("-NoProfile")
+  if ($Action -eq "reset-password") { $elevationArguments += @("-STA", "-WindowStyle", "Hidden") }
+  $elevationArguments += @(
+    "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $Action)
   # 1.3.1: keep unattended updates quiet after the UAC relaunch.
   if ($Quiet) { $elevationArguments += "-Quiet" }
   Start-Process powershell.exe -Verb RunAs -ArgumentList $elevationArguments
@@ -35,29 +37,33 @@ $port = 8787
 
 $script:admins = $null
 
-function Test-TrustedOwner($path) {
-  # Owned by SYSTEM, the Administrators group or an administrator: not planted by a standard user.
-  $sid = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
-  if ($sid -in @("S-1-5-18", "S-1-5-32-544")) { return $true }
+function Get-AdministratorSids {
   if ($null -eq $script:admins) {
     # ADSI rather than Get-LocalGroupMember, which fails when the group holds an orphaned account.
     $script:admins = @()
+    if ($admin) { $script:admins += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     try {
       $group = ([Security.Principal.SecurityIdentifier]"S-1-5-32-544").Translate([Security.Principal.NTAccount]).Value.Split("\")[-1]
       foreach ($member in ([ADSI]"WinNT://./$group,group").Invoke("Members")) {
         $bytes = $member.GetType().InvokeMember("objectSid", "GetProperty", $null, $member, $null)
         $script:admins += (New-Object Security.Principal.SecurityIdentifier($bytes, 0)).Value
       }
-    } catch { }  # not known: only SYSTEM and the Administrators group count
+    } catch { }  # Keep the elevated caller even if the local group cannot be listed.
   }
-  return $sid -in $script:admins
+  return $script:admins
+}
+
+function Test-TrustedOwner($path) {
+  # Owned by SYSTEM, the Administrators group or an administrator: not planted by a standard user.
+  $sid = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  return $sid -in (@("S-1-5-18", "S-1-5-32-544") + @(Get-AdministratorSids))
 }
 
 function Read-Saved {
   $saved = @{}
-  if ((Test-Path $envFile) -and -not (Test-TrustedOwner $envFile)) { return $saved }  # a new token, a new key
-  if (Test-Path $envFile) {
-    foreach ($line in Get-Content $envFile) {
+  if ((Test-Path -LiteralPath $envFile) -and -not (Test-TrustedOwner $envFile)) { return $saved }  # never import untrusted settings
+  if (Test-Path -LiteralPath $envFile) {
+    foreach ($line in Get-Content -LiteralPath $envFile) {
       $key, $value = $line -split "=", 2
       if ($value) { $saved[$key.Trim()] = $value.Trim() }
     }
@@ -83,24 +89,46 @@ function Get-PortOwners {
   }
 }
 
-function Wait-Ready($token) {
+function Wait-Ready {
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Seconds 1
-    # The token goes only to our own engine: another program on the port would receive it.
+    # Only the expected local program can satisfy the installer readiness check.
     $owners = @(Get-PortOwners)
     if (-not $owners) { continue }
     $other = $owners | Where-Object { $_ -ne $exe } | Select-Object -First 1
     if ($other) { throw "Port $port is used by another program ($other). Close it and run Setup again." }
+    if (Test-Path -LiteralPath (Join-Path $data "private\server-admin.json")) {
+      & $exe --data-dir $data --port $port --check-server 2>$null
+      if ($LASTEXITCODE -eq 0) { return $true }
+      continue
+    }
+    # Only when rolling back to an earlier server without a private identity.
     try {
-      Invoke-RestMethod "http://127.0.0.1:$port/api/v1/ping" -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 2 | Out-Null
-      return $true
+      $reply = Invoke-RestMethod "http://127.0.0.1:$port/api/v1/ready" -MaximumRedirection 0 -TimeoutSec 2
+      if ($reply.status -eq "ready" -and $reply.checks.db -and $reply.checks.model.ready) { return $true }
     } catch { }
   }
   return $false
 }
 
+function Get-ServerFingerprint {
+  $path = Join-Path $data "private\server-identity.pem"
+  $folder = Split-Path -Parent $path
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+  try {
+    Assert-PrivatePath $folder
+    Assert-PrivatePath $path
+    $pem = [IO.File]::ReadAllText($path)
+    $match = [regex]::Match($pem, "-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----")
+    if (-not $match.Success) { return }
+    $der = [Convert]::FromBase64String($match.Groups[1].Value)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($der)).Replace("-", "").ToLowerInvariant() }
+    finally { $sha.Dispose() }
+  } catch { return }
+}
+
 function Show-Info {
-  $token = (Read-Saved)["XRAY_API_TOKEN"]
   $ip = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" } |
     ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1
   $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
@@ -121,15 +149,14 @@ function Show-Info {
     Write-Host "  It starts with Windows, before anyone signs in."
   }
   Write-Host ""
-  Write-Host "  In Kodi: X-Ray > Settings > Setup"
-  Write-Host "    Where faces are checked:  On my home network"
-  Write-Host "    Server address:           http://${ip}:$port" -ForegroundColor Yellow
-  Write-Host "    Server access token:      $token" -ForegroundColor Yellow
-  if ($token) {
-    Set-Clipboard -Value $token
-    Write-Host "  (The token is also on the clipboard.)"
+  Write-Host "  In Kodi First Setup, choose External engine and enter the server address."
+  if ($ip) { Write-Host "    Server address: https://$($ip):$port" -ForegroundColor Yellow }
+  $fingerprint = Get-ServerFingerprint
+  if ($fingerprint) {
+    Write-Host "    Server identity (SHA-256): $fingerprint"
+  } else {
+    Write-Host "    Start the server to see its identity."
   }
-  Write-Host ""
   Write-Host "  This PC must be on, not asleep, when you press the X-Ray key."
   $public = Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq "Public" -and $_.IPv4Connectivity -ne "Disconnected" }
   if ($public) {
@@ -145,7 +172,7 @@ function Test-WriteGrant($path) {
   # re-permission $path: its name, else $null. The SYSTEM task works in this folder, so an owner
   # check alone is not enough (review #3: a protected folder that still let Users modify passed).
   $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-3-0",
-    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") + $script:admins  # + TrustedInstaller
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") + @(Get-AdministratorSids)  # + TrustedInstaller
   # Write/append data, extended attributes, attributes, delete child, delete, change permissions,
   # take ownership, generic write and generic all.
   $writes = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000
@@ -231,44 +258,211 @@ function Hide-TokenInLog($token) {
   }
 }
 
-function Write-ServerKeys {
-  # Keys: a new access token on the first install, the same one on updates.
-  $saved = Read-Saved
-  $token = $saved["XRAY_API_TOKEN"]
-  if (-not $token) {
-    $bytes = New-Object byte[] 32
-    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $token = [Convert]::ToBase64String($bytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
+function Set-PrivateDirectoryAcl($folder) {
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($id in @("S-1-5-18", "S-1-5-32-544")) {
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      [Security.Principal.SecurityIdentifier]$id, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
   }
-  $tmdb = ""
-  if ($TmdbKeyFile -and (Test-Path $TmdbKeyFile)) { $tmdb = "$(Get-Content $TmdbKeyFile -Raw)".Trim() }  # empty: keep
-  if (-not $tmdb) { $tmdb = $saved["XRAY_TMDB_TOKEN"] }
-  if (-not $tmdb) { throw "No TMDb key." }
-  # Only Windows itself (SYSTEM) and administrators can read the keys: a new, empty file gets
-  # those permissions before the keys go in. Written beside the old file and checked, then put in
-  # its place: a full disk or a failure halfway never loses the keys that work (review #18).
-  $content = "XRAY_API_TOKEN=$token`r`nXRAY_TMDB_TOKEN=$tmdb"
-  $next = "$envFile.new"
-  Remove-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
-  New-Item -ItemType File $next | Out-Null
-  icacls $next /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null
-  if ($LASTEXITCODE) { Remove-Item -LiteralPath $next -Force; throw "Could not protect $envFile." }
-  Set-Content -LiteralPath $next -Value $content -NoNewline -Encoding ascii
-  if ([IO.File]::ReadAllText($next) -ne $content) { Remove-Item -LiteralPath $next -Force; throw "Could not write $envFile." }
-  Move-Item -LiteralPath $next -Destination $envFile -Force
+  (Get-Item -LiteralPath $folder -Force).SetAccessControl($acl)
+}
 
-  return $token
+function Assert-PrivatePath($path) {
+  if ((Test-Untrusted $path) -or ((Get-Acl -LiteralPath $path).GetAccessRules(
+      $true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+        $_.AccessControlType -eq "Allow" -and $_.IdentityReference.Value -notin @("S-1-5-18", "S-1-5-32-544")
+      })) {
+    throw "Could not verify administrator-only access to the server setup input."
+  }
+}
+
+function New-PrivateInput($path) {
+  # The caller chooses a new directory. Never accept a planted directory or parent link.
+  if (-not [IO.Path]::IsPathRooted($path) -or (Test-Path -LiteralPath $path) -or
+      (Test-Untrusted (Split-Path -Parent $path))) { throw "Could not prepare protected setup input." }
+  New-Item -ItemType Directory -Path $path | Out-Null
+  try {
+    Set-PrivateDirectoryAcl $path
+    Assert-PrivatePath $path
+  } catch {
+    Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    throw
+  }
+}
+
+function New-SetupInput {
+  # Inno's temporary directory may be writable by the account that requested elevation.
+  if (-not (Test-Path -LiteralPath $data)) { Initialize-Data }
+  $path = Join-Path $data ("setup-input-" + [guid]::NewGuid().ToString("N"))
+  New-PrivateInput $path
+  return $path
+}
+
+function Assert-SecretInput($path) {
+  if (-not $path -or -not [IO.Path]::IsPathRooted($path) -or
+      -not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Could not read protected setup input." }
+  Assert-PrivatePath (Split-Path -Parent $path)
+  Assert-PrivatePath $path
+  if ((Get-Item -LiteralPath $path).Length -gt 1027) { throw "Server setup input exceeds 1024 UTF-8 bytes." }
+}
+
+function Write-PrivateFile($path, [byte[]]$content) {
+  # Protect the empty next file first. Replace the destination only after the write succeeds.
+  $next = $path + ".new-" + [guid]::NewGuid().ToString("N")
+  New-Item -ItemType File -Path $next | Out-Null
+  try {
+    icacls $next /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null
+    if ($LASTEXITCODE) { throw "Could not protect the server settings." }
+    [IO.File]::WriteAllBytes($next, $content)
+    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($next, $path, [NullString]::Value) }
+    else { [IO.File]::Move($next, $path) }
+  } finally {
+    Remove-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Read-TmdbInput {
+  if (-not $TmdbKeyFile) { return "" }
+  Assert-SecretInput $TmdbKeyFile
+  $value = [IO.File]::ReadAllText($TmdbKeyFile).Trim()
+  if ($value -and $value -notmatch '^[A-Za-z0-9_.=-]{12,1024}$') {
+    throw "Enter a TMDb API key or read access token, or leave it empty."
+  }
+  return $value
+}
+
+function Write-ServerKeys {
+  $tmdbFile = Join-Path $data "private\tmdb.key"
+  $replacement = Read-TmdbInput
+  if ($replacement) {
+    Write-PrivateFile $tmdbFile ([Text.Encoding]::ASCII.GetBytes($replacement))
+  } elseif (-not (Test-Path -LiteralPath $tmdbFile)) {
+    $saved = (Read-Saved)["XRAY_TMDB_TOKEN"]
+    if ($saved) { Write-PrivateFile $tmdbFile ([Text.Encoding]::UTF8.GetBytes($saved)) }
+  }
+  # The private setting takes precedence, including an existing explicit empty override.
+  # Keep a managed env file for the scheduled task, with the old server-wide token removed.
+  Write-PrivateFile $envFile ([Text.Encoding]::ASCII.GetBytes("XRAY_TMDB_TOKEN="))
+}
+
+function Initialize-ServerAdmin {
+  $folder = Join-Path $data "private"
+  if (-not (Test-Path -LiteralPath $folder)) {
+    New-Item -ItemType Directory -Path $folder | Out-Null
+  }
+  $why = Test-Untrusted $folder
+  if ($why) { throw $why }
+  Set-PrivateDirectoryAcl $folder
+  $record = Join-Path $folder "server-admin.json"
+  foreach ($name in @("server-admin.json", "tmdb.key", "server-identity.pem")) {
+    $path = Join-Path $folder $name
+    if (Test-Path -LiteralPath $path) { Assert-PrivatePath $path }
+  }
+  if (Test-Path -LiteralPath $record) { return }
+  if (-not $PasswordFile) { throw "Run Setup and choose a server password." }
+  Assert-SecretInput $PasswordFile
+  & $exe --data-dir $data --init-admin-file $PasswordFile 2>$null
+  if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $record)) {
+    throw "Could not set the server password."
+  }
+}
+
+function Invoke-PasswordReset([string]$password) {
+  if ([string]::IsNullOrWhiteSpace($password) -or [Text.Encoding]::UTF8.GetByteCount($password) -gt 1024) {
+    throw "Enter a server password of up to 1024 UTF-8 bytes."
+  }
+  $folder = Join-Path $data "private"
+  $record = Join-Path $folder "server-admin.json"
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or
+      -not (Test-Path -LiteralPath $record -PathType Leaf)) { throw "Open Kodi X-Ray Server Setup first." }
+  Assert-PrivatePath $folder
+  Assert-PrivatePath $record
+  $work = Join-Path $folder ("reset-" + [guid]::NewGuid().ToString("N"))
+  $inputFile = Join-Path $work "password"
+  New-PrivateInput $work
+  try {
+    [IO.File]::WriteAllBytes($inputFile, [Text.Encoding]::UTF8.GetBytes($password))
+    Assert-SecretInput $inputFile
+    & $exe --reset-admin-file $inputFile --data-dir $data *> $null
+    if ($LASTEXITCODE) { throw "Could not reset the server password." }
+  } finally {
+    try {
+      [IO.File]::Delete($inputFile)
+      [IO.Directory]::Delete($work)
+    } catch {
+      throw "Could not remove the protected password input. Close Server Setup and retry."
+    }
+  }
+}
+
+function Show-PasswordReset {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $form = New-Object Windows.Forms.Form
+  $form.Text = "Reset Kodi X-Ray Server Password"
+  $form.ClientSize = New-Object Drawing.Size(410, 174)
+  $form.StartPosition = "CenterScreen"
+  $form.FormBorderStyle = "FixedDialog"
+  $form.MaximizeBox = $form.MinimizeBox = $false
+  $form.AutoScaleMode = "Dpi"
+  $fields = @()
+  $y = 12
+  foreach ($caption in @("New server password", "Confirm password")) {
+    $label = New-Object Windows.Forms.Label
+    $label.SetBounds(16, $y, 360, 20)
+    $label.Text = $caption
+    $form.Controls.Add($label)
+    $field = New-Object Windows.Forms.TextBox
+    $field.SetBounds(16, ($y + 22), 378, 24)
+    $field.UseSystemPasswordChar = $true
+    $field.MaxLength = 1024
+    $form.Controls.Add($field)
+    $fields += $field
+    $y += 54
+  }
+  $reset = New-Object Windows.Forms.Button
+  $reset.Text = "Reset password"
+  $reset.SetBounds(172, 132, 120, 28)
+  $reset.DialogResult = "OK"
+  $cancel = New-Object Windows.Forms.Button
+  $cancel.Text = "Cancel"
+  $cancel.SetBounds(302, 132, 92, 28)
+  $cancel.DialogResult = "Cancel"
+  $form.Controls.Add($reset)
+  $form.Controls.Add($cancel)
+  $form.AcceptButton = $reset
+  $form.CancelButton = $cancel
+  $form.ActiveControl = $fields[0]
+  try {
+    while ($form.ShowDialog() -eq "OK") {
+      try {
+        if ($fields[0].Text -cne $fields[1].Text) { throw "Enter the same server password twice." }
+        Invoke-PasswordReset $fields[0].Text
+        [void][Windows.Forms.MessageBox]::Show(
+          "Server password reset. Sign in again to Server Setup.", $form.Text)
+        return
+      } catch {
+        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, $form.Text)
+      } finally {
+        $fields[0].Clear()
+        $fields[1].Clear()
+      }
+    }
+  } finally {
+    $form.Dispose()
+  }
 }
 
 function Install-Server {
-  $token = Write-ServerKeys
+  Initialize-ServerAdmin
+  Write-ServerKeys
   # Firewall: only this program, only from your home network.
   Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
   New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Protocol TCP `
     -LocalPort $port -RemoteAddress LocalSubnet -Profile Private | Out-Null
 
   Register-Server
-  Start-CheckedServer $token
+  Start-CheckedServer
 }
 
 function Register-Server {
@@ -284,9 +478,9 @@ function Register-Server {
     -Description "Face engine for Kodi X-Ray (https://github.com/TheGed/kodi-xray)" -Force | Out-Null
 }
 
-function Start-CheckedServer($token) {
+function Start-CheckedServer {
   Start-ScheduledTask -TaskName $name -TaskPath "\"
-  if (-not (Wait-Ready $token)) { throw "The server did not start. See $data\server.log" }
+  if (-not (Wait-Ready)) { throw "The server did not start. See $data\server.log" }
 }
 
 function Test-Setup {
@@ -299,6 +493,13 @@ function Test-Setup {
     if ($why) { throw $why }
   }
   if (Get-PortOwners | Where-Object { $_ -ne $exe }) { throw "Another program is using port $port." }
+  if ($Action -eq "upgrade") {
+    $null = Read-TmdbInput
+    if (-not (Test-Path -LiteralPath (Join-Path $data "private\server-admin.json"))) {
+      if (-not $PasswordFile) { throw "Run Setup and choose a server password." }
+      Assert-SecretInput $PasswordFile
+    }
+  }
   if (Test-Path -LiteralPath $exe) {
     # A first install interrupted before task registration must still be repairable.
     $task = Get-ScheduledTask -TaskPath "\" | Where-Object { $_.TaskName -eq $name }
@@ -306,14 +507,6 @@ function Test-Setup {
         -not (Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
       Write-Host "No previous server task"
       return
-    }
-    $saved = Read-Saved
-    # Setup can repair a missing TMDb key. Validate the private input again
-    # on upgrade, before stopping the task. Never replace the server token.
-    $replacement = ($Action -eq "preflight" -and $ReplacingTmdb) -or
-      ($Action -eq "upgrade" -and $TmdbKeyFile -and [IO.File]::ReadAllText($TmdbKeyFile).Trim())
-    if (-not $saved["XRAY_API_TOKEN"] -or (-not $saved["XRAY_TMDB_TOKEN"] -and -not $replacement)) {
-      throw "Could not read the saved server keys."
     }
     if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe) {
       throw "The scheduled task does not point to this server."
@@ -332,12 +525,13 @@ function Update-Installation {
   $disabled = $task.State -eq "Disabled"
   $running = $task.State -eq "Running" -or [bool](Get-Process xray-engine -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $exe })
-  $token = (Read-Saved)["XRAY_API_TOKEN"]
   $id = [guid]::NewGuid().ToString("N")
   $old = Join-Path $app "previous-$id"
   $snapshot = Join-Path $data "previous-$id"
-  $files = @("xray.db", "xray.db-wal", "xray.db-shm", "xray.db-journal", "engine.yaml")
-  $stopping = $replaced = $keysSaved = $registered = $keep = $false
+  $privateFiles = @("server.env", "private\server-admin.json", "private\tmdb.key", "private\server-identity.pem")
+  $files = @("xray.db", "xray.db-wal", "xray.db-shm", "xray.db-journal", "engine.yaml") + $privateFiles
+  $hadPrivate = Test-Path -LiteralPath (Join-Path $data "private")
+  $stopping = $replaced = $registered = $keep = $false
   try {
     New-Item -ItemType Directory $old | Out-Null
     New-Item -ItemType Directory $snapshot | Out-Null
@@ -350,21 +544,22 @@ function Update-Installation {
       throw "The previous engine is still running."
     }
     foreach ($file in $files) {
-      if (Test-Path -LiteralPath "$data\$file") { Copy-Item -LiteralPath "$data\$file" -Destination $snapshot }
+      if (Test-Path -LiteralPath "$data\$file") {
+        $backup = Join-Path $snapshot $file
+        New-Item -ItemType Directory -Path (Split-Path -Parent $backup) -Force | Out-Null
+        Copy-Item -LiteralPath "$data\$file" -Destination $backup
+      }
     }
     foreach ($file in @("xray-engine", "server.ps1")) {
       Move-Item -LiteralPath "$app\$file" -Destination $old
       Move-Item -LiteralPath "$stage\$file" -Destination $app
     }
     $replaced = $true
-    if ($TmdbKeyFile -and [IO.File]::ReadAllText($TmdbKeyFile).Trim()) {
-      Copy-Item -LiteralPath $envFile -Destination $snapshot
-      $keysSaved = $true
-      $token = Write-ServerKeys
-    }
+    Initialize-ServerAdmin
+    Write-ServerKeys
     $registered = $true
     Register-Server
-    Start-CheckedServer $token
+    Start-CheckedServer
     if ($disabled -or -not $running) { Stop-Server }
     if ($disabled) {
       Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
@@ -383,17 +578,23 @@ function Update-Installation {
       if ($replaced) {
         foreach ($file in $files) {
           if (Test-Path -LiteralPath "$snapshot\$file") {
-            Copy-Item -LiteralPath "$snapshot\$file" -Destination $data -Force
+            if ($file -in $privateFiles) {
+              Write-PrivateFile "$data\$file" ([IO.File]::ReadAllBytes("$snapshot\$file"))
+            } else {
+              Copy-Item -LiteralPath "$snapshot\$file" -Destination "$data\$file" -Force
+            }
           } elseif (Test-Path -LiteralPath "$data\$file") {
             Remove-Item -LiteralPath "$data\$file" -Force
           }
         }
-        if ($keysSaved) {
-          [IO.File]::Replace("$snapshot\server.env", $envFile, "$snapshot\failed.env")
+        $private = Join-Path $data "private"
+        if (-not $hadPrivate -and (Test-Path -LiteralPath $private) -and
+            -not (Get-ChildItem -LiteralPath $private -Force)) {
+          Remove-Item -LiteralPath $private -Force
         }
       }
       if ($registered) { Register-ScheduledTask -TaskName $name -TaskPath "\" -Xml $xml -Force | Out-Null }
-      if ($running) { Start-CheckedServer (Read-Saved)["XRAY_API_TOKEN"] }
+      if ($running) { Start-CheckedServer }
     } catch {
       $keep = $true
       throw "Recovery failed. Check $old and $snapshot. $($_.Exception.Message)"
@@ -440,7 +641,7 @@ function Update-Server {
   if (-not $setupAsset -or -not $sumAsset) { throw "$($release.tag_name) has no setup to download yet. Try again later." }
   Write-Host ""
   Write-Host "  $($release.tag_name) is available (installed: server-v$installed)." -ForegroundColor Yellow
-  Write-Host "  It keeps your TMDb key, access token and saved data; Kodi needs no change."
+  Write-Host "  It keeps your TMDb key and saved data."
   if (-not $Quiet) {
     $answer = Read-Host "  Download ($([math]::Round($setupAsset.size / 1MB)) MB) and install it now? [Y/n]"
     if ($answer -and $answer -notmatch '^(y|yes)$') { Write-Host "  Not updated."; return }
@@ -457,9 +658,13 @@ function Update-Server {
     $want = "$(Invoke-RestMethod $sumAsset.browser_download_url -TimeoutSec 30)".Trim().Split(" ")[0].ToLower()
     if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "The download is damaged (checksum). Try again." }
     Write-Host "  Installing..."
-    # Silent with a saved TMDb key (Setup keeps it); otherwise Setup asks for the key.
+    # The first administrator password always requires an interactive installation.
     $arguments = @("/NORESTART")
-    if ((Read-Saved)["XRAY_TMDB_TOKEN"]) { $arguments = @("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART") }
+    if (Test-Path -LiteralPath (Join-Path $data "private\server-admin.json")) {
+      $arguments = @("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+    } else {
+      Write-Host "  Setup will ask you to choose your server password."
+    }
     $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Setup ended with code $($process.ExitCode). See $data\control.log" }
     if ((ConvertTo-Version (Get-InstalledVersion)) -ne $latest) { throw "Setup did not install the requested version." }
@@ -481,6 +686,14 @@ function Remove-Server {
 
 if ($Action -eq "preflight") {
   try { Test-Setup; exit 0 } catch { Write-Host "Failed: $($_.Exception.Message)"; exit 1 }
+}
+if ($Action -eq "prepare-input") {
+  try { Write-Host ("Input directory: " + (New-SetupInput)); exit 0 } catch { Write-Host "Failed: $($_.Exception.Message)"; exit 1 }
+}
+if ($Action -eq "reset-password") {
+  # Keep the masked GUI and the engine call outside the command transcript.
+  Show-PasswordReset
+  exit
 }
 $code = 0
 $transcript = $false
@@ -520,7 +733,7 @@ try {
       Enable-ScheduledTask -TaskName $name | Out-Null
       Start-ScheduledTask -TaskName $name -TaskPath "\"
       Write-Host "Starting..."
-      if (-not (Wait-Ready (Read-Saved)["XRAY_API_TOKEN"])) { throw "The server did not start. See $data\server.log" }
+      if (-not (Wait-Ready)) { throw "The server did not start. See $data\server.log" }
       if ($transcript) {
         Stop-Transcript | Out-Null
         $transcript = $false

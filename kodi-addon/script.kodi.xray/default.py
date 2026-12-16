@@ -21,6 +21,14 @@ if __name__ == "__main__":
         from resources.lib.controller import run_manual
 
         run_manual()
+    elif len(sys.argv) > 1 and sys.argv[1] == "setup":
+        from resources.lib.home import show
+
+        show()
+    elif len(sys.argv) > 1 and sys.argv[1] == "test_connection":
+        from resources.lib.connection import run
+
+        run()
     elif len(sys.argv) > 1 and sys.argv[1] == "diagnostics":
         from resources.lib.diagnostics import show
 

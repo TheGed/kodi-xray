@@ -1,5 +1,8 @@
 import base64
 import http.client
+import hashlib
+import hmac
+import ssl
 import json
 import os
 import socket
@@ -85,6 +88,19 @@ class FrameImage:
         return b"".join((prefix, b", " if metadata else b"", b'"image": "', self._encoded, b'"}'))
 
 
+class _PairedHTTPS(http.client.HTTPSConnection):
+    """Give the engine time to wake only after the TCP listener has answered."""
+
+    def connect(self):
+        http.client.HTTPConnection.connect(self)
+        if _CLOSED.is_set() or self.sock is None:
+            self.close()
+            raise ApiError("Kodi is stopping", kind="stopping")
+        self.sock.settimeout(self.handshake_timeout)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host, do_handshake_on_connect=False)
+        self.sock.do_handshake()
+
+
 class XRayApi:
     def __init__(self, base_url, token, timeout=5.0):
         self.base_url = base_url.rstrip("/")
@@ -119,7 +135,20 @@ class XRayApi:
             raise ApiError("backend unavailable: Kodi is stopping", kind="stopping")
         parts = urllib.parse.urlsplit(url)
         cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
-        connection = cls(host, port, timeout=min(self.timeout, CONNECT_TIMEOUT))
+        pin = getattr(self.token, "certificate", "")
+        options = {}
+        if pin:
+            if scheme != "https" or _split(self.base_url) != (scheme, host, port):
+                raise ApiError("Unexpected paired server address")
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE  # Pinned certificate checked before any header.
+            options["context"] = context
+        if scheme == "https" and self.token.startswith("xrd1_"):
+            cls = _PairedHTTPS
+        connection = cls(host, port, timeout=min(self.timeout, CONNECT_TIMEOUT), **options)
+        if cls is _PairedHTTPS:
+            connection.handshake_timeout = max(self.timeout, 12.0)
         target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
         with _OPEN_LOCK:
             _OPEN.add(connection)
@@ -134,6 +163,8 @@ class XRayApi:
             sock = connection.sock
             if sock is None:
                 raise ApiError("backend unavailable: connection closed", kind="stopping")
+            if pin and not hmac.compare_digest(hashlib.sha256(sock.getpeercert(True)).hexdigest(), pin):
+                raise ApiError("The server identity changed")
             sock.settimeout(self.timeout)
             connection.request(method, target, body=body, headers=headers or {})
             response = connection.getresponse()
@@ -179,6 +210,24 @@ class XRayApi:
             return json.loads(data.decode("utf-8"))
         except ValueError as exc:
             raise ApiError("backend unavailable: {}".format(exc))
+
+    def check_connection(self):
+        """One bounded, authenticated request. Setup never forwards a token to a redirect."""
+        status, mime, data, _ = self._send(
+            "GET", self.base_url + "/api/v1/ping?identity=true", None,
+            {"Authorization": "Bearer " + self.token, "User-Agent": "Kodi-XRay/0.1"}, 4097)
+        if status != 200:
+            raise ApiError("connection check failed", status=status)
+        if len(data) <= 4096 and mime.partition(";")[0].strip().lower() == "application/json":
+            try:
+                answer = json.loads(data.decode("utf-8"))
+            except (ValueError, RecursionError):
+                answer = None
+            # Engines up to 24 ignore the query and return the original empty object.
+            if answer == {} or (isinstance(answer, dict) and set(answer) == {"external_engine"}
+                                and isinstance(answer["external_engine"], dict)):
+                return answer.get("external_engine")
+        raise ApiError("invalid ping response")
 
     def download_portrait(self, actor_id, target):
         path = "/api/v1/people/{}/portrait".format(urllib.parse.quote(str(actor_id), safe=""))

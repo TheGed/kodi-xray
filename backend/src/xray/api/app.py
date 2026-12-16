@@ -20,6 +20,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 from xray import __version__
+from xray.server_auth import DeviceGrants
+from xray.server_web import install_routes
 from xray import progress as xray_progress_store
 from xray.api.schemas import (
     CacheLimit,
@@ -73,17 +75,26 @@ def services() -> Services:
 LAST_AUTH = [time.monotonic()]  # last authenticated request (engine --idle-exit)
 
 
-def require_auth(authorization: str | None = Header(default=None)) -> None:
-    expected = services().settings.api_token.get_secret_value()
+def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
+    settings = services().settings
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="bearer token required")
     supplied = authorization[7:]
-    if not hmac.compare_digest(supplied, expected):
+    if settings.api_token is not None:
+        accepted = supplied.isascii() and hmac.compare_digest(supplied, settings.api_token.get_secret_value())
+    else:
+        # External engines accept only locally issued grants over a protected connection.
+        accepted = (request.scope["scheme"] == "https"
+                    and DeviceGrants(getattr(app.state, "auth_dir", settings.database.path.parent)).accepts(supplied))
+    if not accepted:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid bearer token")
     LAST_AUTH[0] = time.monotonic()
 
 
 app = FastAPI(title="Kodi X-Ray", version=__version__, docs_url=None, redoc_url=None)
+
+
+install_routes(app)
 
 
 @app.middleware("http")
@@ -93,6 +104,8 @@ async def request_logging(request: Request, call_next):
     response = None
     try:
         response = await call_next(request)
+        if request.url.path.startswith("/setup/") and response.status_code in (200, 202):
+            LAST_AUTH[0] = time.monotonic()
         return response
     finally:
         elapsed = round((time.monotonic() - started) * 1000, 2)
@@ -160,7 +173,7 @@ def ready():
 
 @lru_cache(maxsize=1)
 def external_engine() -> dict | None:
-    """Packaged server identity, reported on an ordinary authenticated playback request."""
+    """Packaged server identity, reported on authenticated setup and playback requests."""
     tag = os.environ.get("XRAY_DOCKER_ENGINE_RELEASE", "")
     distribution = "docker"
     if os.name == "nt" and getattr(sys, "frozen", False):
@@ -406,9 +419,14 @@ def media_cast(media_key: str) -> dict:
 
 
 @app.get("/api/v1/ping", dependencies=[Depends(require_auth)])
-def ping() -> dict:
+def ping(identity: bool = False) -> dict:
     """The add-on's keep-alive (engine --idle-exit) and health check: no database work,
     so it answers at once even while a frame is being analysed."""
+    # 1.4.0: keep the legacy keep-alive empty. Setup asks once, before playback.
+    if identity:
+        server = external_engine()
+        if server:
+            return {"external_engine": server}
     return {}
 
 

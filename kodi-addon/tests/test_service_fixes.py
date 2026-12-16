@@ -168,10 +168,10 @@ def test_no_engine_for_this_device_is_external_with_one_toast_per_session(servic
 @pytest.mark.parametrize("error, message", [
     (dict(message="x", refused=True), "Can\u2019t reach your X-Ray server. Check the server address."),
     (dict(message="x", kind="unreachable"), "Can\u2019t reach your X-Ray server. Check the server address."),
-    (dict(message="x", status=401), "Your X-Ray server rejected the access token."),
+    (dict(message="x", status=401), "Finish Setup"),
     (dict(message="x", kind="timeout"), "The X-Ray server took too long. Try a longer timeout."),
     (dict(message="x", status=422), "The server can\u2019t read this picture source. Set Picture source to Screen capture."),
-    (dict(message="x", kind="token"), "Enter your server\u2019s access token in Settings."),
+    (dict(message="x", kind="token"), "Finish Setup"),
     (dict(message="x", status=500), "Face analysis failed"),
 ])
 def test_external_request_errors_say_what_to_do(service, kodi, error, message):
@@ -215,7 +215,7 @@ def test_missing_token_in_external_mode_is_a_token_error(service, kodi, controll
 
 @pytest.fixture
 def session(service, kodi, controller, monkeypatch):
-    kodi.settings.update(engine_mode="external", backend_url="http://server:8000", api_token="tok")
+    kodi.settings.update(engine_mode="external", backend_url="http://server:8000", linked_key="tok")
     monkeypatch.setattr(controller, "current_media", lambda **_: {"title": "Film"})
     spawned = []
     service._spawn = lambda kind, generation, path, payload: spawned.append(generation)
@@ -225,9 +225,9 @@ def session(service, kodi, controller, monkeypatch):
 
 def test_session_is_not_started_without_a_server_or_for_live_tv(session, kodi, controller, monkeypatch):
     c = session
-    kodi.settings["api_token"] = ""
+    kodi.settings["linked_key"] = ""
     c.session_start()
-    kodi.settings.update(api_token="tok", backend_url="")
+    kodi.settings.update(linked_key="tok", backend_url="")
     c.session_start()
     assert c.spawned == []
     kodi.settings["backend_url"] = "http://server:8000"
@@ -2075,40 +2075,153 @@ def test_picture_source_choices_and_help(kodi):
     assert "choose Screen capture or Video file in Settings → Playback → Picture source." in text
 
 
+class _HomeRow:
+    def __init__(self, label, detail):
+        self.label, self.detail = label, detail
+
+    def setArt(self, _art):
+        pass
+
+
+def _completed_setup(folder):
+    profile = importlib.import_module("resources.lib.setup_profile")
+    with profile.profile_lock(folder):
+        profile.write_profile(folder, profile.Profile(profile.Stage.COMPLETE, len(profile.FRESH_DEFAULTS)))
+
+
 @pytest.mark.parametrize("source, expected", [
     ("auto", "Automatic"), ("file", "Video file"), ("screen", "Screen capture"), ("video", "Screen capture"),
 ])
-def test_finish_setup_shows_saved_source_once_after_completion(kodi, monkeypatch, source, expected):
+def test_finish_setup_reviews_saved_source_and_reopens_on_status(kodi, service, monkeypatch, tmp_path, source, expected):
     home = importlib.import_module("resources.lib.home")
-    kodi.settings["engine_mode"] = "external"
-    monkeypatch.setattr(home, "current_key", lambda: "F4")
+    wizard = importlib.import_module("resources.lib.first_setup")
+    setup = importlib.import_module("resources.lib.first_run")
+    window = service.home
+    binary = tmp_path / "engine"
+    binary.touch()
+    kodi.settings.update(engine_mode="internal", engine_path=str(binary), frame_source=source,
+                         tmdb_token="saved-key", shortcut_keys="colours")
+    window.setProperty("XRay.Service", "true")
+    window.setProperty("XRay.EngineIdle", "true")
+    window.setProperty("XRay.EngineModels", "ok")
+    monkeypatch.setattr(setup, "internal_usable", lambda _: True)
+    monkeypatch.setattr(wizard.engine, "internal_supported", lambda: True)
+    monkeypatch.setattr(home, "internal_supported", lambda: True)
+    monkeypatch.setattr(wizard.engine, "engine_version_number", lambda _: 24)
+    monkeypatch.setattr(home, "engine_version_number", lambda _: 24)
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: window)
+    monkeypatch.setattr(wizard, "current_key", lambda: "F7")
+    monkeypatch.setattr(home, "current_key", lambda: "F7")
     monkeypatch.setattr(home.maintenance, "summary", lambda: "")
-    monkeypatch.setattr(home, "version_summary", lambda *_: "")
-    steps = iter(["server", "server", None, None, None])
-    monkeypatch.setattr(home, "check", lambda *_: (next(steps), "status"))
-    monkeypatch.setattr(home, "finish_setup", lambda *_: kodi.settings.update(frame_source=source))
-
-    class Row:
-        def __init__(self, title, description):
-            self.title, self.description = title, description
-
-        def setArt(self, _art):
-            pass
+    monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: pytest.fail("unexpected network call"))
+    monkeypatch.setattr(wizard, "_hooks", lambda: None)
+    keys = []
+    monkeypatch.setattr(wizard, "_tmdb_status", lambda token: keys.append(token) or "ok")
+    setup.apply_defaults()
+    assert setup.setup_progress(step=wizard.Step.REVIEW).step == wizard.Step.REVIEW
 
     choices = iter([0, 0, 0, -1, -1])
     menus = []
 
-    def select(_dialog, _heading, items, useDetails):
-        assert len(items) == 5 and useDetails
-        menus.append((items[0].title, len(kodi.oks)))
+    def select(_dialog, heading, items, *, useDetails, preselect=None):
+        assert useDetails
+        menus.append((heading, items[0].label))
+        if heading == "First Setup · Review":
+            assert len(items) == 4 and preselect == 0
+            assert [(item.label, item.detail) for item in items] == [
+                ("Finish Setup", "X-Ray button · F7"), ("Engine", "Internal engine 24"),
+                ("Picture source", expected), ("Shortcut labels", "Colour buttons"),
+            ]
+        else:
+            assert heading == "Kodi X-Ray" and len(items) == 5 and preselect is None
         return next(choices)
 
-    monkeypatch.setattr(home.xbmcgui, "ListItem", Row, raising=False)
+    monkeypatch.setattr(home.xbmcgui, "ListItem", _HomeRow, raising=False)
     monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
     home.show()
-    home.show()  # Already set up, so reopening Home must not show the hint again.
-    assert menus == [("Finish Setup", 0)] * 2 + [("Status", 1)] * 3
-    assert kodi.oks == ["Picture source · {}\nChange it in Settings → Playback.".format(expected)]
+    home.show()
+    assert menus == [("Kodi X-Ray", "Finish Setup"), ("First Setup · Review", "Finish Setup")] + [
+        ("Kodi X-Ray", "Status")] * 3
+    assert kodi.oks == ["Ready · Internal engine (this device). It starts when you play a video."]
+    assert keys == ["saved-key"] and kodi.settings["frame_source"] == source
+    assert setup.read_setup_progress().stage == wizard.Stage.COMPLETE
+    assert window.getProperty("XRay.SetupChanged") == "true"
+
+
+def test_home_picks_up_phone_completion_before_retrying_setup(kodi, service, monkeypatch):
+    home = importlib.import_module("resources.lib.home")
+    wizard = importlib.import_module("resources.lib.first_setup")
+    setup = importlib.import_module("resources.lib.first_run")
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home.xbmcgui, "ListItem", _HomeRow, raising=False)
+    monkeypatch.setattr(home, "check", lambda *_: (None, "Ready"))
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    monkeypatch.setattr(wizard, "_hooks", lambda: None)
+    monkeypatch.setattr(wizard.Wizard, "welcome", lambda *_: pytest.fail("phone already completed setup"))
+    setup.apply_defaults()
+    in_progress = setup.setup_progress()
+    assert in_progress.step == wizard.Step.WELCOME
+
+    menus = []
+
+    def select(_dialog, heading, items, *, useDetails):
+        assert heading == "Kodi X-Ray" and len(items) == 5 and useDetails
+        menus.append(items[0].label)
+        if len(menus) == 1:
+            # The phone finishes while the native Start page still offers Finish Setup.
+            assert setup.setup_progress(verified=True, expected=in_progress).stage == wizard.Stage.COMPLETE
+            return 0
+        return -1
+
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert menus == ["Finish Setup", "Status"]
+    assert service.home.getProperty("XRay.SetupChanged") == "true"
+
+
+def test_switching_engines_during_native_install_leaves_first_setup_in_progress(
+        kodi, service, controller, monkeypatch, tmp_path):
+    home = importlib.import_module("resources.lib.home")
+    wizard = importlib.import_module("resources.lib.first_setup")
+    setup = importlib.import_module("resources.lib.first_run")
+    kodi.settings.update(engine_mode="internal", tmdb_token="saved-key")
+    service.home.setProperty("XRay.Service", "true")
+    binary = tmp_path / "engine"
+    monkeypatch.setattr(setup, "internal_usable", lambda _: True)
+    monkeypatch.setattr(wizard.engine, "internal_supported", lambda: True)
+    monkeypatch.setattr(wizard.engine, "default_engine_path", lambda: str(binary))
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home.xbmcgui, "ListItem", _HomeRow, raising=False)
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    monkeypatch.setattr(wizard, "_hooks", lambda: None)
+    monkeypatch.setattr(wizard, "_tmdb_status", lambda token: "ok" if token == "saved-key" else "invalid")
+
+    def install(force):
+        assert not force
+        binary.touch()
+        service.home.setProperty("XRay.EngineModels", "ok")  # old event must not verify the new mode
+        kodi.settings.update(engine_mode="external", backend_url="https://srv.invalid:8787")
+
+    monkeypatch.setattr(controller, "install_engine", install)
+    setup.apply_defaults()
+    checkpoint = setup.setup_progress(step=wizard.Step.INSTALL)
+    assert checkpoint.step == wizard.Step.INSTALL
+    menus = []
+
+    def select(_dialog, heading, items, *, useDetails, preselect=None):
+        assert useDetails
+        menus.append((heading, items[0].label))
+        return 0 if len(menus) < 3 else -1
+
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert menus[0] == ("Kodi X-Ray", "Finish Setup")
+    assert menus[1] == ("First Setup · Internal engine", "Install and check")
+    assert menus[-1] == ("Kodi X-Ray", "Finish Setup")
+    assert setup.read_setup_progress().stage == wizard.Stage.IN_PROGRESS
+    assert not service.home.getProperty("XRay.SetupChanged")
 
 
 def test_automatic_diagnostics_separate_selected_source_from_actual_timings(kodi, controller):
@@ -2236,7 +2349,8 @@ def test_home_settings_routes_wait_for_a_delayed_download_from_start_error(
     binary = tmp_path / "engine"
     binary.touch()
     kodi.settings.update(engine_mode="internal", tmdb_token="key")
-    monkeypatch.setattr(home, "apply_defaults", lambda: None)
+    _completed_setup(tmp_path)
+    monkeypatch.setattr(sys.modules["resources.lib.first_run"], "internal_usable", lambda *_: True)
     monkeypatch.setattr(home, "internal_supported", lambda: True)
     monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
     monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
@@ -2280,11 +2394,12 @@ def test_home_settings_routes_wait_for_a_delayed_download_from_start_error(
 
 
 @pytest.mark.parametrize("outcome", ["ready", "switch", "failed", "slow", "abort", "later"])
-def test_home_rechecks_delayed_install_before_showing_menu(service, kodi, controller, monkeypatch, tmp_path, outcome):
+def test_home_rechecks_delayed_repair_before_showing_menu(service, kodi, controller, monkeypatch, tmp_path, outcome):
     home = importlib.import_module("resources.lib.home")
     binary = tmp_path / "engine"
+    _completed_setup(tmp_path)
     kodi.settings.update(tmdb_token="key", frame_source="auto",
-                         backend_url="http://example.invalid", api_token="token")
+                         backend_url="https://example.invalid", linked_key="token")
     monkeypatch.setattr(home, "internal_supported", lambda: True)
     monkeypatch.setattr(sys.modules["resources.lib.first_run"], "internal_usable", lambda *_: True)
     monkeypatch.setattr(home, "engine_asset", lambda: "engine.tar.gz")
@@ -2342,9 +2457,13 @@ def test_home_rechecks_delayed_install_before_showing_menu(service, kodi, contro
     monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
     home.show()
     assert menus[0][0] == "Finish Setup"
-    if outcome in ("ready", "switch"):
-        assert menus[1][0] == "Status"
-        assert len(kodi.oks) == 1 and "Picture source · Automatic" in kodi.oks[0]
+    if outcome == "switch":
+        # A repair that switched engines still needs a server connection.
+        assert menus[1] == ("Finish Setup", "Test connection") and not kodi.oks
+        assert clock[0] >= 2
+    elif outcome == "ready":
+        assert menus[1] == ("Status", "Ready · Internal engine (this device).")
+        assert not kodi.oks
     elif outcome == "abort":
         assert len(menus) == 1 and not kodi.oks
     else:
@@ -2750,7 +2869,7 @@ def test_device_cache_goes_to_the_engine_and_comes_back_clamped(service, kodi, c
 
 
 def test_server_cache_is_read_first_then_sent_when_changed(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "test", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "linked_key": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 150, "used_mb": 8, "free_mb": 9000, "max_mb": 9000})
     _sync(service)
@@ -2764,7 +2883,7 @@ def test_server_cache_is_read_first_then_sent_when_changed(service, kodi, contro
 
 
 def test_an_engine_without_the_cache_setting_is_left_alone(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "test", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "linked_key": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     calls = _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
     _sync(service)
@@ -2790,7 +2909,7 @@ def test_a_restarted_engine_is_sent_the_cache_limit_again(service, kodi, control
 
 
 def test_a_server_limit_above_the_slider_is_brought_down_to_200(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "api_token": "test", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://srv:8787", "linked_key": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 41000, "used_mb": 8, "free_mb": 41300, "max_mb": 41000})
     _sync(service)
@@ -2814,7 +2933,7 @@ def test_a_404_from_the_old_engine_does_not_hold_back_the_new_one(service, kodi,
 
 
 def test_a_404_from_one_server_does_not_hold_back_another(service, kodi, controller, monkeypatch):
-    kodi.settings.update({"engine_mode": "external", "backend_url": "http://old:8787", "api_token": "test", "cache_server_mb": "100"})
+    kodi.settings.update({"engine_mode": "external", "backend_url": "http://old:8787", "linked_key": "test", "cache_server_mb": "100"})
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
     _cache_api(monkeypatch, controller, controller.ApiError("backend returned 404", status=404))
     _sync(service)
@@ -2978,11 +3097,13 @@ def test_the_start_page_says_ready_only_when_faces_can_be_recognised(kodi, monke
     assert found == step, text
 
 
-def test_external_version_is_learned_in_playback_and_home_uses_only_the_snapshot(kodi, service, monkeypatch):
+def test_external_version_is_learned_in_playback_and_home_uses_only_the_snapshot(
+        kodi, service, monkeypatch, tmp_path):
     home = importlib.import_module("resources.lib.home")
     external = home.external_engine
-    url = "http://srv:8787"
-    kodi.settings.update({"engine_mode": "external", "backend_url": url, "api_token": "t"})
+    _completed_setup(tmp_path)
+    url = "https://srv:8787"
+    kodi.settings.update({"engine_mode": "external", "backend_url": url, "linked_key": "t"})
     addon = home.xbmcaddon.Addon()
     monkeypatch.setattr(type(addon), "getAddonInfo", lambda *_: "1.2.1")
     monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: pytest.fail("unexpected network call"))
@@ -3064,7 +3185,7 @@ def test_diagnostics_settings_action_reads_only_saved_data(kodi, service, contro
     assert action.findtext("control/close") == "false"
     url = "http://srv:8787"
     token = "secret-access-token"
-    kodi.settings.update({"engine_mode": "external", "backend_url": url, "api_token": token})
+    kodi.settings.update({"engine_mode": "external", "backend_url": url, "linked_key": token})
     diagnostics.external_engine.remember(url, {"version": 22, "distribution": "docker"})
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 150, "used_mb": 42, "free_mb": 9000, "max_mb": 9000})
     _sync(service)
@@ -3397,7 +3518,7 @@ def test_a_playing_video_keeps_a_server_awake_and_its_open_video_open(service, c
 
     monkeypatch.setattr(controller, "XRayApi", Api)
     monkeypatch.setattr(service, "engine_mode", lambda: "external")
-    kodi.settings.update(backend_url="http://server:8787", api_token="x" * 24)
+    kodi.settings.update(backend_url="http://server:8787", linked_key="x" * 24)
     service._keep_alive_tick()
     assert sent == [("GET", "http://server:8787", "/api/v1/ping")]
     service._keep_alive_tick()
@@ -3478,7 +3599,7 @@ def test_style_change_does_not_wake_an_idle_engine(service, controller, kodi, mo
 
 
 def test_no_idle_server_wake_for_cache(service, controller, kodi, monkeypatch):
-    kodi.settings.update(engine_mode="external", backend_url="http://srv", api_token="dummy")
+    kodi.settings.update(engine_mode="external", backend_url="http://srv", linked_key="dummy")
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 100, "max_mb": 200})
     service._cache_sync_tick()
     assert not calls and service._cache_sync["thread"] is None
@@ -3492,7 +3613,7 @@ def test_startup_that_answers_late_has_an_idle_deadline(service):
 
 
 def test_server_cache_normalizes_url_before_first_pull(service, kodi, controller, monkeypatch):
-    kodi.settings.update(engine_mode="external", backend_url="http://srv:8787/", api_token="test")
+    kodi.settings.update(engine_mode="external", backend_url="http://srv:8787/", linked_key="test")
     calls = _cache_api(monkeypatch, controller, {"limit_mb": 75, "max_mb": 200})
     _sync(service)
     kodi.settings["backend_url"] = "http://srv:8787"
@@ -3502,9 +3623,9 @@ def test_server_cache_normalizes_url_before_first_pull(service, kodi, controller
 
 
 @pytest.mark.parametrize("changed", [dict(backend_url="http://new"), dict(engine_mode="internal"),
-                                     dict(api_token="new")])
+                                     dict(linked_key="new")])
 def test_cache_response_belongs_to_the_engine_that_was_asked(service, kodi, controller, monkeypatch, changed):
-    kodi.settings.update(engine_mode="external", backend_url="http://srv", api_token="test", cache_server_mb="100")
+    kodi.settings.update(engine_mode="external", backend_url="http://srv", linked_key="test", cache_server_mb="100")
 
     class Api:
         def get(self, path):
@@ -3538,7 +3659,7 @@ def test_broken_engine_package_preserves_live_build(download, monkeypatch, binar
 
 
 def test_switching_source_closes_old_server_video(service, controller, monkeypatch, kodi):
-    kodi.settings.update(engine_mode="external", frame_source="file", backend_url="http://old", api_token="test")
+    kodi.settings.update(engine_mode="external", frame_source="file", backend_url="http://old", linked_key="test")
     service._source_settings = service._source_signature()
     service.open_video = (service.playback_generation, "url", "http://old", "test")
     service._playing = True

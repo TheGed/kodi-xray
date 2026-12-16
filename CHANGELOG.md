@@ -4,6 +4,20 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.0, engine 25, Windows server 16
+
+- Run First Setup once on each Kodi device after updating. Your preferences stay in place.
+  New installations start with Face outlines and Show X-Ray Info first enabled.
+- Choose an engine, Picture source and shortcut labels with your remote or through the
+  Kodi X-Ray Web UI. You can resume an interrupted setup and test the server connection.
+- If you use an External engine, update the server and all Kodi devices together.
+  A server password and separate device approvals replace the shared access token.
+  Open Windows Setup for the first upgrade. Docker accepts the first password on your
+  trusted local network for 15 minutes after startup. Restart an unconfigured container
+  to open another setup window.
+- Save multiple servers and revoke individual devices. You can reset a forgotten server
+  password on the server without disconnecting approved devices.
+
 ## Add-on 1.3.2, engine 24, Windows server 15
 
 - **Engine 24** can prepare the cast faster when you start a TV episode.

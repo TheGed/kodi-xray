@@ -7,12 +7,8 @@ msgid "Server address"
 msgstr ""
 
 msgctxt "#32003"
-msgid "Include the port, e.g. http://192.168.1.10:8787."
+msgid "Enter the server address, for example 192.168.1.10:8787."
 msgstr ""
-
-msgctxt "#32004"
-msgid "Server access token"
-msgstr "API-токен"
 
 msgctxt "#32005"
 msgid "Connection timeout (seconds)"
@@ -169,10 +165,6 @@ msgstr "Управление"
 msgctxt "#32085"
 msgid "Also open X-Ray when you press Pause."
 msgstr "Показывать X-Ray при каждой паузе."
-
-msgctxt "#32086"
-msgid "Enter the token set on your X-Ray server."
-msgstr "Токен вашего сервера X-Ray (XRAY_API_TOKEN)."
 
 msgctxt "#32087"
 msgid "Panel"

@@ -56,18 +56,23 @@ def content(folder):
 def build(out: Path) -> None:
     zips = out / "zips"
     script, repository = ADDONS
+    companion = ROOT / "kodi-addon" / "webinterface.xray"
+    web = ET.parse(companion / "addon.xml").getroot()
+    web_files = content(companion)
+    web_files["xray_web_assets.py"] = ROOT / "backend/src/xray/web_assets.py"
+    package(zips, web, web_files)
     repo = ET.parse(repository / "addon.xml").getroot()
     archive = package(zips, repo, content(repository))
     (out / f"{repo.get('id')}.zip").write_bytes(archive.read_bytes())
     files = content(script)
     portable = ET.parse(script / "addon.xml").getroot()
     package(zips, portable, files)
-    index(out, "portable.xml", [portable, repo])
+    index(out, "portable.xml", [portable, web, repo])
 
     # Old repositories update themselves before offering the ARM package.
     # Other devices keep their existing package URL and Python entry point.
     portable.find(".//platform").text = PORTABLE
-    index(out, "addons.xml", [portable, repo])
+    index(out, "addons.xml", [portable, web, repo])
     android = ET.parse(script / "addon.xml").getroot()
     android.find(".//platform").text = " ".join(ARM)
     helpers = []
@@ -83,7 +88,7 @@ def build(out: Path) -> None:
         helpers.append(helper)
     ET.SubElement(android.find("requires"), "import", addon=helper.get("id"), version=helper.get("version"))
     package(zips, android, files, "android")
-    index(out, "piers.xml", [portable, android, *helpers, repo])
+    index(out, "piers.xml", [portable, android, *helpers, web, repo])
     # Kodi reads this page as the source's file list when someone browses it (Install from zip)
     # and keeps that list in its directory cache; until Kodi restarts, CFile::Open refuses any
     # file of the folder missing from it without asking the server. So the files the repository

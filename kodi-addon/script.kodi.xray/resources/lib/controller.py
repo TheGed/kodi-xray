@@ -14,8 +14,10 @@ import xbmcaddon
 import xbmcgui
 import xbmcvfs
 
+from . import server_profiles
 from . import diagnostics, external_engine, space, surface
 from .automatic import Preference
+from .connection import Checks
 from .api import ApiError, FrameImage, XRayApi, close_all
 from .keymap import current_key, install_default_key, set_panel_keys, sync_key_name
 from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
@@ -79,6 +81,7 @@ class Controller:
     def __init__(self):
         self.addon = xbmcaddon.Addon()
         self.client_id = self._client_id()
+        self.setup_required = False
         self.generation = 0
         self._finished_generation = None
         self._analysing = None
@@ -108,6 +111,7 @@ class Controller:
         self._video_lock = threading.Lock()
         self._playing = False
         self._source_settings = self._source_signature()
+        self.connection = Checks(HOME, self.addon)
         self._server_limit = self._cache_mb("cache_server_mb")
         self._server_limit_edited = False
         self._external_offer_checking = False
@@ -133,7 +137,7 @@ class Controller:
         # A fresh Addon each time: an Addon object keeps the values it was made with, so the
         # service's own (made when Kodi started) never saw choices saved in Settings since.
         self.addon = xbmcaddon.Addon()
-        api_token = self.addon.getSetting("api_token")
+        api_token = server_profiles.credential_for(self.addon)
         if api_token == "__not_configured__":
             api_token = ""
         backend_url = self.addon.getSetting("backend_url").rstrip("/")
@@ -196,7 +200,7 @@ class Controller:
             return
         mode = self.engine_mode()
         if mode == "external" and (not self._playing or not self.addon.getSetting("backend_url")
-                                   or self.addon.getSetting("api_token") in ("", "__not_configured__")):
+                                   or server_profiles.credential_for(self.addon) in ("", "__not_configured__")):
             return  # 1.2.1: an idle cache query would wake the server
         if mode == "internal" and not self._can_send():
             return  # stopped while nothing plays (1.2.0), or not up yet: asked once it answers
@@ -205,7 +209,7 @@ class Controller:
         # The engine started again (an update, a restart): it is asked again (CB1, 1.0.7.1: the
         # engine 15 it started with said "no cache setting", and engine 16 was never asked).
         key = (mode, self.addon.getSetting("backend_url").rstrip("/") if mode != "internal" else "", wanted,
-               self.engine_restarted_at if mode == "internal" else self.addon.getSetting("api_token"))
+               self.engine_restarted_at if mode == "internal" else server_profiles.credential_for(self.addon))
         # A backoff belongs to the engine that answered (review #14): a 404 from engine 15 must
         # not hold back the engine 16 that replaced it, nor another server.
         engine = (key[0], key[1], key[3])
@@ -226,7 +230,7 @@ class Controller:
                 return False
             if mode == "internal":
                 return serial == ENGINE.serial and self._can_send()
-            return (addon.getSetting("backend_url").rstrip("/"), addon.getSetting("api_token")) == (key[1], key[3])
+            return (addon.getSetting("backend_url").rstrip("/"), server_profiles.credential_for(addon)) == (key[1], key[3])
 
         def work():
             try:
@@ -314,10 +318,11 @@ class Controller:
         external = self.engine_mode() == "external"
         return (self._engine_settings(), self.addon.getSetting("frame_source"),
                 self.addon.getSetting("backend_url").rstrip("/") if external else "",
-                self.addon.getSetting("api_token") if external else "")
+                server_profiles.credential_for(self.addon) if external else "")
 
     def settings_changed(self):
         self.addon = xbmcaddon.Addon()
+        self.connection.changed(self.addon)
         signature = self._source_signature()
         previous, self._source_settings = self._source_settings, signature
         limit = self._cache_mb("cache_server_mb")
@@ -380,6 +385,7 @@ class Controller:
         self.engine_message = None
         HOME.clearProperty("XRay.EngineStartError")
         # Only an attempt marker crosses the service/menu boundary, never the key.
+        HOME.clearProperty("XRay.EngineModels")
         HOME.setProperty("XRay.EngineAttempt", repr(time.monotonic()))
         if self.engine_mode() != "internal":
             ENGINE.stop()
@@ -461,6 +467,8 @@ class Controller:
 
     def _can_send(self):
         """1.2.1: only send data once our own process has answered with its token."""
+        if self.setup_required:
+            return False
         return self.engine_mode() != "internal" or (
             self.engine_live and not self.engine_starting and not self.engine_wait_failed and ENGINE.running())
 
@@ -679,6 +687,8 @@ class Controller:
             self.session_start(media)
 
     def pause(self, manual=False):
+        if self.setup_required:
+            return
         if self._suppress_pause and not manual:
             # Pause issued by the X-Ray key itself; the frame is already captured.
             self._suppress_pause = False
@@ -780,6 +790,8 @@ class Controller:
         return self.last_plugin or "addon"
 
     def playback_started(self):
+        if self.setup_required:
+            return
         self._playing = True
         self._end_playback()
         FILES.unshare()
@@ -1131,6 +1143,28 @@ class Controller:
     MAX_MATCHES = 3  # first answer, optional intermediate batch and a final pass
 
     def tick(self):
+        if HOME.getProperty("XRay.WebStart"):
+            HOME.clearProperty("XRay.WebStart")
+            if not getattr(self, "_web_active", False):
+                self._web_active = True
+
+                def bridge():
+                    try:
+                        from .web_service import serve
+                        serve(HOME)
+                    finally:
+                        self._web_active = False
+
+                self._thread(bridge, "kodi-xray-web")
+        if self.setup_required and HOME.getProperty("XRay.SetupChanged"):
+            from .first_run import apply_defaults
+            from .setup_profile import Stage
+
+            HOME.clearProperty("XRay.SetupChanged")
+            # An inter-interpreter signal is not proof that setup completed.
+            self.setup_required = apply_defaults().stage != Stage.COMPLETE
+            if not self.setup_required and active_video_player_id() is not None:
+                self.playback_started()
         self._sync_panel_keys()
         if self._reload_keys_at and time.monotonic() >= self._reload_keys_at:
             # Once more, a while after the start: a reload asked for while Kodi was installing
@@ -1171,7 +1205,9 @@ class Controller:
         self._engine_update_tick()
         self._engine_idle_tick()
         self._keep_alive_tick()
-        self._cache_sync_tick()
+        if not self.setup_required:
+            self._cache_sync_tick()
+        self.connection.tick(self)
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
             if not self._just_resumed():
@@ -1191,6 +1227,9 @@ class Controller:
                 kind, generation, result, error, *metadata = self.results.get_nowait()
             except queue.Empty:
                 break
+            if kind == "connection":
+                self.connection.finish(generation, result)
+                continue
             owner = metadata[0] if metadata else None
             if owner and owner != self._request_owner():
                 continue
@@ -1901,11 +1940,11 @@ class Controller:
         if self.engine_mode() != "external":
             return default
         if error.kind == "token":
-            return "Enter your server\u2019s access token in Settings."
+            return "Finish Setup"
         if error.kind in ("refused", "unreachable"):
             return "Can\u2019t reach your X-Ray server. Check the server address."
         if error.status == 401:
-            return "Your X-Ray server rejected the access token."
+            return "Finish Setup"
         if error.kind == "timeout":
             return "The X-Ray server took too long. Try a longer timeout."
         return default
@@ -1953,6 +1992,11 @@ class Controller:
         """X-Ray key: first press pauses and shows who is on screen; a second
         press while the panel is up resumes playback. People are chosen on
         the panel itself with the arrows and OK."""
+        if self.setup_required:
+            # Only a deliberate press can bring setup over playback. Do not
+            # pause, capture a frame or queue a stale warning for the next press.
+            xbmc.executebuiltin("RunScript(script.kodi.xray,setup)")
+            return
         if self.overlay:
             # Panel already up: the X-Ray key resumes playback.
             self.close_overlay()
@@ -2001,6 +2045,9 @@ class Controller:
 
     def sync_file_server(self, automatic=False):
         """Only explicit Video file starts ahead. Automatic starts on a file request."""
+        if self.setup_required:
+            FILES.stop()
+            return
         source = self.settings()["frame_source"]
         if source != ("auto" if automatic else "file") or active_video_player_id() is None:
             FILES.stop()
@@ -2361,7 +2408,7 @@ class Controller:
         if self.engine_mode() == "internal":
             return self.playback_generation, "internal", ENGINE.serial
         return (self.playback_generation, "external", self.addon.getSetting("backend_url").rstrip("/"),
-                self.addon.getSetting("api_token"))
+                server_profiles.credential_for(self.addon))
 
     def _spawn(self, kind, generation, path, payload):
         settings = self.settings()
@@ -2813,14 +2860,27 @@ def migrate_settings(addon):
     addon.setSetting("style_migrated", "true")
 
 
-def run_service():
-    from .first_run import apply_defaults
-    apply_defaults()
-    controller = Controller()
+def _initialize_service_settings():
+    """Keep the service's startup settings writes in the shared First Setup lock."""
     try:
-        migrate_settings(controller.addon)
+        migrate_settings(xbmcaddon.Addon())
     except Exception as exc:
         xbmc.log("Kodi X-Ray: settings migration skipped: {}".format(exc), xbmc.LOGWARNING)
+    try:
+        install_default_key(xbmcaddon.Addon())
+        sync_key_name()
+    except Exception as exc:  # never block the service on this
+        xbmc.log("Kodi X-Ray: default key not installed: {}".format(exc), xbmc.LOGWARNING)
+
+
+def run_service():
+    from .first_run import apply_defaults
+    from .setup_profile import Stage
+    HOME.clearProperty("XRay.SetupChanged")
+    HOME.clearProperty("XRay.WebBridge")
+    profile = apply_defaults(service_setup=_initialize_service_settings)
+    controller = Controller()
+    controller.setup_required = profile.stage != Stage.COMPLETE
     monitor = XRayMonitor(controller)
     player = XRayPlayer(controller)
     HOME.setProperty("XRay.Service", "true")
@@ -2830,16 +2890,11 @@ def run_service():
         maintenance.drop_saved_analyses_once()  # before the engine opens its database
     except Exception as exc:
         xbmc.log("Kodi X-Ray: saved answers not cleared: {!r}".format(exc), xbmc.LOGWARNING)
-    try:
-        install_default_key(controller.addon)
-        sync_key_name()
-    except Exception as exc:  # never block the service on this
-        xbmc.log("Kodi X-Ray: default key not installed: {}".format(exc), xbmc.LOGWARNING)
     controller.start_engine()  # once at Kodi start: its face models are checked; it stops when idle
     controller.sync_file_server()
     try:
         # In internal mode the engine thread starts the session once it answers.
-        if active_video_player_id() is not None:
+        if not controller.setup_required and active_video_player_id() is not None:
             controller._playing = True
             if controller.engine_mode() != "internal":
                 controller.session_start()
@@ -2920,6 +2975,9 @@ def _shutdown(controller):
             pass
         try:
             HOME.clearProperty("XRay.Service")
+            HOME.clearProperty("XRay.WebBridge")
+            for prop in ("XRay.CheckingConnection", "XRay.TestConnection", "XRay.ConnectionDone"):
+                HOME.clearProperty(prop)
             if controller.__dict__.get("_engine_update", {}).get("flagged"):
                 HOME.clearProperty("XRay.Downloading")  # an update cut short: not shown as running
             HOME.setProperty("XRay.Active", "false")

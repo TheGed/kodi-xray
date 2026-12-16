@@ -422,6 +422,27 @@ def test_ping_needs_the_token_and_counts_as_activity(client):
     assert app_module.LAST_AUTH[0] > 0.0  # keeps an --idle-exit engine alive
 
 
+def test_setup_ping_reports_only_authenticated_packaged_identity(client, monkeypatch):
+    from xray.api import app as app_module
+
+    http, _ = client
+    path = "/api/v1/ping?identity=true"
+    monkeypatch.setenv("XRAY_DOCKER_ENGINE_RELEASE", "engine-v25")
+    app_module.external_engine.cache_clear()
+    try:
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            denied = http.get(path, headers=headers)
+            assert denied.status_code == 401 and "external_engine" not in denied.json()
+        assert http.get("/api/v1/ping", headers=AUTH).json() == {}
+        assert http.get(path, headers=AUTH).json() == {
+            "external_engine": {"distribution": "docker", "version": 25}}
+        monkeypatch.delenv("XRAY_DOCKER_ENGINE_RELEASE")
+        app_module.external_engine.cache_clear()
+        assert http.get(path, headers=AUTH).json() == {}
+    finally:
+        app_module.external_engine.cache_clear()
+
+
 def test_validation_errors_do_not_echo_input(client):
     http, _svc = client
     body = {"client_id": "", "media": {"file": STREAM}, "playback": {"position": -1}, "image": "x"}
@@ -1137,3 +1158,42 @@ def test_kodi_cast_rolls_back_conflict_before_next_credit(tmp_path, monkeypatch)
     assert [(row["id"], row["roles"]) for row in database.media_cast("key")] == [
         ("kodi:first", ["Lead"]), ("kodi:last", ["Guest"]),
     ]
+
+
+def test_server_cutover_rejects_shared_keys_and_revokes_one_device(client, tmp_path, monkeypatch):
+    from xray.api.app import app
+    from xray.server_auth import AdminPasswordStore, DeviceGrants
+    from xray.config.settings import load_settings
+
+    http, svc = client
+    config = tmp_path / "server.yaml"
+    config.write_text("api_token: stale-configuration-key\nscreen: {enabled: true}\n")
+    monkeypatch.setenv("XRAY_CONFIG", str(config))
+    monkeypatch.setenv("XRAY_API_TOKEN", "x" * 32)
+    monkeypatch.setenv("XRAY_TMDB_TOKEN", "saved-preference")
+    load_settings.cache_clear()
+    try:
+        saved = load_settings()
+        assert saved.api_token is None and saved.tmdb_token.get_secret_value() == "saved-preference"
+    finally:
+        load_settings.cache_clear()
+    svc.settings.api_token = None
+    directory = svc.settings.database.path.parent
+    authority = AdminPasswordStore(directory)
+    grants = DeviceGrants(directory)
+    secure = TestClient(app, base_url="https://testserver")
+    endpoint = "/api/v1/ping"
+    assert secure.get(endpoint, headers=AUTH).status_code == 401
+    session = authority.create_initial_password("synthetic test phrase")
+    a = grants.issue(session)
+    b = grants.issue(session)
+    header = lambda key: {"Authorization": "Bearer " + key}
+    assert secure.get(endpoint, headers=AUTH).status_code == 401
+    assert http.get(endpoint, headers=header(a)).status_code == 401
+    assert secure.get(endpoint, headers=header(a)).status_code == 200
+    authority.reset_password("second synthetic test phrase")
+    assert not authority.is_current_session(session)
+    assert secure.get(endpoint, headers=header(a)).status_code == 200
+    grants.revoke(grants._identifier(a))
+    assert secure.get(endpoint, headers=header(a)).status_code == 401
+    assert secure.get(endpoint, headers=header(b)).status_code == 200

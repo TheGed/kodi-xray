@@ -10,7 +10,7 @@ import pytest
 from xray import engine
 
 
-def test_env_file_sets_tokens_without_overriding(tmp_path, monkeypatch):
+def test_env_file_retires_shared_access_without_overriding_tmdb(tmp_path, monkeypatch):
     env = tmp_path / "server.env"
     env.write_text("﻿XRAY_API_TOKEN=abc\n# comment\nXRAY_TMDB_TOKEN = key \nPATH=nope\nXRAY_EMPTY=\n",
                    encoding="utf-8")
@@ -21,7 +21,7 @@ def test_env_file_sets_tokens_without_overriding(tmp_path, monkeypatch):
 
     engine.load_env_file(env)
 
-    assert os.environ["XRAY_API_TOKEN"] == "abc"
+    assert "XRAY_API_TOKEN" not in os.environ
     assert os.environ["XRAY_TMDB_TOKEN"] == "from-environment"
     assert os.environ.get("PATH") == path_before
     assert "XRAY_EMPTY" not in os.environ

@@ -195,8 +195,19 @@ class KodiMetadataProvider(MetadataProvider):
 class TmdbMetadataProvider(MetadataProvider):
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.token = settings.tmdb_token.get_secret_value() if settings.tmdb_token else None
         self._cast_http = local()
+
+    @property
+    def token(self):
+        # The service and gallery worker share this setting across an admin edit.
+        if hasattr(self, "_token"):
+            return self._token
+        key = self.settings.tmdb_token
+        return key.get_secret_value() if key else None
+
+    @token.setter
+    def token(self, value):
+        self._token = value
 
     @staticmethod
     def _new_client(base_url: str, headers: dict[str, str]) -> httpx.Client:

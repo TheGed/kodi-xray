@@ -28,8 +28,8 @@ Run `xrayctl doctor`, then `xrayctl health`. Inspect services with
 `systemctl status xray-firewall xray-api` and logs with
 `journalctl -u xray-firewall -u xray-api`.
 
-- `401`: Kodi's token does not match the server's. Docker:
-  `docker exec xray-api printenv XRAY_API_TOKEN`; systemd: `/etc/xray/xray.env`.
+- A `401` response means this device needs approval. Confirm that the add-on
+  and server are both updated, then use **Test connection** in Setup.
 - `422 path does not match`: add the exact Kodi NFS prefix to `path_maps`; do
   not broaden `media.roots`.
 - `/ready` reports model missing: rerun `install-models.sh` and verify its
@@ -60,13 +60,10 @@ add-on list) re-runs the checks and shows the next step.
 
 - **Can't reach your X-Ray server. Check the server address.** Nothing answered
   at *Settings → Setup → Server address*. Check the IP and port (e.g.
-  `http://192.168.1.10:8787`), that the server is running (`curl
-  http://<server>:8787/api/v1/health`) and that no firewall blocks the port.
-- **Your X-Ray server rejected the access token.** *Server access token* must be
-  exactly the server's `XRAY_API_TOKEN`. The start page says *Server found, but
-  the access token is wrong.* in the same case.
-- **Enter your server's access token in Settings.** The token is empty: enter
-  `XRAY_API_TOKEN` under *Settings → Setup → Server access token*.
+  `192.168.1.10:8787`). Check that the server is running and that your firewall
+  permits local connections. In a Docker console use `xrayctl health`.
+- If you used an older server access token, update both sides and approve
+  the Kodi device again. See [server setup and recovery](install.md).
 - **The X-Ray server took too long. Try a longer timeout.** Raise *Connection
   timeout (seconds)* (shown at Kodi's *Advanced* settings level, under *Setup → Recognition*). The
   first request for a new title is slower while the cast is fetched.

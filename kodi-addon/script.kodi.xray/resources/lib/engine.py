@@ -148,7 +148,11 @@ class Engine:
                 self.error = "X-Ray engine not started: Kodi is stopping"
                 return self.error
             self.token = secrets.token_urlsafe(32)
-            env = dict(os.environ, XRAY_API_TOKEN=self.token)
+            env = dict(os.environ)
+            env.pop("XRAY_API_TOKEN", None)
+            env.pop("XRAY_INTERNAL_KEY", None)
+            # Engines through 24 expect the original variable for a private local launch.
+            env["XRAY_INTERNAL_KEY" if version >= 25 else "XRAY_API_TOKEN"] = self.token
             env.pop("XRAY_TMDB_TOKEN", None)
             if tmdb_token:
                 env["XRAY_TMDB_TOKEN"] = tmdb_token

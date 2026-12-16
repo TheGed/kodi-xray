@@ -13,13 +13,13 @@ or **Automatic**. See [Android capture options](troubleshooting.md#add-on-messag
 ## Most users: nothing to install but the add-on
 
 1. Add the repository and install **Kodi X-Ray** (see the README).
-2. Open the add-on. The start page shows **Finish Setup** until everything is
-   ready:
-   - enter your own free [TMDb API key](https://www.themoviedb.org/settings/api)
-     (the short API Key or the long API Read Access Token);
-   - download the face engine (about 110 MB, checked with SHA-256).
-3. Play something and press **F4** or the **blue** button (change it under
-   *Settings → Playback → Choose X-Ray button*).
+2. Open Kodi X-Ray. **First Setup** checks which engines your device can run.
+   Select **Continue in Kodi** or scan the QR code on the same trusted network.
+   With Kodi’s web server off, you can continue with your remote.
+3. For **Internal engine**, enter your TMDb API key or Read Access Token and follow
+   the installation prompts. For **External engine**, follow the server instructions below.
+4. Choose Picture source and shortcut labels, then select **Finish Setup**.
+   If you exit early, select **Finish Setup** on the start page to resume.
 
 The **Internal engine (this device)** runs inside the Kodi device. It needs
 Linux or Windows 10/11 on x86-64 (LibreELEC, a Linux desktop or a
@@ -43,13 +43,9 @@ Kodi. The original stream URL stays in Kodi. The easiest option is a Windows
 PC ([Option C](#option-c-windows-pc)). On a Linux server, NAS or Proxmox VM,
 use Docker (Option A).
 
-Options A and B use two secrets (the Windows installer makes and stores them itself):
-
-- `XRAY_API_TOKEN`: any random string of at least 24 characters. Enter the same
-  value as *Server access token* in the add-on. `openssl rand -hex 12` makes one
-  of exactly 24 characters, only digits and the letters a–f, so it's easy to
-  type on a remote (or `python3 -c "import secrets; print(secrets.token_hex(12))"`).
-- `XRAY_TMDB_TOKEN`: your TMDb API key or read access token.
+Use the server only on a trusted local network. Keep its port off the internet.
+Upgrade the server and all Kodi devices together. An old shared server token
+cannot approve a device. Keep your data volume and any existing TMDb credentials.
 
 ## Option A: Docker Compose (Linux server, NAS, Proxmox VM)
 
@@ -57,88 +53,27 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
 (`docker compose version` prints a version), about 1 GB of free disk and
 1 GB of RAM. Tested on Debian 12.
 
-1. **Get the two files.** Make a folder and download the compose file and
-   the settings file into it:
+1. In your container manager, use [compose.yaml](../infra/docker/compose.yaml).
+   Keep the named volume mounted at `/var/lib/xray`. It holds the server identity,
+   password record, device approvals and cache. You can keep an existing `xray.env`
+   containing `XRAY_TMDB_TOKEN`. A new installation needs no secrets file.
+2. Deploy the stack. If you use a terminal, run `docker compose up -d` in the folder
+   containing the compose file.
+3. Open **External engine** in First Setup and enter the server address.
+   On a trusted network, the first person to set a password during the first
+   15 minutes becomes the administrator. If time runs out, restart the container.
+   Once a password exists, restarting keeps the owner and approved devices.
+4. Enter the TMDb key if asked and approve your Kodi device. Repeat the approval
+   for any other Kodi device. Check the connection before playing a video.
 
-   ```bash
-   mkdir -p ~/kodi-xray && cd ~/kodi-xray
-   curl -fsSLO https://raw.githubusercontent.com/TheGed/kodi-xray/main/infra/docker/compose.yaml
-   curl -fsSLO https://raw.githubusercontent.com/TheGed/kodi-xray/main/infra/docker/xray.yaml
-   ```
+**Password recovery** works from an interactive container console.
+Run `xrayctl reset-password` inside the running container or
+`docker compose exec xray-api xrayctl reset-password` on the host.
+Browser sessions end and approved devices stay connected.
 
-2. **Create the secrets file** `xray.env` next to `compose.yaml`. The API
-   token is a password you make up; the add-on sends it with every request.
-
-   ```bash
-   cat > xray.env <<EOF
-   XRAY_API_TOKEN=$(openssl rand -hex 12)
-   XRAY_TMDB_TOKEN=<your TMDb API key or read access token>
-   EOF
-   chmod 600 xray.env
-   cat xray.env   # note the XRAY_API_TOKEN value for step 5
-   ```
-
-   Use your own TMDb key from
-   [themoviedb.org](https://www.themoviedb.org/settings/api); each user needs
-   their own.
-
-3. **Start it.** Docker downloads the ready-made image
-   `ghcr.io/theged/kodi-xray` (about 650 MB unpacked, with the two face models already
-   inside) and starts one container. While nothing is asked it holds only a
-   small listener; the engine starts at the first request and stops 2 minutes after the last.
-
-   ```bash
-   docker compose up -d
-   ```
-
-   Prefer to build it yourself? Clone the repository and run
-   `docker compose up -d --build` in `infra/docker`.
-
-4. **Check it.** The `xray-api` container should be
-   `Up` (since 1.2.0 there is no `xray-worker` container: remove it from an older
-   compose file), and the health check should answer:
-
-   ```bash
-   docker compose ps
-   curl http://localhost:8787/api/v1/health
-   ```
-
-5. **Connect Kodi.** In the add-on: *Settings → Setup → Where faces are checked →
-   External engine (your home server)*. Enter `http://<server IP>:8787` as **Server address**
-   and the `XRAY_API_TOKEN` from step 2 as **Server access token**. The start
-   page should show **Ready**. See [Entering the token](#entering-the-token)
-   for ways to avoid typing it on a remote.
-
-   Lost it? On the server, this shows it, however the containers were started
-   (Compose, Portainer, Komodo):
-
-   ```bash
-   docker exec xray-api printenv XRAY_API_TOKEN
-   ```
-
-**Configuration.** `xray.yaml` in the same folder holds the settings; the
-defaults suit screen mode. After changing it, run `docker compose restart`.
-
-**Logs.** `docker compose logs -f xray-api`.
-
-**Updating.** A new image is published with every engine release:
-
-```bash
-docker compose pull && docker compose up -d
-```
-
-Or let a tool do it: Watchtower, or *Auto update* on the stack in Komodo or
-Portainer.
-
-The face database and the cast photos live in the `xray-data` volume, so
-they survive updates.
-
-**Running it from Portainer, Komodo or a similar tool.** Create a stack from
-`infra/docker/compose.yaml` and put `xray.env` and `xray.yaml` next to it.
-Turn on the tool's image polling / auto update to follow new releases.
-
-**Removing it.** `docker compose down -v` stops the containers and deletes
-the data volume.
+To update, pull the image and recreate the container with its existing volume.
+If you use Compose, run `docker compose pull` followed by `docker compose up -d`.
+Deleting the volume removes your server identity and device approvals.
 
 ## Option B: Python + systemd (Debian, Ubuntu, Raspberry Pi OS 64-bit)
 
@@ -157,8 +92,11 @@ chown -R xray:xray /var/lib/xray
 # Same settings as the Docker image, with the models in /var/lib/xray/models.
 sed 's#/opt/xray/models#/var/lib/xray/models#' \
   /opt/xray/src/infra/docker/xray.yaml > /etc/xray/xray.yaml
-printf 'XRAY_API_TOKEN=%s\nXRAY_TMDB_TOKEN=%s\n' '<token>' '<tmdb token>' > /etc/xray/xray.env
+touch /etc/xray/xray.env
 chmod 600 /etc/xray/xray.env
+
+# Run once to choose your first server password locally.
+runuser -u xray -- /opt/xray/.venv/bin/python -c 'import getpass; from xray.server_auth import AdminPasswordStore; AdminPasswordStore().create_initial_password(getpass.getpass("Server password: "))'
 
 cp /opt/xray/src/infra/systemd/xray-api.service /etc/systemd/system/
 systemctl daemon-reload
@@ -175,23 +113,21 @@ Windows 10 or 11, 64-bit (x86-64). The PC has to be on, not asleep, when you
 press the X-Ray key.
 
 1. Download [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe).
-2. Run it and answer **Yes** when Windows asks for permission. If SmartScreen
-   says it protected your PC, click **More info → Run anyway**: the program
-   isn't code-signed.
-3. Paste your TMDb key when asked, then **Install**.
-
-At the end it shows the **Server address** and the **Server access token**
-(also copied to the clipboard). Enter them in Kodi as below.
+2. Run Setup and approve the Windows administrator prompt.
+3. Choose a server password. Keep your existing TMDb key or enter one in Setup.
+   If you leave the key empty on a new installation, supply it during pairing.
+4. Use the address shown by Setup to connect your Kodi device.
 
 In the Start menu (type *Kodi X-Ray*):
 
-- **Kodi X-Ray Server Address and Token**: what to enter in Kodi, and whether
+- **Kodi X-Ray Server Address**: what to enter in Kodi, and whether
   the server is running;
 - **Stop Kodi X-Ray Server**: stops it until you start it again, also after a
   restart;
 - **Start Kodi X-Ray Server**: starts it, and with Windows again;
 - **Check for Kodi X-Ray Server Updates**: downloads and installs a newer
-  version if there is one, keeping the TMDb key, token and saved data;
+  version if there is one, keeping the TMDb key and saved data.
+- **Reset Kodi X-Ray Server Password** lets an administrator change a forgotten password.
 - **Kodi X-Ray Server Log**;
 - **Uninstall Kodi X-Ray Server**, also in Windows Settings → Apps. It asks
   before deleting the saved data.
@@ -206,38 +142,32 @@ What it sets up:
   only. The network must be set to **Private** in Windows Settings; the
   address window warns when it's Public.
 
-To update, use **Check for Kodi X-Ray Server Updates**, or run a newer setup
-over it and leave the TMDb key empty to keep it. The token stays the same, so
-Kodi needs no change.
+For the first password-based upgrade, open the installer interactively.
+Silent installation stops if a first password is required. For later updates
+use **Check for Kodi X-Ray Server Updates**.
 
 Kodi on the same Windows PC doesn't need this: it uses *Internal engine (this device)*.
 
 ## Connecting the add-on to your server
 
-In Kodi: open **Kodi X-Ray → Settings → Setup**:
+1. Choose **External engine** in First Setup. Enter the server address, for
+   example `192.168.1.10:8787`. X-Ray uses HTTPS for the server connection.
+2. Check that the server is yours before entering its password. The built-in
+   certificate is self-signed. Browsers may display a certificate warning.
+   If you cannot verify the certificate, stop and check the server identity.
+   Administrators can configure their own certificate using `XRAY_TLS_CERT`
+   and `XRAY_TLS_KEY`.
+3. Approve the requested device. Open **Settings → Setup → Test connection**
+   to check the connection. Each Kodi device has a separate approval.
 
-- **Where faces are checked**: *External engine (your home server)*
-- **Server address**: `http://<server>:8787`
-- **Server access token**: the `XRAY_API_TOKEN` value
+### Using your phone
 
-The start page then shows *Ready · Faces checked on your server*.
-
-### Entering the token
-
-You enter it once; Kodi keeps it. Where to find it:
-
-- **Windows server:** Start menu → **Kodi X-Ray Server Address and Token**. It
-  is also copied to the clipboard.
-- **Docker:** `docker exec xray-api printenv XRAY_API_TOKEN` on the server.
-- **Python + systemd:** `XRAY_API_TOKEN` in `/etc/xray/xray.env`.
-
-To skip typing it with a remote, open the *Server access token* field so
-Kodi's keyboard is on screen, then send the text from:
-
-- a phone remote app such as Kore, Kodi's official remote for Android: choose
-  **Send Text** in its menu and paste the token (copy it on the phone from the
-  server's address window, a chat or a note);
-- a USB keyboard plugged into the Kodi device.
+The QR code opens the Web UI on your Kodi device. You can also find its
+address on the Settings row of the X-Ray start page when Kodi’s web server
+is enabled. Check **Kodi → Settings → Services → Control** for the port
+and login settings. Keep access on a trusted network. Kodi’s own web server
+may use plain HTTP. Approve the number shown on your phone in Kodi.
+Use the same browser tab to open Server Setup, then return to Kodi X-Ray.
 
 ## Using it
 

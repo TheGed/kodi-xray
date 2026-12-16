@@ -266,7 +266,7 @@ def test_video_file_debug_timing_keeps_press_time_when_dock_reopens(controller, 
 def test_video_file_on_a_server_uses_this_device_address(controller, kodi, monkeypatch):
     module, c, files, sent = controller
     kodi.settings.update(engine_mode="external", frame_source="file",
-                         backend_url="http://192.168.1.160:8787", api_token="t" * 32)
+                         backend_url="http://192.168.1.160:8787", linked_key="t" * 32)
     monkeypatch.setattr(module, "kodi_address", lambda url: "192.168.1.200")
     module.Controller._request_scene(c)
     assert files.shared == "smb://nas/films/Dune.mkv"
@@ -314,7 +314,7 @@ def test_video_file_errors_say_what_to_do(controller, kodi, status, text):
 
 def test_video_file_requests_wait_at_least_30_seconds(controller, kodi, monkeypatch):
     module, c, _files, _sent = controller
-    kodi.settings.update(engine_mode="external", api_token="t" * 32, timeout="10")
+    kodi.settings.update(engine_mode="external", linked_key="t" * 32, timeout="10")
     seen = []
 
     class Api:
@@ -621,7 +621,7 @@ def test_missing_time_is_never_the_start_of_the_movie(controller, kodi, monkeypa
 
 def test_press_before_warmup_also_closes_at_stop(controller, kodi, monkeypatch):
     module, c, files, sent = controller
-    kodi.settings.update(frame_source="file", engine_mode="external", api_token="test", backend_url="http://srv")
+    kodi.settings.update(frame_source="file", engine_mode="external", linked_key="test", backend_url="http://srv")
     monkeypatch.setattr(module, "kodi_address", lambda _: "127.0.0.1")
     closed = []
     monkeypatch.setattr(c, "_send_close", lambda url, *_: closed.append(url))
@@ -799,7 +799,7 @@ def test_back_during_position_never_reopens_dock(automatic, kodi, monkeypatch, s
 @pytest.mark.parametrize("stale", [False, True])
 def test_failed_file_read_cannot_restart_from_keep_alive(automatic, kodi, monkeypatch, stale):
     module, c, files, sent = automatic
-    kodi.settings.update(engine_mode="external", api_token="example", backend_url="http://example.invalid")
+    kodi.settings.update(engine_mode="external", linked_key="example", backend_url="http://example.invalid")
     monkeypatch.setattr(module, "kodi_address", lambda url: "127.0.0.1")
     monkeypatch.setattr(c, "_capture_clean", failed_capture)
     c._request_scene()

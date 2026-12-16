@@ -64,9 +64,9 @@ timeout*, *Custom engine file* and *Local engine port*.
 
 - *Where faces are checked*: **Internal engine (this device)** (the downloaded engine; Linux or Windows
   on x86-64 such as LibreELEC on a PC; 64-bit ARM should work, testing welcome) or **External engine (your home server)** (an X-Ray server).
-- External engine: *Server address* (with the port, e.g. `http://192.168.1.10:8787`),
-  *Server access token* (the server's `XRAY_API_TOKEN`) and *Connection timeout (seconds)*
-  (advanced: how long to wait for a reply).
+- For an External engine, enter the *Server address* (for example `192.168.1.10:8787`).
+  Approve this device and use *Test connection* to check the server.
+  *Connection timeout (seconds)* controls how long X-Ray waits for a reply.
 - Internal engine: *TMDb API key or token* (your free TMDb API key or Read Access Token),
   *Download or update face engine* (about 110 MB; it installs only when there is room for
   it and 300 MB left over), *Update face engine automatically* (once a day and after add-on
