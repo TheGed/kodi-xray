@@ -153,16 +153,10 @@ def authorize_server(raw):
                 if result[0] == "connected":
                     return commit(candidate, result)
                 if result[0] != "token":
-                    if dialog.yesno("Test connection", connection.message({"connection": result[0]}) +
-                                    "\nForget this server on Kodi to set it up again?",
-                                    yeslabel="Forget", nolabel="Keep"):
-                        records.forget(records.revision, key)
+                    dialog.ok("Test connection", connection.message({"connection": result[0]}))
                     return False
         link = Link(endpoint, device_name(), pin)
         status = link.status()
-        if not pin and not dialog.yesno("Server identity", endpoint + "\n" +
-                "Check the fingerprint in Server Settings before connecting.\n" + link.certificate):
-            return False
         first = not status["initialized"]
         if first and not status["claimable"]:
             dialog.ok("Server Setup", "Restart the container to open a new 15-minute setup window.")

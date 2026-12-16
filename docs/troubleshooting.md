@@ -14,9 +14,8 @@
   Run anyway**; the program isn't code-signed.
 - **Windows server: Kodi can't reach it.** The PC must be awake and its network
   set to **Private** (Windows Settings → Network & internet). The installer
-  adds a firewall rule only for private networks. **Kodi X-Ray Server Address
-  and Token** (Start menu) says whether the server is running, and **Kodi X-Ray
-  Server Log** shows what it did.
+  adds a firewall rule only for private networks. Open **Kodi X-Ray Server**
+  from the Start menu and check **Overview** and **Logs**.
 
 ## Server installed with the upstream scripts
 
@@ -62,8 +61,8 @@ add-on list) re-runs the checks and shows the next step.
   at *Settings → Setup → Server address*. Check the IP and port (e.g.
   `192.168.1.10:8787`). Check that the server is running and that your firewall
   permits local connections. In a Docker console use `xrayctl health`.
-- If you used an older server access token, update both sides and approve
-  the Kodi device again. See [server setup and recovery](install.md).
+- If you used an older server access token, update both sides and enter
+  the server password once on each Kodi device. See [server setup and recovery](install.md).
 - **The X-Ray server took too long. Try a longer timeout.** Raise *Connection
   timeout (seconds)* (shown at Kodi's *Advanced* settings level, under *Setup → Recognition*). The
   first request for a new title is slower while the cast is fetched.
@@ -90,7 +89,7 @@ add-on list) re-runs the checks and shows the next step.
 - **Picture source Video file needs a newer X-Ray server / face engine.** For
   the local engine, use **Settings → Setup → Download or update face engine**.
   On Docker, run `docker compose pull` and then `docker compose up -d`. On
-  Windows, open **Check for Kodi X-Ray Server Updates** from the Start menu.
+  Windows, open **Kodi X-Ray Server → Updates → Check for Updates**.
   You can also use Screen capture.
 - **No face engine for this device…** No engine build exists for this
   platform (builds exist for Linux and Windows on x86-64, and for Linux on

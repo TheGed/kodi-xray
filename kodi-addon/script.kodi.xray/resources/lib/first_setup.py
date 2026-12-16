@@ -197,14 +197,16 @@ def _address(value):
 
 
 class Wizard:
-    def __init__(self):
+    def __init__(self, *, title=TITLE):
+        self.title = title
         self.dialog = xbmcgui.Dialog()
         self.window = xbmcgui.Window(10000)
         self.hooks = _hooks()
         self.tmdb_verified = None
         self.external_verified = None
         self.previous_attempt = None
-        self.server_page = 0
+        self.server_page = None
+        self.server_focus = 0
         self.opened_services = False
 
     def choose(self, heading, *rows, focus=0):
@@ -213,11 +215,11 @@ class Wizard:
             window.doModal()
             return window.choice
         items = [xbmcgui.ListItem(label, detail) for label, detail in rows]
-        index = self.dialog.select(TITLE + " · " + heading, items, useDetails=True, preselect=focus)
+        index = self.dialog.select(self.title + " · " + heading, items, useDetails=True, preselect=focus)
         return index if 0 <= index < len(items) else -1
 
     def ok(self, text):
-        self.dialog.ok(TITLE, text)
+        self.dialog.ok(self.title, text)
 
     def welcome(self, _profile):
         try:
@@ -427,41 +429,90 @@ class Wizard:
         return False
 
     def external(self, _profile):
+        return self.server_menu(previous=True)
+
+    def server_menu(self, *, previous=False):
         addon = xbmcaddon.Addon()
+        address = addon.getSetting("backend_url").rstrip("/")
         folder = xbmcvfs.translatePath(engine.ADDON_DATA)
         try:
-            servers = server_profiles.LinkedServers(folder).entries() if Path(folder).is_absolute() else []
+            if not Path(folder).is_absolute():
+                raise ValueError("Invalid add-on profile")
+            records = server_profiles.LinkedServers(folder)
+            servers = records.entries()
         except (ValueError, OSError, RecursionError):
-            self.ok("Couldn’t open saved servers. Check Settings → Setup.")
-            return Step.DEVICE
+            self.ok("Couldn’t open saved servers. Try again.")
+            return Step.DEVICE if previous else None
+        active_url = address if addon.getSetting("engine_mode") == "external" else ""
+        active_index = next((i for i, (_, url, active) in enumerate(servers) if active and url == active_url), 0)
+        if self.server_page is None or self.server_page >= len(servers):
+            self.server_page = active_index - active_index % 2
+            self.server_focus = active_index % 2
         start = self.server_page
-        rows = [(url, "Active" if active else "Paired") for _key, url, active in servers[start:start + 2]]
-        actions = [url for _key, url, _active in servers[start:start + 2]]
+        page = servers[start:start + 2]
+        rows = []
+        for key, url, active in page:
+            name = records.name(key)
+            marker = "Active" if active and url == active_url else ""
+            rows.append((name or url, " · ".join(filter(None, (url if name else "", marker)))))
+        add = len(rows)
+        rows.append(("Add server", "Enter a server address to pair."))
+        more = len(rows)
         if len(servers) > 2:
             rows.append(("More servers", "Choose a saved server."))
-            actions.append("more")
-        rows.extend([("Enter server address", "Request pairing by IP address or hostname."),
-                     (PREVIOUS, "Device check")])
-        actions.extend(["address", "device"])
-        selection = self.choose("Your servers", *rows)
+        if previous:
+            rows.append((PREVIOUS, "Device check"))
+        selection = self.choose("Your servers", *rows, focus=min(self.server_focus, len(page)))
         if selection < 0:
             return None
-        action = actions[selection]
-        if action == "device":
-            return Step.DEVICE
-        if action == "more":
+        if selection < add:
+            self.server_focus = selection
+            key, url, _ = page[selection]
+            return self._saved_server(records, key, url)
+        if selection == more and len(servers) > 2:
             self.server_page = start + 2 if start + 2 < len(servers) else 0
+            self.server_focus = 0
             return Step.EXTERNAL
-        if action == "address":
-            previous = _address(addon.getSetting("backend_url"))
-            entered = self.dialog.input("Server address", defaultt=previous).strip()
-            if not entered:
-                return Step.EXTERNAL
-            action = _address(entered)
-            if not action:
-                self.ok("Enter a secure HTTPS server address.")
-                return Step.EXTERNAL
-        return Step.CONNECTION if self._authorize(action) else Step.EXTERNAL
+        if selection != add:
+            return Step.DEVICE
+        address = _address(address)
+        preset = "" if any(url == address for _, url, _ in servers) else address
+        entered = self.dialog.input("Server address", defaultt=preset).strip()
+        if not entered:
+            return Step.EXTERNAL
+        url = _address(entered)
+        if not url:
+            self.ok("Enter a secure HTTPS server address.")
+            return Step.EXTERNAL
+        if not self._authorize(url):
+            return Step.EXTERNAL
+        self.server_page = None
+        return Step.CONNECTION
+
+    def _saved_server(self, records, key, url):
+        name = records.name(key)
+        selection = self.choose(name or url, ("Use this server", url),
+                                ("Rename server", "Give this server a name on Kodi."),
+                                ("Forget server", "Remove this saved connection from Kodi."))
+        if selection == 0:
+            return Step.CONNECTION if self._authorize(url) else Step.EXTERNAL
+        if selection == 2 and self.dialog.yesno("Forget server", "Forget this server on Kodi?\n" + url,
+                                                 yeslabel="Forget", nolabel="Cancel"):
+            try:
+                records.forget(records.revision, key)
+                self.server_page = None
+            except (OSError, ValueError, server_profiles.Conflict):
+                self.ok("Couldn’t update saved servers. Open the list and try again.")
+        if selection == 1:
+            entered = self.dialog.input("Server name", defaultt=name)
+            if entered:
+                try:
+                    records.rename(records.revision, key, entered)
+                except ValueError:
+                    self.ok("Enter a name of up to 60 characters without control characters.")
+                except (OSError, RecursionError, server_profiles.Conflict):
+                    self.ok("Couldn’t save the name. Open the server and try again.")
+        return Step.EXTERNAL
 
     def connection(self, _profile):
         addon = xbmcaddon.Addon()
@@ -472,7 +523,7 @@ class Wizard:
         rows = [(CONTINUE, "Choose how X-Ray gets the paused frame."),
                 ("Change engine", "Your saved servers will be kept.")]
         if external:
-            rows.append(("Manage servers", "Switch servers or add another."))
+            rows.append(("Manage servers", "Switch, rename or add a server."))
         choice = self.choose(label, *rows)
         if choice < 0:
             return None
@@ -584,3 +635,13 @@ class Wizard:
         elif profile.stage == Stage.UNKNOWN:
             self.save_error()
         return profile
+
+
+def show_servers():
+    wizard = Wizard(title="Kodi X-Ray")
+    if read_setup_progress().stage != Stage.COMPLETE:
+        wizard.ok("Finish First Setup to manage servers from Settings.")
+        return
+    while not engine.MONITOR.abortRequested():
+        if wizard.server_menu() not in (Step.EXTERNAL, Step.CONNECTION):
+            return

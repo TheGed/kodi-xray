@@ -20,23 +20,23 @@ def document(side):
     return HTMLResponse(data, headers=headers)
 
 
-KODI = r"""let lease=sessionStorage.getItem('xray.lease')||'';
-function accessPage(){
- screenEl.replaceChildren();title('Connect to Kodi','Allow this phone on your Kodi screen. You can still use your remote.');
- button(screenEl,'Connect',async()=>{
-  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%10000).padStart(4,'0');
-  notice('Confirm '+code+' on Kodi.');
-  const r=await post('access',{code});lease=r.session;sessionStorage.setItem('xray.lease',lease);notice('');await refresh()
- })
+KODI = r"""// A random tab ID keeps independent setup flows apart. Kodi owns authentication.
+let browserId=sessionStorage.getItem('xray.tab');
+if(!browserId){
+ browserId=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+ sessionStorage.setItem('xray.tab',browserId)
 }
 function mutate(op,data={}){return post(op,{revision:snapshot.revision,serverRevision:snapshot.serverRevision,...data})}
 function control(group,id,s){
  const m=s.controls[id];if(!m||!m.visible)return;
- const name=s.labels[m.label]||id, r=row(group,name,m.advanced?'Advanced':'');
+ const name=s.labels[m.label]||id;
+ const active=s.servers.find(v=>v.current);
+ const r=id==='manage_servers'?row(group,'External engines',active?.name||active?.url||''):row(group,name,m.advanced?'Advanced':'');
  if(m.role==='label'){el(r,'span',m.value||'—');return}
- if(id==='backend_url'){el(r,'small',s.servers.find(v=>v.current)?.url||'');return}
+ if(id==='backend_url'){const active=s.servers.find(v=>v.current);el(r,'small',active?.url||'');return}
+ if(id==='manage_servers'){button(r,'Manage servers',()=>linkPage(s),'quiet');return}
  if(id==='tmdb_token'){button(r,m.configured?'Change':'Set up',()=>tmdbPage(s),'quiet');return}
- if(id==='test_connection'){button(r,'Test',async()=>{await mutate('test');await refresh();notice('Connected.')},'quiet');return}
+ if(id==='test_connection'){button(r,'Test',async()=>{await mutate('test');await refresh();connectedMessage()},'quiet');return}
  if(id==='engine_mode'){button(r,s.mode==='external'?'External engine':'Internal engine',()=>engines(s),'quiet');return}
  if(m.type==='action'||id==='engine_path'){
   button(r,m.role==='local'||id==='engine_path'?'Open in Kodi':'Open',async()=>{
@@ -76,30 +76,86 @@ function installPage(s){
  if(!s.internal&&!s.models)button(screenEl,s.downloading?'Downloading…':'Download',async()=>{await mutate('command',{key:'download_engine'});notice('Continue in Kodi.')});
  button(el(screenEl,'div',null,'actions'),s.models?'Continue':'Check again',async()=>{await refresh();if(snapshot.models){await mutate('review');await refresh()}else installPage(snapshot)})
 }
-function linkPage(s){
- screenEl.replaceChildren();title('Connect a server','Choose a saved server or enter its local address. The default port is 8787.');
- const list=el(screenEl,'section');
- for(const item of s.servers){
-  const r=row(list,item.url,item.version?'External engine '+item.version:'Version not reported');
-  const choices=el(r,'div');button(choices,'Forget',async()=>{if(confirm('Forget this server on Kodi?')){await mutate('forget',{key:item.id});await refresh();linkPage(snapshot)}},'quiet');
-  button(choices,'Connect',async()=>{
-  await mutate('select',{key:item.id});await refresh();if(snapshot.status!=='complete')review(snapshot)
- });}
- const f=el(screenEl,'form'),i=field(f,'Server address','address');i.placeholder='192.168.1.20:8787';i.autocapitalize='off';
- submit(f,'Open Server Setup',async()=>{
-  const info=await mutate('link',{value:i.value.trim()});
-  if(info.recovered){sessionStorage.removeItem('xray.pending');await refresh();if(snapshot.status!=='complete')review(snapshot);notice('Connected.');return}
-  const url=new URL(info.url);
-  if(url.protocol!=='https:'||url.username||url.password||url.pathname!=='/'||!/^#link=[A-Za-z0-9_-]{32}$/.test(url.hash))throw Error('Check the server address.');
-  sessionStorage.setItem('xray.pending','yes');
-  if(!/^[0-9a-f]{64}$/.test(info.identity))throw Error('Couldn’t verify the server identity.');
-  url.hash+='&identity='+info.identity;
-  location.assign(url.href);
- })
+function connectedMessage(){
+ notice(snapshot.external?'Connected · External engine '+snapshot.external:'Connected.')
 }
-async function receive(){
- const result=await mutate('poll');if(result.waiting){notice('Waiting for server approval.');return}
- sessionStorage.removeItem('xray.pending');await refresh();if(snapshot.status!=='complete')review(snapshot);notice('Connected.')
+async function connected(){
+ await refresh();
+ if(snapshot.status!=='complete')review(snapshot);
+ connectedMessage()
+}
+function serverRow(list,item){
+ const version=item.version?'Engine '+item.version:'Version not reported';
+ const r=row(list,'',[item.url,version,item.current?'Active':''].filter(Boolean).join(' · '));
+ r.classList.add('saved');
+ const label=r.querySelector('strong');
+ el(label,'span',item.name||new URL(item.url).host);
+ const edit=button(label,'✎',()=>{
+  r.replaceChildren();
+  const f=el(r,'form'),input=field(f,'Server name','name');
+  input.value=item.name||new URL(item.url).host;input.maxLength=60;
+  submit(f,'Save',async()=>{
+   if(!input.value.trim())throw Error('Enter a server name.');
+   await mutate('rename',{key:item.id,value:input.value.trim()});await refresh();linkPage(snapshot)
+  });
+  const cancel=()=>linkPage(snapshot);
+  button(f.querySelector('.actions'),'Cancel',cancel,'quiet');
+  input.onkeydown=e=>{if(e.key==='Escape')cancel()};input.focus();input.select()
+ },'pencil');
+ edit.setAttribute('aria-label','Rename '+(item.name||item.url));
+ const choices=el(r,'div',null,'actions');
+ if(!item.current)button(choices,'Connect',async()=>{
+  const result=await mutate('select',{key:item.id});
+  if(result.reauth)return inspectServer(item.url);
+  await connected()
+ });
+ button(choices,'Forget',async()=>{
+  if(confirm('Forget this server on Kodi?')){await mutate('forget',{key:item.id});await refresh();linkPage(snapshot)}
+ },'quiet')
+}
+function linkPage(s){
+ screenEl.replaceChildren();title('External engines');
+ const list=el(screenEl,'section');
+ for(const item of s.servers)serverRow(list,item);
+ const f=el(screenEl,'form'),i=field(f,'Server address','address');
+ i.placeholder='192.168.1.20:8787';i.autocapitalize='off';
+ submit(f,'Continue',()=>inspectServer(i.value.trim()));
+ button(f.querySelector('.actions'),'Back',refresh,'quiet')
+}
+async function inspectServer(value){
+ const info=await mutate('link',{value});
+ if(info.connected)return connected();
+ if(info.unavailable)throw Error('Finish setup in Kodi X-Ray Server on Windows, or restart the Docker container to reopen setup.');
+ connectPage(info,'password')
+}
+function connectPage(info,step){
+ screenEl.replaceChildren();
+ title(step==='key'?'TMDb':info.first?'Set up your server':'Connect to server',info.url);
+ const f=el(screenEl,'form');
+ const cancel=async()=>{await mutate('cancel');linkPage(snapshot)};
+ if(step==='retry'){
+  el(f,'p','The server didn’t confirm the connection. Try again without entering your password.');
+  button(el(f,'div',null,'actions'),'Check connection',()=>send({}))
+ }else{
+  const key=step==='key'?field(f,'TMDb API key or token','tmdb','password'):null;
+  const pw=key?null:field(f,'Server password','password','password',info.first?'new-password':'current-password');
+  const repeat=pw&&info.first?field(f,'Confirm password','repeat','password','new-password'):null;
+  if(location.protocol==='http:')el(f,'small','Kodi uses HTTP. Only enter credentials on a trusted network.');
+  submit(f,'Connect',async()=>{
+   if(repeat&&pw.value!==repeat.value)throw Error('The passwords don’t match.');
+   const payload=key?{tmdb:key.value.trim()}:{password:pw.value};
+   f.reset();await send(payload)
+  })
+ }
+ button(f.querySelector('.actions'),'Cancel',cancel,'quiet');
+ async function send(data){
+  const result=await mutate('connect',data);
+  if(result.wrongPassword)throw Error('Check your server password and try again.');
+  if(result.needsKey)return connectPage({...info,first:false},'key');
+  if(result.retry)return connectPage({...info,first:false},'retry');
+  if(result.connected)return connected();
+  throw Error('Check your connection and try again.')
+ }
 }
 function review(s){
  screenEl.replaceChildren();title('Finish Setup','X-Ray button · '+(s.key||'Not assigned'));
@@ -108,9 +164,6 @@ function review(s){
  button(el(screenEl,'div',null,'actions'),'Finish Setup',async()=>{await mutate('finish');await refresh();notice('Setup complete.')})
 }
 function kodiPage(s){
- const pending=sessionStorage.getItem('xray.pending');
- if(pending){title('Connect to Kodi','Check the approval from Server Setup.');button(screenEl,'Check connection',receive);
- button(el(screenEl,'div',null,'actions'),'Cancel',async()=>{sessionStorage.removeItem('xray.pending');await mutate('cancel');await refresh()},'quiet');return}
  if(s.status!=='complete'){
   if(s.mode==='external'&&s.checked)return review(s);
   if(s.mode==='internal'&&['install','source','shortcuts','review'].includes(s.step)&&!s.tmdbChecked)return tmdbPage(s);
@@ -126,12 +179,12 @@ function kodiPage(s){
   el(screenEl,'h2','Internal engine');const panel=el(screenEl,'section');row(panel,s.internal||'Not installed');
   for(const id of ['download_engine','auto_update_engine','remove_engine'])control(panel,id,s);
   el(screenEl,'h2','External engines');const list=el(screenEl,'section');
-  for(const item of s.servers)button(row(list,item.url,(item.version?'Engine '+item.version:'Version not reported')+(item.update?' · Engine '+item.update+' available':'')),'Manage',()=>location.assign(item.url),'quiet');
+  for(const item of s.servers)button(row(list,item.name||item.url,(item.version?'Engine '+item.version:'Version not reported')+(item.update?' · Engine '+item.update+' available':'')),'Manage',()=>linkPage(s),'quiet');
  }else{
   const list=el(screenEl,'section');for(const [id,m] of Object.entries(s.controls))if(m.section===tab)control(list,id,s);
-  if(tab==='general')button(el(screenEl,'div',null,'actions'),'Manage servers',()=>linkPage(s),'quiet')
+
  }
- button(el(screenEl,'div',null,'actions'),'Disconnect browser',async()=>{await post('logout');sessionStorage.removeItem('xray.lease');lease='';accessPage()},'quiet')
+
 }
 """
 
@@ -157,10 +210,15 @@ input,select{padding:10px 12px;width:100%;min-width:0}.row select,.row input{wid
 input[type=checkbox]{appearance:none;position:relative;border-radius:40px;width:46px;min-width:46px;height:26px;cursor:pointer;background:#344954}
 input[type=checkbox]:after{content:"";position:absolute;left:3px;top:3px;height:18px;width:18px;border-radius:100%;background:#eef6fc}
 input:checked{background:#1395bc}input:checked:after{left:23px}.actions{margin-top:22px;flex-wrap:wrap}
+.row.saved{flex-wrap:wrap}.saved .actions{margin-top:0;gap:8px}.saved form{width:100%}.saved form .actions{margin-top:12px}
+.saved label{margin-top:0}.saved input{width:100%;max-width:none}.saved strong{display:flex;gap:6px;align-items:center}
+.saved strong span{min-width:0}.saved .pencil{background:none;color:#8fd8ed;font-size:22px;border:none;padding:2px 10px;min-height:40px}
 #notice{border-radius:6px;background:#234552;padding:12px 16px;margin:18px 0 6px;overflow-wrap:anywhere}
 #notice:empty{display:none}#notice.error{background:#522f38;color:#ffe1df}code{word-break:break-all}
 @media(max-width:570px){main{padding:0 15px 32px}header{height:66px}header b{font-size:20px}nav{gap:6px;justify-content:space-between}
-nav button{font-size:14px}.row{padding:14px 12px;gap:9px}.row button{font-size:14px;padding:9px 12px}.row select{font-size:15px}h1{margin-top:24px}}
+.row.saved{align-items:stretch;flex-direction:column}.saved .actions{justify-content:flex-end}
+.saved .pencil{font-size:22px;padding:0 10px}
+nav button{font-size:14px}.row{padding:14px 12px;gap:9px}.row button:not(.pencil){font-size:14px;padding:9px 12px}.row select{font-size:15px}h1{margin-top:24px}}
 </style></head><body><main><header><svg viewBox="0 0 44 44" aria-hidden="true"><path d="M3 13V3h10v3H6v7zm28-10h10v10h-3V6h-7zM3 31h3v7h7v3H3zm35 0h3v10H31v-3h7zM11 12h6l5 7 5-7h6l-8 10 8 10h-6l-5-7-5 7h-6l8-10z"/></svg>
 <b>Kodi X-Ray</b><small id="context"></small></header><div id="notice" role="status"></div>
 <div id="screen"><p>Connecting…</p></div></main>
@@ -179,8 +237,12 @@ function button(p,t,fn,cls){let b=el(p,'button',t,cls);b.type='button';b.onclick
 function field(f,t,id,type='text',autocomplete='off'){let l=el(f,'label');el(l,'span',t);let a=el(l,'input');a.name=id;a.type=type;a.autocomplete=autocomplete;a.required=true;return a}
 function submit(f,t,fn){let b=el(el(f,'div',null,'actions'),'button',t);b.type='submit';f.onsubmit=e=>{e.preventDefault();go(async()=>{b.disabled=true;try{await fn()}finally{b.disabled=false}})}}
 async function post(action,data={}){
- const r=await fetch(server?'/setup/'+action:'./api/'+action,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-XRay':'1',...(!server?{'X-XRay-Session':lease}:{})},body:JSON.stringify(data)});
- if(!server&&r.status===401){accessPage();throw Error('Confirm access on Kodi.')}
+ // Kodi serves the same page with and without a trailing slash.
+ const base=server?'/setup/':location.pathname.replace(/\/+$/,'')+'/api/';
+ const r=await fetch(base+action,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-XRay':'1',...(!server?{'X-XRay-Session':browserId}:{})},body:JSON.stringify(data)});
+ if(!server&&r.status===404)throw Error('The connection expired. Go back and enter the address again.');
+ if(!server&&r.status===401)throw Error('Sign in to your Kodi web server and reload the page.');
+ if(!server&&r.status===403)throw Error('Settings can’t be changed during playback. Stop the video and try again.');
  if(!r.ok)throw Error(({400:'Check the details and try again.',401:'Sign in again or check your password.',403:'This action requires approval.',404:'This request has expired. Start again in Kodi.',409:'The settings changed or this request is no longer active. Refresh and try again.',429:'Too many attempts. Wait a minute and try again.',503:'Open Kodi X-Ray and try again.'})[r.status]||'Unable to connect. Try again.');
  return await r.json()
 }
@@ -222,8 +284,7 @@ function serverPage(s){
 }
 ##KODI##
 window.addEventListener('pageshow',()=>go(async()=>{
- if(!server&&!lease){accessPage();return}
  await refresh();
- if(!server&&sessionStorage.getItem('xray.pending'))await receive()
+
 }));
 </script></body></html>"""

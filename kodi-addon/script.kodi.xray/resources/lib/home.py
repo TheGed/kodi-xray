@@ -272,6 +272,24 @@ def show():
             _show()
 
 
+def _select_home(addon, items, endpoint):
+    # The native selector has no slot for an image. Use an add-on-owned
+    # Estuary layout only when the companion and its local URL are available.
+    if endpoint and endpoint.url and getattr(xbmc, "getSkinDir", lambda: "")() in (
+            "skin.estuary", "skin.estuary.fel"):
+        try:
+            from .setup_hooks import phone_handoff
+            from .home_dialog import select
+            phone = phone_handoff()
+            if phone.state == "ready" and phone.url == endpoint.url:
+                result = select(addon.getAddonInfo("path"), items, phone.qr_path)
+                if result is not None:
+                    return result
+        except (ImportError, AttributeError, RuntimeError, OSError, ValueError, TypeError):
+            pass  # A missing texture or incompatible skin must never block Settings.
+    return xbmcgui.Dialog().select("Kodi X-Ray", items, useDetails=True)
+
+
 def _show():
     from .first_setup import Wizard
 
@@ -304,6 +322,7 @@ def _show():
         key = current_key()
         rows = menu_rows(step, status, key, maintenance.summary(), version_summary(addon, server))
         items = []
+        endpoint = None
         for _id, label, label2 in rows:
             if _id == "settings":
                 from .web_address import configured_endpoint
@@ -313,7 +332,7 @@ def _show():
             item = xbmcgui.ListItem(label, label2)
             item.setArt({"icon": icon, "thumb": icon})
             items.append(item)
-        index = xbmcgui.Dialog().select("Kodi X-Ray", items, useDetails=True)
+        index = _select_home(addon, items, endpoint)
         if index < 0:
             return
         choice = rows[index][0]
@@ -326,7 +345,8 @@ def _show():
                 if getattr(wizard, "opened_services", False):
                     return
             elif step == "server" and addon.getSetting("engine_mode") == "external":
-                Wizard().external(profile)
+                from .first_setup import show_servers
+                show_servers()
             else:
                 finish_setup(addon, step)
                 wait_for_start = True

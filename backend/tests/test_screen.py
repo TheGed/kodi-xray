@@ -1190,10 +1190,18 @@ def test_server_cutover_rejects_shared_keys_and_revokes_one_device(client, tmp_p
     header = lambda key: {"Authorization": "Bearer " + key}
     assert secure.get(endpoint, headers=AUTH).status_code == 401
     assert http.get(endpoint, headers=header(a)).status_code == 401
+    activity = directory / "device-activity"
+    assert not activity.exists()
     assert secure.get(endpoint, headers=header(a)).status_code == 200
+    if sys.platform == "win32":
+        marker = activity / grants._identifier(a)
+        assert list(activity.iterdir()) == [marker] and marker.read_bytes() == b""
+    else:
+        assert not activity.exists()
     authority.reset_password("second synthetic test phrase")
     assert not authority.is_current_session(session)
     assert secure.get(endpoint, headers=header(a)).status_code == 200
     grants.revoke(grants._identifier(a))
     assert secure.get(endpoint, headers=header(a)).status_code == 401
+    assert not (activity / grants._identifier(a)).exists()
     assert secure.get(endpoint, headers=header(b)).status_code == 200

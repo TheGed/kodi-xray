@@ -84,8 +84,10 @@ def require_auth(request: Request, authorization: str | None = Header(default=No
         accepted = supplied.isascii() and hmac.compare_digest(supplied, settings.api_token.get_secret_value())
     else:
         # External engines accept only locally issued grants over a protected connection.
-        accepted = (request.scope["scheme"] == "https"
-                    and DeviceGrants(getattr(app.state, "auth_dir", settings.database.path.parent)).accepts(supplied))
+        grants = DeviceGrants(getattr(app.state, "auth_dir", settings.database.path.parent))
+        accepted = request.scope["scheme"] == "https" and grants.accepts(supplied)
+        if accepted and os.name == "nt":
+            grants.note_activity(supplied, request.client.host if request.client else "")
     if not accepted:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid bearer token")
     LAST_AUTH[0] = time.monotonic()

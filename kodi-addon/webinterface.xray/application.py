@@ -1,4 +1,4 @@
-"""Kodi owns HTTP authentication. A local service handles the approved session."""
+"""Kodi owns HTTP authentication. A local service manages the current tab’s setup state."""
 import json
 import socket
 import time
@@ -74,14 +74,19 @@ def application(environ, start_response):
                 status = 403
                 host = environ.get("HTTP_HOST", "")
                 origin = environ.get("HTTP_ORIGIN", "")
-                length = int(environ.get("CONTENT_LENGTH") or 0)
+                # Kodi Piers preserves hyphens in HTTP_* keys. Conventional
+                # WSGI servers replace them with underscores.
+                length = int(environ.get("CONTENT_LENGTH") or environ.get("HTTP_CONTENT-LENGTH") or 0)
+                mime = environ.get("CONTENT_TYPE") or environ.get("HTTP_CONTENT-TYPE", "")
+                client = environ.get("HTTP_X-XRAY", environ.get("HTTP_X_XRAY"))
+                tab = environ.get("HTTP_X-XRAY-SESSION", environ.get("HTTP_X_XRAY_SESSION", ""))
                 if (host and _same_origin(origin, host)
-                        and environ.get("HTTP_X_XRAY") == "1"
-                        and environ.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() == "application/json"
+                        and client == "1"
+                        and mime.partition(";")[0].strip().lower() == "application/json"
                         and 0 < length <= MAX_SIZE):
                     data = json.loads(environ["wsgi.input"].read(length))
                     if isinstance(data, dict):
-                        status, payload = _request(path[5:], environ.get("HTTP_X_XRAY_SESSION", ""), data)
+                        status, payload = _request(path[5:], tab, data)
     except Exception:
         status, payload = 503, {}
     start_response(str(status) + " " + responses.get(status, "Error"), list(headers.items()))

@@ -244,6 +244,50 @@ def test_linked_switch_survives_failed_write_and_clear_data(check, tmp_path, mon
     assert path.read_text() == "corrupt"
 
 
+def test_rename_linked_server_is_atomic_and_survives_reselection(check, tmp_path, monkeypatch):
+    profiles = check.server_profiles
+    records = profiles.LinkedServers(tmp_path)
+    token = profiles.DeviceKey(TOKEN, "a" * 64)
+    one = records.prepare("", url=URL, token=token)
+    assert records.finish(one, ("connected", None))
+    two = records.prepare(records.revision, url="https://other.invalid", token=SECOND)
+    assert records.finish(two, ("connected", None))
+    revision = records.revision
+    stale = profiles.LinkedServers(tmp_path)
+    pending = stale.prepare(revision, key=one.key)
+    assert records.name(one.key) == records.name("unknown key") == ""
+    for invalid in ("", "  ", "x" * 61, "x\0", "\tName", "Name\n", "A\u202eB", "A\u2028B", None):
+        with pytest.raises(ValueError):
+            records.rename(revision, one.key, invalid)
+    assert records.revision == revision
+
+    def fail(*_):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(profiles.os, "replace", fail)
+        with pytest.raises(OSError):
+            records.rename(revision, one.key, "Living room")
+    assert profiles.LinkedServers(tmp_path).name(one.key) == ""
+    assert len(list((tmp_path / "trust").iterdir())) == 1
+
+    records.rename(revision, one.key, "  Living room  ")
+    assert records.revision != revision
+    with pytest.raises(profiles.Conflict):
+        stale.rename(revision, one.key, "Stale")
+    with pytest.raises(profiles.Conflict):
+        stale.finish(pending, ("connected", None))
+    records = profiles.LinkedServers(tmp_path)
+    assert records.name(one.key) == "Living room"
+    assert records.entries() == [(one.key, URL, False), (two.key, two.url, True)]
+    assert records.current() == (two.url, SECOND)
+    assert records.finish(records.prepare(records.revision, key=one.key), ("connected", None))
+    records = profiles.LinkedServers(tmp_path)
+    assert records.name(one.key) == "Living room"
+    assert records.current() == (URL, TOKEN)
+    assert records.current()[1].certificate == token.certificate
+
+
 def test_home_waits_for_the_current_external_check(service, check, kodi, monkeypatch):
     home = importlib.import_module("resources.lib.home")
     monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)

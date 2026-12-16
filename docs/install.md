@@ -63,8 +63,10 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
    On a trusted network, the first person to set a password during the first
    15 minutes becomes the administrator. If time runs out, restart the container.
    Once a password exists, restarting keeps the owner and approved devices.
-4. Enter the TMDb key if asked and approve your Kodi device. Repeat the approval
-   for any other Kodi device. Check the connection before playing a video.
+4. Enter the server password, then your TMDb key if asked. Select **Connect**.
+   In **Settings → Setup → Manage servers**, you can name saved servers and switch
+   between them. The Web UI uses your Kodi web login. If Kodi uses HTTP, credentials
+   travel unencrypted between your browser and Kodi. Use a trusted network.
 
 **Password recovery** works from an interactive container console.
 Run `xrayctl reset-password` inside the running container or
@@ -114,23 +116,16 @@ press the X-Ray key.
 
 1. Download [**KodiXRayServerSetup.exe**](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe).
 2. Run Setup and approve the Windows administrator prompt.
-3. Choose a server password. Keep your existing TMDb key or enter one in Setup.
-   If you leave the key empty on a new installation, supply it during pairing.
-4. Use the address shown by Setup to connect your Kodi device.
+3. Open **Kodi X-Ray Server** from the Start menu. Set the first password in the app.
+   If you already set one, your password and linked devices carry over.
+4. Copy the address from **Overview**. In Kodi, enter the address and server password.
+   Add a TMDb key in **Access** or when Kodi asks for it.
 
-In the Start menu (type *Kodi X-Ray*):
-
-- **Kodi X-Ray Server Address**: what to enter in Kodi, and whether
-  the server is running;
-- **Stop Kodi X-Ray Server**: stops it until you start it again, also after a
-  restart;
-- **Start Kodi X-Ray Server**: starts it, and with Windows again;
-- **Check for Kodi X-Ray Server Updates**: downloads and installs a newer
-  version if there is one, keeping the TMDb key and saved data.
-- **Reset Kodi X-Ray Server Password** lets an administrator change a forgotten password.
-- **Kodi X-Ray Server Log**;
-- **Uninstall Kodi X-Ray Server**, also in Windows Settings → Apps. It asks
-  before deleting the saved data.
+The **Kodi X-Ray Server** app replaces the old Start menu shortcuts. Closing the app
+leaves the server running. Use **Overview** to start or stop the server and rename
+linked devices. **Active** means the device contacted this server in the last two minutes.
+Use **Access** to reset the password, **Updates** to check for updates and **Logs**
+to see recent events. Uninstall from Windows Settings → Apps.
 
 What it sets up:
 
@@ -139,12 +134,10 @@ What it sets up:
 - a Task Scheduler task, *Kodi X-Ray Server*, that starts it with Windows
   before anyone signs in and restarts it if it stops;
 - a firewall rule for that program only, port 8787, from your local network
-  only. The network must be set to **Private** in Windows Settings; the
-  address window warns when it's Public.
+  only. Set the network to **Private** in Windows Settings.
 
-For the first password-based upgrade, open the installer interactively.
-Silent installation stops if a first password is required. For later updates
-use **Check for Kodi X-Ray Server Updates**.
+If the server needs a password after installation, open **Kodi X-Ray Server**
+to create one. The server stays stopped until you finish setup.
 
 Kodi on the same Windows PC doesn't need this: it uses *Internal engine (this device)*.
 
@@ -152,22 +145,20 @@ Kodi on the same Windows PC doesn't need this: it uses *Internal engine (this de
 
 1. Choose **External engine** in First Setup. Enter the server address, for
    example `192.168.1.10:8787`. X-Ray uses HTTPS for the server connection.
-2. Check that the server is yours before entering its password. The built-in
-   certificate is self-signed. Browsers may display a certificate warning.
-   If you cannot verify the certificate, stop and check the server identity.
-   Administrators can configure their own certificate using `XRAY_TLS_CERT`
-   and `XRAY_TLS_KEY`.
-3. Approve the requested device. Open **Settings → Setup → Test connection**
-   to check the connection. Each Kodi device has a separate approval.
+2. Check the address before entering the server password. Select **Connect**.
+   If the server needs a TMDb key, enter it when asked. The add-on remembers the
+   server identity and the connection for this Kodi device.
+3. Use **Settings → Setup → Test connection** to check it before playing a video.
 
-### Using your phone
+## Using a phone
 
-The QR code opens the Web UI on your Kodi device. You can also find its
-address on the Settings row of the X-Ray start page when Kodi’s web server
-is enabled. Check **Kodi → Settings → Services → Control** for the port
-and login settings. Keep access on a trusted network. Kodi’s own web server
-may use plain HTTP. Approve the number shown on your phone in Kodi.
-Use the same browser tab to open Server Setup, then return to Kodi X-Ray.
+Scan the QR code in First Setup or on the X-Ray start page in Estuary.
+The **Settings** row also shows the Web UI address. Use the credentials
+configured in **Kodi → Settings → Services → Control**. There is no additional
+TV approval. If you turn off Kodi web authentication, anyone who can reach
+the Kodi web server can access X-Ray settings. Keep it on a trusted network.
+Kodi may use plain HTTP between the phone and Kodi.
+You can set up Docker and switch between saved servers in this same page.
 
 ## Using it
 

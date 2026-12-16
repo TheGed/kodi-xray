@@ -1,6 +1,7 @@
 """One short-lived, local bridge for Kodi's authenticated web interface."""
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -11,12 +12,11 @@ from pathlib import Path
 
 import xbmc
 import xbmcaddon
-import xbmcgui
 import xbmcvfs
 
 from . import connection, engine, external_engine, first_run, setup_hooks
 from .keymap import current_key
-from .link_client import Link
+from .link_client import Link, Rejected, address as server_address
 from .setup_profile import Stage, Step
 from .server_profiles import Conflict as ServerConflict
 from .web_preferences import Conflict, Preferences, parse_schema, valid
@@ -40,22 +40,16 @@ def _directory():
 class Session:
     def __init__(self, home):
         self.home = home
-        self.handshake = ""
-        self.expiry = self.next_request = 0
+        self.expiry = time.monotonic() + 900
         self.link = None
         self.recent_check = None
         self.tmdb_check = None
-        self.started = time.monotonic()
         self.model_attempt = None
         self.prefs = Preferences(parse_schema(_directory() / "settings.xml"), xbmcaddon.Addon)
         self.labels = {}
         for field in self.prefs.fields.values():
             for number in [field["label"], *field["options"].values()]:
                 self.labels[number] = xbmcaddon.Addon().getLocalizedString(number)
-
-    def active(self, session):
-        return (bool(session) and session.isascii() and time.monotonic() < self.expiry
-                and hmac.compare_digest(session, self.handshake))
 
     def state(self):
         addon = xbmcaddon.Addon()
@@ -64,16 +58,18 @@ class Session:
         address = addon.getSetting("backend_url")
         details = external_engine.snapshot(address)
         servers = []
-        for key, url, selected in setup_hooks.store().entries():
+        records = setup_hooks.store()
+        for key, url, selected in records.entries():
             item = external_engine.snapshot(url)
-            servers.append(dict(id=key, url=url, current=selected,
+            servers.append(dict(id=key, url=url, name=records.name(key),
+                                current=selected and address.rstrip("/") == url and addon.getSetting("engine_mode") == "external",
                                 version=item.get("version"), update=external_engine.newer_offer(item)))
         data.update(labels=self.labels, status=current.stage.value, step=current.step.value,
                     name=setup_hooks.device_name(), version=addon.getAddonInfo("version"),
                     device=first_run.device_check(addon, 110 << 20), servers=servers,
                     internal=engine.installed_version(), key=current_key(), mode=addon.getSetting("engine_mode"),
                     tmdbChecked=bool(self.tmdb_check and self.tmdb_check == addon.getSetting("tmdb_token")),
-                    serverRevision=setup_hooks.store().revision,
+                    serverRevision=records.revision,
                     models=self.home.getProperty("XRay.EngineModels") == "ok",
                     downloading=self.home.getProperty("XRay.Downloading") == "true",
                     checked=self.recent_check is not None and self.recent_check == connection.credentials(addon),
@@ -98,8 +94,8 @@ class Session:
         if not applied or saved.stage not in (Stage.COMPLETE, Stage.IN_PROGRESS):
             raise Conflict()
 
-    def _save_link(self, records, candidate, expected, revision):
-        result = candidate.verify(8)
+    def _save_link(self, records, candidate, expected, revision, result=None):
+        result = result or candidate.verify(8)
 
         def commit():
             if not setup_hooks.save_link(records, candidate, result):
@@ -108,29 +104,115 @@ class Session:
         self._checkpoint(Step.SOURCE, expected, revision, commit)
         self.recent_check = connection.credentials(xbmcaddon.Addon())
 
-    def dispatch(self, action, session, data):
-        if action == "access":
-            if _playing() or time.monotonic() < self.next_request:
-                return 403, {}
-            if not re.fullmatch("[0-9]{4}", data.get("code", "")):
+    def _disconnect_setup(self):
+        link, self.link = self.link, None
+        if not link:
+            return
+        if link.pending:
+            try:
+                link.post("cancel", **link.pending)
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+        self._logout(link)
+
+    @staticmethod
+    def _logout(link):
+        if link.cookie:
+            try:
+                link.post("logout")
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            finally:
+                link.cookie = ""
+
+    def _inspect(self, records, endpoint, expected, revision):
+        self._disconnect_setup()
+        recovered = setup_hooks.recover_link(records, endpoint)
+        if recovered is not None:
+            self._save_link(records, recovered, expected, revision)
+            return 200, {"connected": True}
+        pin = ""
+        for identifier, url, _ in records.entries():
+            if url == endpoint:
+                candidate = records.prepare(records.revision, key=identifier)
+                pin = candidate.token.certificate
+                result = candidate.verify(8)
+                if result[0] == "connected":
+                    self._save_link(records, candidate, expected, revision, result)
+                    return 200, {"connected": True}
+                if result[0] != "token":
+                    return 400, {}
+        link = Link(endpoint, setup_hooks.device_name(), pin)
+        state = link.status()
+        link.first = not state["initialized"]
+        if link.first and not state["claimable"]:
+            return 200, {"unavailable": True}
+        link.revision, link.profile = records.revision, expected
+        link.deadline = time.monotonic() + 300
+        self.link = link
+        return 200, {"first": link.first, "url": link.url, "identity": link.certificate}
+
+    def _connect(self, records, expected, revision, data):
+        link = self.link
+        if not link or link.deadline <= time.monotonic():
+            self._disconnect_setup()
+            return 404, {}
+        if expected != link.profile or link.revision != records.revision:
+            return 409, {}
+        if not getattr(link, "issued", None):
+            if not link.cookie:
+                password = data.get("password")
+                if not isinstance(password, str) or not password.strip() or len(password.encode()) > 1024:
+                    return 400, {}
+                try:
+                    link.post("setup" if link.first else "login", password=password)
+                except Rejected as error:
+                    if error.status == 401:
+                        return 200, {"wrongPassword": True}
+                    return (429 if error.status == 429 else 409), {}
+                link.first = False
+            status = link.status()
+            if not status.get("signedIn"):
+                self._disconnect_setup()
+                return 404, {}
+            tmdb = ""
+            if not status.get("tmdb"):
+                tmdb = data.get("tmdb", "")
+                if not tmdb:
+                    return 200, {"needsKey": True}
+                if not isinstance(tmdb, str) or not re.fullmatch("[A-Za-z0-9_.=-]{12,1024}", tmdb):
+                    return 400, {}
+            try:
+                link.begin()
+                link.post("approve", request=link.pending["request"], tmdb=tmdb)
+                link.issued = link.poll()
+                if not link.issued:
+                    raise ValueError("Missing grant")
+            except (OSError, ValueError, http.client.HTTPException):
+                # A TMDb-only retry has no password. Retain the short-lived login
+                # while discarding this attempt's unconfirmed request.
+                if link.pending:
+                    try:
+                        link.post("cancel", **link.pending)
+                    except (OSError, ValueError, http.client.HTTPException):
+                        pass
+                    link.pending = None
                 return 400, {}
-            self.next_request = time.monotonic() + 10
-            if not xbmcgui.Dialog().yesno("Kodi X-Ray", "Allow this browser to manage X-Ray?\n"
-                                          "Check the number on your phone.\n" + data["code"],
-                                          yeslabel="Allow", nolabel="Cancel", autoclose=18000):
-                return 403, {}
-            self.handshake = secrets.token_urlsafe(32)
-            self.expiry = time.monotonic() + 900
-            self.link = self.recent_check = self.tmdb_check = None
-            return 200, {"session": self.handshake}
-        if not self.active(session):
-            return 401, {}
+            self._logout(link)
+        # Retry an interrupted confirmation with the same grant, never the password.
+        candidate = records.prepare(link.revision, url=link.url, token=link.issued)
+        try:
+            setup_hooks.confirm_link(link, candidate)
+            self._save_link(records, candidate, expected, revision)
+        except (OSError, ValueError, http.client.HTTPException):
+            return 200, {"retry": True}
+        self.link = None
+        return 200, {"connected": True}
+
+    def dispatch(self, action, data):
+        self.expiry = time.monotonic() + 900
         if action == "status":
             return 200, self.state()
-        if action == "logout":
-            self.handshake = ""
-            self.link = self.recent_check = self.tmdb_check = None
-            return 200, {}
         if _playing():
             return 403, {}
         expected = first_run.read_setup_progress()
@@ -161,59 +243,34 @@ class Session:
             if xbmcaddon.Addon().getSetting("engine_mode") != "internal" or _tmdb_status(token) != "ok":
                 return 400, {}
             before = xbmcaddon.Addon().getSetting("tmdb_token")
+            previous_attempt = self.home.getProperty("XRay.EngineAttempt")
             self._checkpoint(Step.INSTALL, expected, revision, lambda: _set("tmdb_token", token))
             self.tmdb_check = token
             if before != token:
-                self.model_attempt = self.home.getProperty("XRay.EngineAttempt")
+                self.model_attempt = previous_attempt
                 self.home.setProperty("XRay.RestartEngine", "true")
-        elif action == "link":
-            self.link = None
-            from .link_client import address
+        elif action in ("link", "connect", "rename"):
             records = setup_hooks.store()
-            endpoint = address(value)
-            recovered = setup_hooks.recover_link(records, endpoint)
-            if recovered is not None:
-                self._save_link(records, recovered, expected, revision)
-                return 200, {"recovered": True}
-            pin = ""
-            for identifier, url, _ in records.entries():
-                if url == endpoint:
-                    pin = records.prepare(records.revision, key=identifier).token.certificate
-                    break
-            link = Link(endpoint, setup_hooks.device_name(), pin)
-            link.revision = records.revision
-            link.profile = expected
-            link.status()
-            url = link.begin()
-            self.link = link
-            return 200, {"url": url, "identity": link.certificate}
-        elif action == "cancel":
-            if self.link and self.link.pending:
-                link, self.link = self.link, None
-                link.post("cancel", **link.pending)
-        elif action == "poll":
-            if self.link is None:
-                return 404, {}
-            if expected != self.link.profile or setup_hooks.store().revision != self.link.revision:
+            if data.get("serverRevision") != records.revision:
                 return 409, {}
-            secret = getattr(self.link, "issued", None)
-            if secret is None:
-                secret = self.link.poll()
-                if secret is None:
-                    return 200, {"waiting": True}
-                self.link.issued = secret
-            records = setup_hooks.store()
-            candidate = records.prepare(self.link.revision, url=self.link.url, token=secret)
-            setup_hooks.confirm_link(self.link, candidate)
-            self._save_link(records, candidate, expected, revision)
-            self.link = None
+            if action == "link":
+                return self._inspect(records, server_address(value), expected, revision)
+            if action == "connect":
+                return self._connect(records, expected, revision, data)
+            records.rename(records.revision, key, value)
+        elif action == "cancel":
+            self._disconnect_setup()
         elif action == "forget":
             records = setup_hooks.store()
             records.forget(data.get("serverRevision"), key)
             self.recent_check = None
         elif action == "select":
             records = setup_hooks.store()
-            self._save_link(records, records.prepare(data.get("serverRevision"), key=key), expected, revision)
+            candidate = records.prepare(data.get("serverRevision"), key=key)
+            result = candidate.verify(8)
+            if result[0] == "token":
+                return 200, {"reauth": True}
+            self._save_link(records, candidate, expected, revision, result)
         elif action == "test":
             pair = connection.credentials(xbmcaddon.Addon())
             if not pair or not all(pair):
@@ -260,17 +317,16 @@ class Session:
 
 
 def serve(home):
-    import http.client
     token = secrets.token_hex(32)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(4)
         listener.settimeout(.4)
-        state = Session(home)
+        tabs = {}
         home.setProperty("XRay.WebBridge", str(listener.getsockname()[1])+":"+token)
         end = time.monotonic()+90
         try:
-            while not engine.stopping() and time.monotonic() < max(end, state.expiry):
+            while not engine.stopping() and time.monotonic() < end:
                 try:
                     conn, _ = listener.accept()
                 except socket.timeout:
@@ -287,7 +343,19 @@ def serve(home):
                             if not isinstance(secret,str) or not hmac.compare_digest(token,secret):
                                 continue
                             try:
-                                result = state.dispatch(action, session, body)
+                                if not isinstance(session, str) or not re.fullmatch("[0-9a-f]{32}", session):
+                                    result = (400, {})
+                                else:
+                                    now = time.monotonic()
+                                    for tab in [tab for tab, state in tabs.items() if state.expiry <= now]:
+                                        del tabs[tab]
+                                    if session not in tabs:
+                                        if len(tabs) >= 100:
+                                            del tabs[min(tabs, key=lambda key: tabs[key].expiry)]
+                                        tabs[session] = Session(home)
+                                    state = tabs[session]
+                                    result = state.dispatch(action, body)
+                                    end = max(end, state.expiry)
                             except (Conflict, ServerConflict):
                                 result = (409, {})
                             except (OSError, ValueError, RuntimeError, http.client.HTTPException):

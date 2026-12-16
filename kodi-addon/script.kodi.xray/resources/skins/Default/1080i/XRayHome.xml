@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<window type="dialog">
+  <defaultcontrol always="true">5100</defaultcontrol>
+  <include>Animation_DialogPopupOpenClose</include>
+  <controls>
+    <control type="group">
+      <centerleft>50%</centerleft><centertop>50%</centertop>
+      <width>1220</width><height>750</height>
+      <include content="DialogBackgroundCommons">
+        <param name="width" value="1220"/><param name="height" value="750"/>
+        <param name="header_label" value="Kodi X-Ray"/><param name="header_id" value="400"/>
+      </include>
+      <control type="image">
+        <left>0</left><top>80</top><width>930</width><height>668</height>
+        <texture border="40">buttons/dialogbutton-nofo.png</texture>
+      </control>
+      <control type="list" id="5100">
+        <left>20</left><top>100</top><width>890</width><height>630</height>
+        <onup>5100</onup><ondown>5100</ondown><onleft>4010</onleft><onright>4010</onright>
+        <scrolltime>200</scrolltime>
+        <itemlayout height="125" width="890">
+          <control type="image">
+            <left>12</left><top>7</top><width>110</width><height>110</height>
+            <texture>$INFO[ListItem.Art(thumb)]</texture><aspectratio>keep</aspectratio>
+          </control>
+          <control type="label">
+            <left>135</left><width>735</width><height>60</height><font>font14</font>
+            <aligny>center</aligny><label>$INFO[ListItem.Label]</label>
+          </control>
+          <control type="textbox">
+            <left>135</left><top>50</top><width>735</width><height>67</height>
+            <font>font12</font><label>$INFO[ListItem.Label2]</label>
+          </control>
+        </itemlayout>
+        <focusedlayout height="125" width="890">
+          <control type="image">
+            <width>890</width><height>125</height><texture colordiffuse="button_focus">lists/focus.png</texture>
+            <animation effect="fade" start="100" end="50" time="0">UnFocus</animation>
+          </control>
+          <control type="image">
+            <left>12</left><top>7</top><width>110</width><height>110</height>
+            <texture>$INFO[ListItem.Art(thumb)]</texture><aspectratio>keep</aspectratio>
+          </control>
+          <control type="label">
+            <left>135</left><width>735</width><height>60</height><font>font14</font>
+            <aligny>center</aligny><label>$INFO[ListItem.Label]</label>
+          </control>
+          <control type="textbox">
+            <left>135</left><top>50</top><width>735</width><height>67</height>
+            <font>font12</font><label>$INFO[ListItem.Label2]</label>
+          </control>
+        </focusedlayout>
+      </control>
+      <control type="grouplist" id="4020">
+        <left>920</left><top>80</top><height>100</height><width>300</width>
+        <onleft>5100</onleft><onright>5100</onright>
+        <include content="DefaultDialogButton">
+          <param name="id" value="4010"/><param name="label" value="$LOCALIZE[222]"/>
+        </include>
+      </control>
+      <control type="image" id="401">
+        <left>947</left><top>202</top><width>246</width><height>246</height>
+        <aspectratio>keep</aspectratio><texture/>
+      </control>
+      <control type="label">
+        <left>920</left><top>454</top><width>300</width><height>48</height>
+        <label>Web UI</label><font>font12</font><align>center</align><aligny>center</aligny>
+        <textcolor>FFD7F4FA</textcolor>
+      </control>
+      <control type="label">
+        <right>24</right><top>690</top><width>240</width><height>48</height><align>right</align>
+        <label>[COLOR button_focus]$INFO[Container(5100).NumItems][/COLOR] $LOCALIZE[31036] - [COLOR button_focus]$INFO[Container(5100).CurrentPage]/$INFO[Container(5100).NumPages][/COLOR]</label>
+        <font>font12</font><aligny>center</aligny>
+      </control>
+    </control>
+  </controls>
+</window>

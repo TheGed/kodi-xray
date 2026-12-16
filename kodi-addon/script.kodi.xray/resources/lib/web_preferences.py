@@ -13,7 +13,7 @@ PRIVATE = {"tmdb_token", "engine_path", "backend_url"}
 LOCAL = {"assign_key", "assign_style_button", "assign_score_button"}
 RESTRICTED = set("""
     timeout engine_port debug_logging auto_update_engine cache_device_mb cache_server_mb engine_mode
-    clear_data download_engine remove_engine diagnostics test_connection
+    clear_data download_engine remove_engine diagnostics test_connection manage_servers
 """.split())
 
 

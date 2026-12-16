@@ -497,3 +497,7 @@ msgstr "Automatic"
 msgctxt "#32175"
 msgid "Test connection"
 msgstr "Test connection"
+
+msgctxt "#32176"
+msgid "Manage servers"
+msgstr "Manage servers"

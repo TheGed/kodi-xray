@@ -138,13 +138,23 @@ def address_and_png(endpoint, scale=6):
     bits = tuple(_bits(url))
     matrix = min((_matrix(bits, mask) for mask in range(8)), key=_penalty)
     width = scale * (SIDE + 8)
-    paper = bytes([255]) * width
-    margin = [paper] * 4
-    lines = margin + [b"".join(bytes([0 if v else 255]) * scale for v in [0]*4 + row + [0]*4)
-                      for row in matrix] + margin
-    # Kodi image decoders on some platforms do not render grayscale PNGs.
-    raw = b"".join((b"\0" + bytes(channel for pixel in line for channel in (pixel, pixel, pixel, 255)))
-                   * scale for line in lines)
+    # Ink on ice blue. Leave four clear modules around every finder pattern.
+    ink = bytes((11, 32, 48, 255))
+    ice = bytes((215, 244, 250, 255))
+    paper = ice * width
+    lines = [paper] * (scale * 4)
+    for row in matrix:
+        line = b"".join((ink if cell else ice) * scale for cell in [0]*4 + row + [0]*4)
+        lines.extend([line] * scale)
+    lines.extend([paper] * (scale * 4))
+    # Only round the outer corners, never the QR matrix.
+    radius = scale * 3
+    for y in range(radius):
+        inset = radius - int((radius**2 - (radius-y-.5)**2)**.5 + .5)
+        if inset:
+            edge = bytes(inset * 4)
+            lines[y] = lines[-1-y] = edge + ice * (width - 2*inset) + edge
+    raw = b"".join(b"\0" + line for line in lines)
     header = struct.pack(">IIBBBBB", width, width, 8, 6, 0, 0, 0)
     png = (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", zlib.compress(raw))
            + _chunk(b"IEND", b""))

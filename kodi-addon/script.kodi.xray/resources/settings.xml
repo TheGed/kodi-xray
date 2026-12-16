@@ -13,6 +13,12 @@
         </setting>
         <!-- The server and engine settings sit in the same group as engine_mode: Kodi 22 does not show a
              group that was empty when the dialog opened (seen on Windows, 2026-12-12). -->
+        <setting id="manage_servers" type="action" label="32176">
+          <level>0</level>
+          <data>RunScript(script.kodi.xray,manage_servers)</data>
+          <constraints><allowempty>true</allowempty></constraints>
+          <control type="button" format="action"><close>true</close></control>
+        </setting>
         <setting id="backend_url" type="string" label="32002" help="32003">
           <level>0</level>
           <default>http://127.0.0.1:8787</default>

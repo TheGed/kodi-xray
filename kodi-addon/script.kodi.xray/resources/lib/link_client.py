@@ -44,6 +44,12 @@ def _resolve(host, port):
     raise ValueError("Use a local server address.")
 
 
+class Rejected(ValueError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("Server Setup did not accept this request.")
+
+
 class Link:
     def __init__(self, value, name, certificate=""):
         self.url = address(value)
@@ -81,7 +87,7 @@ class Link:
             conn.request("POST", "/setup/" + action, json.dumps(kwargs).encode(), headers)
             response = conn.getresponse()
             if response.status not in (200, 202):
-                raise ValueError("Server Setup did not accept this request.")
+                raise Rejected(response.status)
             data = response.read(65537)
             if len(data) > 65536:
                 raise ValueError("Invalid server response")

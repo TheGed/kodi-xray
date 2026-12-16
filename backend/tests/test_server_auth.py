@@ -178,3 +178,27 @@ def test_cli_failed_input_preserves_password(monkeypatch, capsys, tmp_path, fail
     assert OLD not in output.out + output.err and NEW not in output.out + output.err
     assert (tmp_path / "server-admin.json").read_bytes() == original
     assert store.is_current_session(generation)
+
+
+def test_device_activity_is_coalesced_and_best_effort(tmp_path):
+    grants = server_auth.DeviceGrants(tmp_path)
+    key = grants.issue(AdminPasswordStore(tmp_path).create_initial_password(OLD))
+    path = tmp_path / "device-activity" / grants._identifier(key)
+    grants.note_activity(key, "::ffff:192.0.2.80")
+    assert path.read_bytes() == b"192.0.2.80"
+    grants.note_activity(key, "192.0.2.91")
+    grants.note_activity(key, "not-an-address")
+    assert path.read_bytes() == b"192.0.2.91"
+    first = path.stat().st_mtime
+    os.utime(path, (first - 4, first - 4))
+    grants.note_activity(key)
+    assert abs(path.stat().st_mtime - (first - 4)) < 0.01
+    os.utime(path, (first - 180, first - 180))
+    grants.note_activity(key)
+    assert path.stat().st_mtime >= first
+    path.unlink()
+    path.parent.rmdir()
+    path.parent.write_text("unavailable")
+    grants.note_activity(key)
+    assert grants.accepts(key)
+    assert path.parent.read_text() == "unavailable"

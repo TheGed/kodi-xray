@@ -106,9 +106,9 @@ We can't test every device and stream. If you have one of these, please tell us 
 Open **Kodi X-Ray**. First Setup checks your device. Use **Continue in Kodi** with your remote, or scan the QR code if Kodi’s web server is on. The address below it opens X-Ray on your Kodi device. If prompted, use your Kodi web server credentials. You can manage web access in **Kodi → Settings → Services → Control**.
 
 - **Internal engine** runs on supported Kodi devices. Confirm your TMDb API key or token and follow the prompts to install the engine. You can also choose an External engine.
-- **External engine** runs on a computer in your home. On Windows, open [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe) and choose a server password. On a Linux server or NAS, follow the [Docker instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). On a trusted home network, set the first Docker password within 15 minutes of startup. The first person to set one controls the server.
+- **External engine** runs on a computer in your home. On Windows, open [KodiXRayServerSetup.exe](https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe) and choose a password in the **Kodi X-Ray Server** app. On a Linux server or NAS, follow the [Docker instructions](docs/install.md#option-a-docker-compose-linux-server-nas-proxmox-vm). On a trusted home network, set the first Docker password within 15 minutes of startup. The first person to set one controls the server.
 
-Enter the server address for an External engine and approve your Kodi device. Choose **Picture source** and your shortcut labels. **Finish Setup** takes you back to the start page. If you leave early, open **Finish Setup** to continue. See the [installation guide](docs/install.md) for pairing and recovery.
+For an External engine, enter its address and password once on each Kodi device. Switch saved connections in **Settings → Setup → Manage servers**. Choose **Picture source** and your shortcut labels. **Finish Setup** takes you back to the start page. If you leave early, open **Finish Setup** to continue. See the [installation guide](docs/install.md) for pairing and recovery.
 
 ![Kodi X-Ray start page](docs/images/start-page.jpg)
 
@@ -166,13 +166,15 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.4.0** | Through the Kodi X-Ray Repository |
-| Face engine and Docker image | **25** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **16** | Open the new installer once to choose a password. For later updates use **Check for Kodi X-Ray Server Updates** |
+| Kodi add-on | **1.4.1** | Through the Kodi X-Ray Repository |
+| Face engine and Docker image | **26** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **17** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**Upgrading to 1.4.0** · Everyone runs First Setup once. X-Ray keeps your preferences, including Picture source. If you use an External engine, update the server and all Kodi devices together. Approve each device again. The old shared access token no longer works. Older add-ons and servers cannot connect across this change. [Full changelog](CHANGELOG.md).
+**1.4.1** · Open the Web UI from the QR code in Kodi. Save, name and switch between External engines without leaving the add-on. On Windows, one Kodi X-Ray Server app replaces the old shortcuts.
+
+If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place. [Full changelog](CHANGELOG.md).
 
 ## Privacy
 

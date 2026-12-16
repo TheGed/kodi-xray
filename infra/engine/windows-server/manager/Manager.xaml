@@ -1,0 +1,161 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Kodi X-Ray Server" Width="856" Height="680" MinWidth="740" MinHeight="532"
+        WindowStartupLocation="CenterScreen" Background="#0B1722" Foreground="#EEF6FC"
+        FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display" SnapsToDevicePixels="True">
+  <Window.Resources>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="12"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent" Margin="4,1,0,1">
+              <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                  <Thumb>
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="Grip" Background="#425D70" CornerRadius="4"/>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#73DAF4"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                </Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBlock">
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="OverridesDefaultStyle" Value="True"/>
+      <Setter Property="Background" Value="#101F2C"/>
+      <Setter Property="Foreground" Value="#EEF6FC"/>
+      <Setter Property="BorderBrush" Value="#425D70"/>
+      <Setter Property="Padding" Value="17,9"/>
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Box" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="#54CDEB"/>
+                <Setter TargetName="Box" Property="Background" Value="#11516B"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="#89E5FF"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="#0A6581"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.52"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="MenuButton" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#B1C5D6"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,0,0,4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Tab" CornerRadius="4" Padding="14,13" BorderThickness="3,0,0,0"
+                    BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}">
+              <ContentPresenter VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tab" Property="Background" Value="#152D3F"/></Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter Property="Foreground" Value="#73DAF4"/>
+                <Setter TargetName="Tab" Property="Background" Value="#1C3C4D"/>
+                <Setter TargetName="Tab" Property="BorderBrush" Value="#42C1E5"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tab" Property="BorderBrush" Value="#89E5FF"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Foreground" Value="#EEF6FC"/>
+      <Setter Property="CaretBrush" Value="White"/>
+      <Setter Property="SelectionBrush" Value="#0B7293"/>
+      <Setter Property="Margin" Value="0,7,0,15"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="PasswordBox">
+            <Border x:Name="Edit" BorderThickness="1" CornerRadius="6" Padding="13,10"
+                    Background="#101F2C" BorderBrush="#425D70">
+              <ScrollViewer x:Name="PART_ContentHost"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Edit" Property="BorderBrush" Value="#54CDEB"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid x:Name="Shell" Margin="30,6,30,18" Background="#0B1722">
+    <Grid.RowDefinitions><RowDefinition Height="66"/><RowDefinition/></Grid.RowDefinitions>
+    <Border BorderBrush="#304554" BorderThickness="0,0,0,1">
+      <DockPanel LastChildFill="True">
+        <TextBlock x:Name="Versions" DockPanel.Dock="Right" FontSize="14" Foreground="#8EDACC"/>
+        <StackPanel Orientation="Horizontal">
+          <Path Width="34" Height="34" Stretch="Uniform" Fill="#54CDEB" Data="M3 13V3h10v3H6v7zm28-10h10v10h-3V6h-7zM3 31h3v7h7v3H3zm35 0h3v10H31v-3h7zM11 12h6l5 7 5-7h6l-8 10 8 10h-6l-5-7-5 7h-6l8-10z"/>
+          <TextBlock Text="Kodi X-Ray Server" FontSize="21" FontWeight="SemiBold" Margin="12,0,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <DockPanel Grid.Row="1" Margin="0,10,0,0">
+      <Border x:Name="Sidebar" DockPanel.Dock="Left" Width="162" BorderBrush="#304554"
+              BorderThickness="0,0,1,0" Padding="0,17,15,0">
+        <StackPanel x:Name="Menu" KeyboardNavigation.DirectionalNavigation="Cycle">
+          <RadioButton x:Name="Overview" Content="Overview" Style="{StaticResource MenuButton}"/>
+          <RadioButton x:Name="Access" Content="Access" Style="{StaticResource MenuButton}"/>
+          <RadioButton x:Name="Updates" Content="Updates" Style="{StaticResource MenuButton}"/>
+          <RadioButton x:Name="Logs" Content="Logs" Style="{StaticResource MenuButton}"/>
+        </StackPanel>
+      </Border>
+      <DockPanel x:Name="Main" Margin="28,0,0,0">
+        <Border DockPanel.Dock="Top" x:Name="Banner" Visibility="Collapsed" CornerRadius="6"
+                Background="#234552" Margin="0,15,0,0" Padding="14,10">
+          <TextBlock x:Name="Message" AutomationProperties.LiveSetting="Polite"/>
+        </Border>
+        <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Focusable="False">
+          <StackPanel x:Name="Body" Margin="0,0,0,16"/>
+        </ScrollViewer>
+      </DockPanel>
+    </DockPanel>
+  </Grid>
+</Window>

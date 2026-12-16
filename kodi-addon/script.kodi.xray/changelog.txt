@@ -4,6 +4,16 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.1, engine 26, Windows server 17
+
+Open the Web UI from the QR code in Kodi. Save, name and switch between External engines without leaving the add-on. On Windows, one Kodi X-Ray Server app replaces the old shortcuts.
+
+- Web UI 1.0.1 uses Kodi’s web login. The address works with or without the final slash.
+- Go to Settings → Setup → Manage servers to add a server or switch to one you’ve saved.
+  Enter the server password once per Kodi device. You can set the first Docker password here.
+- Open Kodi X-Ray Server on Windows to start or stop the server, see each linked device’s
+  name, last IP address and activity, reset the password or check for updates.
+
 ## Add-on 1.4.0, engine 25, Windows server 16
 
 - Run First Setup once on each Kodi device after updating. Your preferences stay in place.

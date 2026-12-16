@@ -53,7 +53,9 @@ if (-not $iscc) {
 }
 if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
 
-& $iscc /Q "/DAppVersion=$Version" "/DEngineDir=$EngineDir" "/O$out" "$root\infra\engine\windows-server\setup.iss"
+$manager = Join-Path $root 'build-windows-setup\manager\XRayServer.exe'
+& "$root\infra\engine\windows-server\manager\build.ps1" -Destination $manager
+& $iscc /Q "/DAppVersion=$Version" "/DEngineDir=$EngineDir" "/DManagerExe=$manager" "/O$out" "$root\infra\engine\windows-server\setup.iss"
 if ($LASTEXITCODE) { throw "ISCC failed" }
 
 $file = Get-Item "$out\KodiXRayServerSetup.exe"

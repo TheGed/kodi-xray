@@ -259,6 +259,67 @@ def test_external_uses_address_without_exposing_saved_secret_or_changing_setting
     assert wizard._address("server.invalid:8787") == "https://server.invalid:8787"
 
 
+def test_settings_manage_saved_servers(native, setup, snapshot, monkeypatch, tmp_path):
+    import runpy
+    import sys
+    from xml.etree import ElementTree
+
+    from test_service import ADDON
+
+    wizard, _, _, _ = native
+    addon, _, _, store = snapshot
+    hooks = importlib.import_module("resources.lib.setup_hooks")
+    profiles = wizard.server_profiles
+    records = profiles.LinkedServers(tmp_path)
+    token = profiles.DeviceKey("xrd1_" + "A" * 43, "a" * 64)
+    first_url = "https://first.invalid:8787"
+    second_url = "https://second.invalid:8787"
+    third_url = "https://third.invalid:8787"
+    for url in (first_url, second_url, third_url):
+        candidate = records.prepare(records.revision, url=url, token=token)
+        assert records.finish(candidate, ("connected", None))
+    second_key = records.entries()[1][0]
+    records.rename(records.revision, second_key, "Spare")
+    store({"engine_mode": "external", "backend_url": third_url}, {"engine_mode", "backend_url"})
+    setup.apply_defaults()
+    setup.setup_progress()
+    complete = setup.setup_progress(verified=True)
+    assert complete.stage == wizard.Stage.COMPLETE
+    monkeypatch.setattr(wizard, "_hooks", lambda: hooks)
+    monkeypatch.setattr(hooks, "Link", lambda *_: pytest.fail("Switching a saved server must reuse its grant"))
+    monkeypatch.setattr(wizard.connection, "probe", lambda url, secret, _: (
+        "connected" if url == second_url and secret == token and secret.certificate == token.certificate
+        else "unavailable", None))
+    monkeypatch.setattr(wizard.external_engine, "snapshot", lambda _: {"checked": True, "connection": "connected"})
+    monkeypatch.setattr(wizard.external_engine, "remember", lambda *args, **kwargs: None)
+    visits = steps(native, monkeypatch, ("Your servers", 2), ("Your servers", 1), ("Spare", 1),
+                   ("Your servers", 1), ("Living room", 0), ("Your servers", -1))
+
+    def rename(_dialog, heading, **kwargs):
+        assert heading == "Server name" and kwargs["defaultt"] == "Spare"
+        return "  Living room  "
+
+    monkeypatch.setattr(wizard.xbmcgui.Dialog, "input", rename, raising=False)
+    setting = ElementTree.parse(ADDON / "resources/settings.xml").find(".//setting[@id='manage_servers']")
+    assert setting.findtext("data") == "RunScript(script.kodi.xray,manage_servers)"
+    assert setting.findtext("control/close") == "true"
+    monkeypatch.setattr(sys, "argv", [str(ADDON / "default.py"), "manage_servers"])
+    runpy.run_path(sys.argv[0], run_name="__main__")
+
+    assert visits[0][1][0] == (third_url, "Active")
+    assert visits[1][1][1] == ("Spare", second_url)
+    assert visits[3][1][1] == ("Living room", second_url)
+    assert visits[3][2] == 1
+    assert visits[-1][1][1] == ("Living room", second_url + " · Active")
+    assert str(token) not in repr(visits)
+    assert addon().getSetting("backend_url") == second_url
+    assert setup.read_setup_progress() == complete
+    records = profiles.LinkedServers(tmp_path)
+    assert records.name(second_key) == "Living room"
+    assert [(url, active) for _, url, active in records.entries()] == [
+        (first_url, False), (second_url, True), (third_url, False)]
+
+
 def test_phone_completion_rereads_checkpoint_and_single_native_lock(native, setup, monkeypatch, tmp_path):
     wizard, _, window, _ = native
     setup.apply_defaults()

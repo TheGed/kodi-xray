@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 
@@ -34,6 +35,16 @@ def _valid(url, token):
     return (isinstance(url, str) and isinstance(token, str) and url.startswith("https://")
             and re.fullmatch(r"xrd1_[A-Za-z0-9_-]{43}", token) is not None
             and validate(url, token) is None)
+
+
+def _server_name(value):
+    if not isinstance(value, str) or any(unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+                                         for char in value):
+        raise ValueError("Invalid server name")
+    value = value.strip()
+    if not 1 <= len(value) <= 60:
+        raise ValueError("Invalid server name")
+    return value
 
 
 def credential_for(addon):
@@ -92,11 +103,25 @@ class LinkedServers:
                     or not isinstance(entry.get("certificate", ""), str)
                     or (entry.get("certificate") and not re.fullmatch("[0-9a-f]{64}", entry["certificate"]))):
                 raise ValueError("Invalid linked server")
+            if "name" in entry:
+                _server_name(entry["name"])
         self.revision, self.active, self._servers = saved["revision"], saved["active"], servers
 
     def entries(self):
         """Local selector. A server address can itself be private, so keep it local."""
         return [(key, item["url"], key == self.active) for key, item in self._servers.items()]
+
+    def name(self, key):
+        return self._servers.get(key, {}).get("name", "")
+
+    def rename(self, revision, key, name):
+        if revision != self.revision or key not in self._servers:
+            raise Conflict()
+        name = _server_name(name)
+        self.pending = None
+        servers = dict(self._servers)
+        servers[key] = dict(servers[key], name=name)
+        self._commit(servers, self.active)
 
     def current(self):
         if self.active is not None:
@@ -145,11 +170,12 @@ class LinkedServers:
         if state != "connected":
             return False
         servers = dict(self._servers)
-        servers[candidate.key] = {"url": candidate.url, "token": str(candidate.token),
-                                  "certificate": getattr(candidate.token, "certificate", "")}
-        previous = self._servers.get(candidate.key)
-        if previous and previous.get("certificate") and previous["certificate"] != servers[candidate.key]["certificate"]:
+        previous = self._servers.get(candidate.key, {})
+        certificate = getattr(candidate.token, "certificate", "")
+        if previous.get("certificate") and previous["certificate"] != certificate:
             raise Conflict()
+        servers[candidate.key] = dict(previous, url=candidate.url, token=str(candidate.token),
+                                      certificate=certificate)
         self._commit(servers, candidate.key)
         return True
 

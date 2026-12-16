@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
 import stat
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -209,6 +211,50 @@ class DeviceGrants:
             pass
         return None
 
+    def note_activity(self, authenticated_key: str, peer: str = "") -> None:
+        """Keep the last verified Kodi peer and request time in the private Windows data folder."""
+        folder = self._directory.parent / "device-activity"
+        marker = folder / self._identifier(authenticated_key)
+        try:
+            address = ipaddress.ip_address(peer)
+            value = str(getattr(address, "ipv4_mapped", None) or address).encode("ascii")
+        except (ValueError, UnicodeError):
+            value = b""
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+                return
+            grant = self._directory / marker.name
+            if not grant.is_file():
+                return
+            try:
+                info = marker.lstat()
+            except FileNotFoundError:
+                changed = True
+            else:
+                if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    return
+                # Coalesce bursts of portrait requests. A changed IP is saved immediately.
+                with marker.open("rb") as handle:
+                    changed = bool(value and handle.read(65) != value)
+                if not changed and not 0 <= time.time() - info.st_mtime < 10:
+                    os.utime(marker)
+            if changed:
+                # Publish only complete addresses, even when two requests overlap.
+                handle = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+                staged = Path(handle.name)
+                try:
+                    with handle:
+                        handle.write(value)
+                    os.replace(staged, marker)
+                finally:
+                    staged.unlink(missing_ok=True)
+                if not grant.is_file():
+                    marker.unlink(missing_ok=True)
+        except OSError:
+            # Activity is best-effort and must never block playback.
+            pass
+
     def entries(self):
         if not self._directory.is_dir():
             return []
@@ -218,3 +264,10 @@ class DeviceGrants:
         if len(identifier) != 64 or any(c not in "0123456789abcdef" for c in identifier):
             raise ValueError("Invalid device identifier")
         (self._directory / identifier).unlink(missing_ok=True)
+        if os.name == "nt":
+            try:
+                folder = self._directory.parent / "device-activity"
+                if not folder.is_symlink() and not (hasattr(folder, "is_junction") and folder.is_junction()):
+                    (folder / identifier).unlink(missing_ok=True)
+            except OSError:
+                pass

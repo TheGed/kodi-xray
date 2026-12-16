@@ -1,11 +1,10 @@
 # Kodi X-Ray Server for Windows: sets up and controls the face engine's background task.
-# The setup program (KodiXRayServerSetup.exe) runs "preflight", "setup", "upgrade" and "remove"; the Start menu
-# shortcuts run "start", "stop", "info", "update" and "reset-password".
+# Setup runs preflight, setup, upgrade and remove. The elevated native manager
+# runs start, stop, update, password and tmdb without a PowerShell window.
 param(
-  [Parameter(Position = 0)][ValidateSet("preflight", "upgrade", "setup", "start", "stop", "info", "remove", "update", "prepare-input", "reset-password")][string]$Action = "info",
+  [Parameter(Position = 0, Mandatory)][ValidateSet("preflight", "upgrade", "setup", "start", "stop", "remove", "update", "password", "tmdb")][string]$Action,
   [string]$InstallDir = "",
-  [string]$TmdbKeyFile = "",
-  [string]$PasswordFile = "",
+  [int]$WaitForManagerPid,
   [switch]$Quiet
 )
 # After server 11: a PowerShell 7 parent can put incompatible modules ahead of
@@ -15,24 +14,14 @@ $ErrorActionPreference = "Stop"
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin) {
-  if ($Action -in @("preflight", "setup", "upgrade", "prepare-input")) { exit 1 }  # Setup itself must already be elevated.
-  # The task runs as SYSTEM and the keys are readable by administrators only: Windows asks once (UAC).
-  $elevationArguments = @("-NoProfile")
-  if ($Action -eq "reset-password") { $elevationArguments += @("-STA", "-WindowStyle", "Hidden") }
-  $elevationArguments += @(
-    "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $Action)
-  # 1.3.1: keep unattended updates quiet after the UAC relaunch.
-  if ($Quiet) { $elevationArguments += "-Quiet" }
-  Start-Process powershell.exe -Verb RunAs -ArgumentList $elevationArguments
-  exit
-}
+if (-not $admin -or ($Action -in @("password", "tmdb") -and -not $Quiet)) { exit 1 }
 
 $name = "Kodi X-Ray Server"
 $app = if ($InstallDir -and $Action -in @("preflight", "upgrade")) { $InstallDir } else { $PSScriptRoot }
 $data = Join-Path $env:ProgramData $name
 $exe = Join-Path $app "xray-engine\xray-engine.exe"
 $envFile = Join-Path $data "server.env"
+$manager = Join-Path $app "XRayServer.exe"
 $port = 8787
 
 $script:admins = $null
@@ -109,62 +98,6 @@ function Wait-Ready {
     } catch { }
   }
   return $false
-}
-
-function Get-ServerFingerprint {
-  $path = Join-Path $data "private\server-identity.pem"
-  $folder = Split-Path -Parent $path
-  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
-  try {
-    Assert-PrivatePath $folder
-    Assert-PrivatePath $path
-    $pem = [IO.File]::ReadAllText($path)
-    $match = [regex]::Match($pem, "-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----")
-    if (-not $match.Success) { return }
-    $der = [Convert]::FromBase64String($match.Groups[1].Value)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { [BitConverter]::ToString($sha.ComputeHash($der)).Replace("-", "").ToLowerInvariant() }
-    finally { $sha.Dispose() }
-  } catch { return }
-}
-
-function Show-Info {
-  $ip = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" } |
-    ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1
-  $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
-  $running = [bool](Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
-  Write-Host ""
-  if ($running) {
-    Write-Host "  The X-Ray server is running." -ForegroundColor Green
-  } else {
-    Write-Host "  The X-Ray server is stopped. Start it from the Start menu: Start Kodi X-Ray Server." -ForegroundColor Red
-  }
-  if ($task -and -not $running) {
-    $last = Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue
-    if ($last) { Write-Host ("  Last start: {0}, result {1}." -f $last.LastRunTime, $last.LastTaskResult) }
-  }
-  if ($task -and $task.State -eq "Disabled") {
-    Write-Host "  It does not start with Windows until you start it again."
-  } elseif ($task) {
-    Write-Host "  It starts with Windows, before anyone signs in."
-  }
-  Write-Host ""
-  Write-Host "  In Kodi First Setup, choose External engine and enter the server address."
-  if ($ip) { Write-Host "    Server address: https://$($ip):$port" -ForegroundColor Yellow }
-  $fingerprint = Get-ServerFingerprint
-  if ($fingerprint) {
-    Write-Host "    Server identity (SHA-256): $fingerprint"
-  } else {
-    Write-Host "    Start the server to see its identity."
-  }
-  Write-Host "  This PC must be on, not asleep, when you press the X-Ray key."
-  $public = Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq "Public" -and $_.IPv4Connectivity -ne "Disconnected" }
-  if ($public) {
-    Write-Host ""
-    Write-Host "  Your network is set to Public, so other devices can't reach the server." -ForegroundColor Red
-    Write-Host "  Windows Settings > Network & internet > your connection > Private network."
-  }
-  Write-Host ""
 }
 
 function Test-WriteGrant($path) {
@@ -291,14 +224,6 @@ function New-PrivateInput($path) {
   }
 }
 
-function New-SetupInput {
-  # Inno's temporary directory may be writable by the account that requested elevation.
-  if (-not (Test-Path -LiteralPath $data)) { Initialize-Data }
-  $path = Join-Path $data ("setup-input-" + [guid]::NewGuid().ToString("N"))
-  New-PrivateInput $path
-  return $path
-}
-
 function Assert-SecretInput($path) {
   if (-not $path -or -not [IO.Path]::IsPathRooted($path) -or
       -not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Could not read protected setup input." }
@@ -322,31 +247,17 @@ function Write-PrivateFile($path, [byte[]]$content) {
   }
 }
 
-function Read-TmdbInput {
-  if (-not $TmdbKeyFile) { return "" }
-  Assert-SecretInput $TmdbKeyFile
-  $value = [IO.File]::ReadAllText($TmdbKeyFile).Trim()
-  if ($value -and $value -notmatch '^[A-Za-z0-9_.=-]{12,1024}$') {
-    throw "Enter a TMDb API key or read access token, or leave it empty."
-  }
-  return $value
-}
-
 function Write-ServerKeys {
   $tmdbFile = Join-Path $data "private\tmdb.key"
-  $replacement = Read-TmdbInput
-  if ($replacement) {
-    Write-PrivateFile $tmdbFile ([Text.Encoding]::ASCII.GetBytes($replacement))
-  } elseif (-not (Test-Path -LiteralPath $tmdbFile)) {
+  if (-not (Test-Path -LiteralPath $tmdbFile)) {
     $saved = (Read-Saved)["XRAY_TMDB_TOKEN"]
     if ($saved) { Write-PrivateFile $tmdbFile ([Text.Encoding]::UTF8.GetBytes($saved)) }
   }
-  # The private setting takes precedence, including an existing explicit empty override.
-  # Keep a managed env file for the scheduled task, with the old server-wide token removed.
+  # A private setting takes precedence, including an existing explicit empty override.
   Write-PrivateFile $envFile ([Text.Encoding]::ASCII.GetBytes("XRAY_TMDB_TOKEN="))
 }
 
-function Initialize-ServerAdmin {
+function Initialize-PrivateDirectory {
   $folder = Join-Path $data "private"
   if (-not (Test-Path -LiteralPath $folder)) {
     New-Item -ItemType Directory -Path $folder | Out-Null
@@ -354,118 +265,131 @@ function Initialize-ServerAdmin {
   $why = Test-Untrusted $folder
   if ($why) { throw $why }
   Set-PrivateDirectoryAcl $folder
-  $record = Join-Path $folder "server-admin.json"
-  foreach ($name in @("server-admin.json", "tmdb.key", "server-identity.pem")) {
+  Assert-PrivatePath $folder
+  foreach ($name in @("server-admin.json", "tmdb.key", "server-identity.pem", "start-after-setup")) {
     $path = Join-Path $folder $name
     if (Test-Path -LiteralPath $path) { Assert-PrivatePath $path }
   }
-  if (Test-Path -LiteralPath $record) { return }
-  if (-not $PasswordFile) { throw "Run Setup and choose a server password." }
-  Assert-SecretInput $PasswordFile
-  & $exe --data-dir $data --init-admin-file $PasswordFile 2>$null
-  if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $record)) {
-    throw "Could not set the server password."
-  }
 }
 
-function Invoke-PasswordReset([string]$password) {
+function Read-ManagerInput {
+  # Passwords and TMDb values must never appear in arguments, logs or error text.
+  if (-not [Console]::IsInputRedirected) { throw "Protected server input is required." }
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line -or $line.Length -gt 1368) { throw "Could not read protected server input." }
+  try {
+    return (New-Object Text.UTF8Encoding($false, $true)).GetString([Convert]::FromBase64String($line))
+  } catch { throw "Could not read protected server input." }
+}
+
+function Invoke-PasswordChange([string]$password) {
   if ([string]::IsNullOrWhiteSpace($password) -or [Text.Encoding]::UTF8.GetByteCount($password) -gt 1024) {
     throw "Enter a server password of up to 1024 UTF-8 bytes."
   }
   $folder = Join-Path $data "private"
   $record = Join-Path $folder "server-admin.json"
   if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or
-      -not (Test-Path -LiteralPath $record -PathType Leaf)) { throw "Open Kodi X-Ray Server Setup first." }
+      -not (Test-Path -LiteralPath $folder -PathType Container)) { throw "Open Kodi X-Ray Server Setup first." }
+  $why = Test-Untrusted $data
+  if ($why) { throw $why }
   Assert-PrivatePath $folder
-  Assert-PrivatePath $record
-  $work = Join-Path $folder ("reset-" + [guid]::NewGuid().ToString("N"))
+  $reset = Test-Path -LiteralPath $record -PathType Leaf
+  $mode = "--init-admin-file"
+  if ($reset) {
+    Assert-PrivatePath $record
+    $mode = "--reset-admin-file"
+  }
+  $work = Join-Path $folder ("password-" + [guid]::NewGuid().ToString("N"))
   $inputFile = Join-Path $work "password"
   New-PrivateInput $work
   try {
     [IO.File]::WriteAllBytes($inputFile, [Text.Encoding]::UTF8.GetBytes($password))
     Assert-SecretInput $inputFile
-    & $exe --reset-admin-file $inputFile --data-dir $data *> $null
-    if ($LASTEXITCODE) { throw "Could not reset the server password." }
+    & $exe $mode $inputFile --data-dir $data *> $null
+    if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $record -PathType Leaf)) {
+      throw "Could not save the server password."
+    }
   } finally {
     try {
       [IO.File]::Delete($inputFile)
       [IO.Directory]::Delete($work)
     } catch {
-      throw "Could not remove the protected password input. Close Server Setup and retry."
+      throw "Could not remove the protected password input."
     }
   }
 }
 
-function Show-PasswordReset {
-  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-  $form = New-Object Windows.Forms.Form
-  $form.Text = "Reset Kodi X-Ray Server Password"
-  $form.ClientSize = New-Object Drawing.Size(410, 174)
-  $form.StartPosition = "CenterScreen"
-  $form.FormBorderStyle = "FixedDialog"
-  $form.MaximizeBox = $form.MinimizeBox = $false
-  $form.AutoScaleMode = "Dpi"
-  $fields = @()
-  $y = 12
-  foreach ($caption in @("New server password", "Confirm password")) {
-    $label = New-Object Windows.Forms.Label
-    $label.SetBounds(16, $y, 360, 20)
-    $label.Text = $caption
-    $form.Controls.Add($label)
-    $field = New-Object Windows.Forms.TextBox
-    $field.SetBounds(16, ($y + 22), 378, 24)
-    $field.UseSystemPasswordChar = $true
-    $field.MaxLength = 1024
-    $form.Controls.Add($field)
-    $fields += $field
-    $y += 54
+function Test-ServerRunning($task) {
+  return $task.State -eq "Running" -or [bool](Get-Process xray-engine -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $exe })
+}
+
+function Set-TmdbKey([string]$value) {
+  $value = $value.Trim()
+  if ($value -and $value -notmatch '^[A-Za-z0-9_.=-]{12,1024}$') {
+    throw "Enter a TMDb API key or read access token, or leave it empty."
   }
-  $reset = New-Object Windows.Forms.Button
-  $reset.Text = "Reset password"
-  $reset.SetBounds(172, 132, 120, 28)
-  $reset.DialogResult = "OK"
-  $cancel = New-Object Windows.Forms.Button
-  $cancel.Text = "Cancel"
-  $cancel.SetBounds(302, 132, 92, 28)
-  $cancel.DialogResult = "Cancel"
-  $form.Controls.Add($reset)
-  $form.Controls.Add($cancel)
-  $form.AcceptButton = $reset
-  $form.CancelButton = $cancel
-  $form.ActiveControl = $fields[0]
+  $folder = Join-Path $data "private"
+  $path = Join-Path $folder "tmdb.key"
+  $why = Test-Untrusted $data
+  if ($why) { throw $why }
+  Assert-PrivatePath $folder
+  $previous = $null
+  if (Test-Path -LiteralPath $path) {
+    Assert-PrivatePath $path
+    $previous = [IO.File]::ReadAllBytes($path)
+  }
+  $task = Get-ScheduledTask -TaskName $name -TaskPath "\"
+  $running = Test-ServerRunning $task
+  Write-PrivateFile $path ([Text.Encoding]::ASCII.GetBytes($value))
+  if (-not $running) { return }
+
+  # The running engine reads its key at startup. Leave a stopped server stopped.
   try {
-    while ($form.ShowDialog() -eq "OK") {
-      try {
-        if ($fields[0].Text -cne $fields[1].Text) { throw "Enter the same server password twice." }
-        Invoke-PasswordReset $fields[0].Text
-        [void][Windows.Forms.MessageBox]::Show(
-          "Server password reset. Sign in again to Server Setup.", $form.Text)
-        return
-      } catch {
-        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, $form.Text)
-      } finally {
-        $fields[0].Clear()
-        $fields[1].Clear()
-      }
-    }
-  } finally {
-    $form.Dispose()
+    Stop-Server
+    Start-CheckedServer
+  } catch {
+    $failure = $_
+    Stop-Server
+    if ($null -eq $previous) { Remove-Item -LiteralPath $path -Force }
+    else { Write-PrivateFile $path $previous }
+    Start-CheckedServer
+    throw $failure
   }
+}
+
+function Set-ServerFirewall([switch]$KeepExisting) {
+  $existing = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
+  if ($existing) {
+    if ($KeepExisting) { return }
+    $existing | Remove-NetFirewallRule
+  }
+  New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Protocol TCP `
+    -LocalPort $port -RemoteAddress LocalSubnet -Profile Private | Out-Null
+}
+
+function Prepare-ServerTask([bool]$startAfterSetup) {
+  Initialize-PrivateDirectory
+  Write-ServerKeys
+  $folder = Join-Path $data "private"
+  $marker = Join-Path $folder "start-after-setup"
+  if (Test-Path -LiteralPath (Join-Path $folder "server-admin.json") -PathType Leaf) {
+    Register-Server
+    Start-CheckedServer
+    return
+  }
+
+  if ($startAfterSetup) { Write-PrivateFile $marker ([byte[]]@()) }
+  Register-Server -Disabled
 }
 
 function Install-Server {
-  Initialize-ServerAdmin
-  Write-ServerKeys
-  # Firewall: only this program, only from your home network.
-  Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-  New-NetFirewallRule -DisplayName $name -Direction Inbound -Action Allow -Program $exe -Protocol TCP `
-    -LocalPort $port -RemoteAddress LocalSubnet -Profile Private | Out-Null
-
-  Register-Server
-  Start-CheckedServer
+  # Only this program, with inbound access from the local subnet on Private networks.
+  Set-ServerFirewall
+  Prepare-ServerTask $true
 }
 
-function Register-Server {
+function Register-Server([switch]$Disabled) {
   # Start with Windows, before anyone signs in; restart if it stops.
   # 1.2.0: on demand. Only a small listener while nothing is asked; the engine starts at a request.
   $arguments = "--data-dir `"$data`" --listen 0.0.0.0 --port $port --env-file `"$envFile`" --log-file `"$data\server.log`" --on-demand 120"
@@ -473,7 +397,7 @@ function Register-Server {
   $trigger = New-ScheduledTaskTrigger -AtStartup
   $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 `
-    -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Disable:$Disabled
   Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
     -Description "Face engine for Kodi X-Ray (https://github.com/TheGed/kodi-xray)" -Force | Out-Null
 }
@@ -493,19 +417,11 @@ function Test-Setup {
     if ($why) { throw $why }
   }
   if (Get-PortOwners | Where-Object { $_ -ne $exe }) { throw "Another program is using port $port." }
-  if ($Action -eq "upgrade") {
-    $null = Read-TmdbInput
-    if (-not (Test-Path -LiteralPath (Join-Path $data "private\server-admin.json"))) {
-      if (-not $PasswordFile) { throw "Run Setup and choose a server password." }
-      Assert-SecretInput $PasswordFile
-    }
-  }
   if (Test-Path -LiteralPath $exe) {
     # A first install interrupted before task registration must still be repairable.
     $task = Get-ScheduledTask -TaskPath "\" | Where-Object { $_.TaskName -eq $name }
-    if (-not $task -and $Action -eq "preflight" -and
+    if (-not $task -and
         -not (Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
-      Write-Host "No previous server task"
       return
     }
     if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe) {
@@ -517,27 +433,38 @@ function Test-Setup {
 function Update-Installation {
   # Only the staged copy runs this. Keep the old firewall rule (same program and port).
   $stage = $PSScriptRoot
-  if ((Split-Path -Parent $stage) -ne $app -or -not (Test-Path -LiteralPath "$stage\xray-engine\xray-engine.exe") -or
-      -not (Test-Path -LiteralPath $exe)) { throw "Incomplete server update." }
-  $task = Get-ScheduledTask -TaskName $name -TaskPath "\"
-  $xml = Export-ScheduledTask -TaskName $name -TaskPath "\"
-  if (-not $xml) { throw "Could not save the server task." }
+  $payload = @("xray-engine", "server.ps1", "XRayServer.exe")
+  if ((Split-Path -Parent $stage) -ne $app -or -not (Test-Path -LiteralPath $exe) -or
+      -not (Test-Path -LiteralPath "$stage\xray-engine\xray-engine.exe") -or
+      -not (Test-Path -LiteralPath "$stage\server.ps1") -or
+      -not (Test-Path -LiteralPath "$stage\XRayServer.exe")) { throw "Incomplete server update." }
+  $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
+  if ($task) {
+    $xml = Export-ScheduledTask -TaskName $name -TaskPath "\"
+    if (-not $xml) { throw "Could not save the server task." }
+  }
   $disabled = $task.State -eq "Disabled"
-  $running = $task.State -eq "Running" -or [bool](Get-Process xray-engine -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -eq $exe })
+  $running = Test-ServerRunning $task
   $id = [guid]::NewGuid().ToString("N")
   $old = Join-Path $app "previous-$id"
   $snapshot = Join-Path $data "previous-$id"
-  $privateFiles = @("server.env", "private\server-admin.json", "private\tmdb.key", "private\server-identity.pem")
+  $privateFiles = @("server.env", "private\server-admin.json", "private\tmdb.key", "private\server-identity.pem",
+    "private\start-after-setup")
   $files = @("xray.db", "xray.db-wal", "xray.db-shm", "xray.db-journal", "engine.yaml") + $privateFiles
   $hadPrivate = Test-Path -LiteralPath (Join-Path $data "private")
-  $stopping = $replaced = $registered = $keep = $false
+  $configured = Test-Path -LiteralPath (Join-Path $data "private\server-admin.json") -PathType Leaf
+  $stopping = $replaced = $taskChanged = $registered = $keep = $false
+  $installed = @()
   try {
     New-Item -ItemType Directory $old | Out-Null
     New-Item -ItemType Directory $snapshot | Out-Null
     icacls $snapshot /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
     if ($LASTEXITCODE) { throw "Could not protect the recovery folder." }
     $stopping = $true
+    if ($task -and -not $disabled) {
+      $taskChanged = $true
+      Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
+    }
     Stop-Server
     # SQLite and its journal must be copied together with both processes stopped.
     if (Get-Process xray-engine -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
@@ -550,30 +477,27 @@ function Update-Installation {
         Copy-Item -LiteralPath "$data\$file" -Destination $backup
       }
     }
-    foreach ($file in @("xray-engine", "server.ps1")) {
-      Move-Item -LiteralPath "$app\$file" -Destination $old
+    foreach ($file in $payload) {
+      if (Test-Path -LiteralPath "$app\$file") { Move-Item -LiteralPath "$app\$file" -Destination $old }
       Move-Item -LiteralPath "$stage\$file" -Destination $app
+      $installed += $file
     }
     $replaced = $true
-    Initialize-ServerAdmin
-    Write-ServerKeys
-    $registered = $true
-    Register-Server
-    Start-CheckedServer
-    if ($disabled -or -not $running) { Stop-Server }
-    if ($disabled) {
-      Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
+    $taskChanged = $registered = $true
+    Prepare-ServerTask (-not $task -or ($running -and -not $disabled))
+    if ($configured -and $task) {
+      if ($disabled) { Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null }
+      if ($disabled -or -not $running) { Stop-Server }
     }
+    if (-not $task) { Set-ServerFirewall -KeepExisting }
   } catch {
     $failure = $_
     if (-not $stopping) { throw }
     try {
       if ($registered) { Stop-Server }
-      foreach ($file in @("xray-engine", "server.ps1")) {
-        if (Test-Path -LiteralPath "$old\$file") {
-          if (Test-Path -LiteralPath "$app\$file") { Move-Item -LiteralPath "$app\$file" -Destination $stage }
-          Move-Item -LiteralPath "$old\$file" -Destination $app
-        }
+      foreach ($file in $payload) {
+        if ($file -in $installed) { Move-Item -LiteralPath "$app\$file" -Destination $stage }
+        if (Test-Path -LiteralPath "$old\$file") { Move-Item -LiteralPath "$old\$file" -Destination $app }
       }
       if ($replaced) {
         foreach ($file in $files) {
@@ -593,8 +517,13 @@ function Update-Installation {
           Remove-Item -LiteralPath $private -Force
         }
       }
-      if ($registered) { Register-ScheduledTask -TaskName $name -TaskPath "\" -Xml $xml -Force | Out-Null }
-      if ($running) { Start-CheckedServer }
+      if ($taskChanged) {
+        if ($task) { Register-ScheduledTask -TaskName $name -TaskPath "\" -Xml $xml -Force | Out-Null }
+        elseif (Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue) {
+          Unregister-ScheduledTask -TaskName $name -TaskPath "\" -Confirm:$false
+        }
+      }
+      if ($running -and -not $disabled) { Start-CheckedServer }
     } catch {
       $keep = $true
       throw "Recovery failed. Check $old and $snapshot. $($_.Exception.Message)"
@@ -641,11 +570,6 @@ function Update-Server {
   if (-not $setupAsset -or -not $sumAsset) { throw "$($release.tag_name) has no setup to download yet. Try again later." }
   Write-Host ""
   Write-Host "  $($release.tag_name) is available (installed: server-v$installed)." -ForegroundColor Yellow
-  Write-Host "  It keeps your TMDb key and saved data."
-  if (-not $Quiet) {
-    $answer = Read-Host "  Download ($([math]::Round($setupAsset.size / 1MB)) MB) and install it now? [Y/n]"
-    if ($answer -and $answer -notmatch '^(y|yes)$') { Write-Host "  Not updated."; return }
-  }
   # A new folder of its own, readable and writable by administrators only.
   $work = Join-Path $env:TEMP ("KodiXRayServerUpdate-" + [guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory $work | Out-Null
@@ -658,13 +582,7 @@ function Update-Server {
     $want = "$(Invoke-RestMethod $sumAsset.browser_download_url -TimeoutSec 30)".Trim().Split(" ")[0].ToLower()
     if ((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower() -ne $want) { throw "The download is damaged (checksum). Try again." }
     Write-Host "  Installing..."
-    # The first administrator password always requires an interactive installation.
-    $arguments = @("/NORESTART")
-    if (Test-Path -LiteralPath (Join-Path $data "private\server-admin.json")) {
-      $arguments = @("/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
-    } else {
-      Write-Host "  Setup will ask you to choose your server password."
-    }
+    $arguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
     $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Setup ended with code $($process.ExitCode). See $data\control.log" }
     if ((ConvertTo-Version (Get-InstalledVersion)) -ne $latest) { throw "Setup did not install the requested version." }
@@ -687,75 +605,94 @@ function Remove-Server {
 if ($Action -eq "preflight") {
   try { Test-Setup; exit 0 } catch { Write-Host "Failed: $($_.Exception.Message)"; exit 1 }
 }
-if ($Action -eq "prepare-input") {
-  try { Write-Host ("Input directory: " + (New-SetupInput)); exit 0 } catch { Write-Host "Failed: $($_.Exception.Message)"; exit 1 }
+if ($Action -in @("password", "tmdb")) {
+  try {
+    $inputValue = Read-ManagerInput
+    if ($Action -eq "password") { Invoke-PasswordChange $inputValue }
+    else { Set-TmdbKey $inputValue }
+    exit 0
+  } catch { Write-Host "Failed: $($_.Exception.Message)"; exit 1 }
 }
-if ($Action -eq "reset-password") {
-  # Keep the masked GUI and the engine call outside the command transcript.
-  Show-PasswordReset
-  exit
-}
+
 $code = 0
 $transcript = $false
-if ($Action -ne "info") {
-  # What setup, start, stop and remove did, for when something doesn't work. Never with the token
-  # on screen: Show-Info runs only after the transcript stops.
-  try {
-    if ($Action -eq "setup") { Initialize-Data }
-    if ($Action -eq "upgrade") { Test-Setup }
-    Hide-TokenInLog (Read-Saved)["XRAY_API_TOKEN"]
-  } catch {
-    Write-Host ""
-    Write-Host "  Failed: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host ""
-    if (-not $Quiet) { Read-Host "Press Enter to close" | Out-Null }
-    exit 1
+$reopenManager = $false
+try {
+  if ($Action -eq "update" -and $WaitForManagerPid) {
+    $parent = Get-Process -Id $WaitForManagerPid -ErrorAction SilentlyContinue
+    if ($parent -and -not $parent.HasExited) {
+      if (($parent.Path -ne $manager -and -not $parent.HasExited) -or -not $parent.WaitForExit(30000)) {
+        throw "Close Kodi X-Ray Server before installing the update."
+      }
+    }
+    $reopenManager = $true
   }
-  if (Test-Path $data) {
-    Start-Transcript -Path (Join-Path $data "control.log") -Append | Out-Null
+  if ($Action -eq "upgrade") { Test-Setup }
+  if ($Action -eq "setup" -or ($Action -eq "upgrade" -and -not (Test-Path -LiteralPath $data))) {
+    Initialize-Data
+  }
+  if ($Action -in @("setup", "upgrade")) { Hide-TokenInLog (Read-Saved)["XRAY_API_TOKEN"] }
+  if ($Action -ne "update" -and (Test-Path -LiteralPath $data)) {
+    $why = Test-Untrusted $data
+    if ($why) { throw $why }
+    $log = Join-Path $data "control.log"
+    if (Test-Path -LiteralPath $log) {
+      $why = Test-Untrusted $log
+      if ($why) { throw $why }
+    }
+    Start-Transcript -Path $log -Append | Out-Null
     $transcript = $true
   }
-}
-try {
+
   switch ($Action) {
     "setup" { Install-Server }
     "upgrade" { Update-Installation }
     "remove" { Remove-Server }
     "stop" {
+      Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
       Stop-Server
-      Disable-ScheduledTask -TaskName $name | Out-Null
-      Write-Host ""
-      Write-Host "  The X-Ray server is stopped and won't start with Windows." -ForegroundColor Yellow
-      Write-Host "  Start menu: Start Kodi X-Ray Server turns it back on."
-      Write-Host ""
+      $startMarker = Join-Path $data "private\start-after-setup"
+      if (Test-Path -LiteralPath $startMarker) { Remove-Item -LiteralPath $startMarker -Force }
     }
     "start" {
-      Enable-ScheduledTask -TaskName $name | Out-Null
-      Start-ScheduledTask -TaskName $name -TaskPath "\"
-      Write-Host "Starting..."
-      if (-not (Wait-Ready)) { throw "The server did not start. See $data\server.log" }
-      if ($transcript) {
-        Stop-Transcript | Out-Null
-        $transcript = $false
+      $folder = Join-Path $data "private"
+      $record = Join-Path $folder "server-admin.json"
+      if (-not (Test-Path -LiteralPath $record -PathType Leaf)) {
+        throw "Set the server password before starting Kodi X-Ray Server."
       }
-      if (-not $Quiet) { Show-Info }
-    }
-    "info" { Show-Info }
-    "update" {
-      # Setup writes control.log itself: this transcript stops first.
-      if ($transcript) {
-        Stop-Transcript | Out-Null
-        $transcript = $false
+      Assert-PrivatePath $folder
+      Assert-PrivatePath $record
+      $task = Get-ScheduledTask -TaskName $name -TaskPath "\"
+      if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $exe) {
+        throw "The scheduled task does not point to this server."
       }
-      Update-Server
+      Enable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
+      try {
+        Start-CheckedServer
+      } catch {
+        if ($task.State -eq "Disabled") {
+          Disable-ScheduledTask -TaskName $name -TaskPath "\" | Out-Null
+        }
+        Stop-Server
+        throw
+      }
+      $startMarker = Join-Path $folder "start-after-setup"
+      if (Test-Path -LiteralPath $startMarker) { Remove-Item -LiteralPath $startMarker -Force }
     }
+    "update" { Update-Server }
   }
 } catch {
   $code = 1
-  Write-Host ""
-  Write-Host "  Failed: $($_.Exception.Message)" -ForegroundColor Red
-  Write-Host ""
+  Write-Host "Failed: $($_.Exception.Message)"
+} finally {
+  if ($transcript) { Stop-Transcript | Out-Null }
 }
-if ($transcript) { Stop-Transcript | Out-Null }
-if (-not $Quiet) { Read-Host "Press Enter to close" | Out-Null }
+if ($reopenManager) {
+  $argument = if ($code) { "--update-failed" } else { "--updated" }
+  try {
+    if ((Test-Untrusted $app) -or (Test-Untrusted $manager)) { throw "Untrusted manager path." }
+    Start-Process -FilePath $manager -ArgumentList $argument -WorkingDirectory $app
+  }
+  catch { Write-Host "Failed: Could not open Kodi X-Ray Server."; $code = 1 }
+}
 exit $code

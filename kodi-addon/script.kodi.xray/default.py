@@ -29,6 +29,10 @@ if __name__ == "__main__":
         from resources.lib.connection import run
 
         run()
+    elif len(sys.argv) > 1 and sys.argv[1] == "manage_servers":
+        from resources.lib.first_setup import show_servers
+
+        show_servers()
     elif len(sys.argv) > 1 and sys.argv[1] == "diagnostics":
         from resources.lib.diagnostics import show
 
