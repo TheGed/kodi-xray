@@ -4,18 +4,16 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
-## Windows server 18
-
-- Windows server 18 includes engine 27, the same engine as the Docker image.
-  Nothing else changes.
-
-## Add-on 1.4.3.2
+## Add-on 1.4.3.2, Windows server 18.1
 
 - Buttons in Settings open on top of Settings, and Back returns to the same tab and place:
   engine download and removal, Clear saved data, and the X-Ray, panel style and match score
   buttons.
 - Manage servers and Test connection save Settings first, then bring you back to Settings
   when they finish.
+- Windows server 18.1 includes engine 27, the same engine as the Docker image. Updating
+  from Windows server 17 works again: server 18 stopped when a Kodi device had already
+  connected to the server.
 
 ## Add-on 1.4.3.1
 

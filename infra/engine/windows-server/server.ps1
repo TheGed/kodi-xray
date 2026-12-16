@@ -104,7 +104,9 @@ function Test-WriteGrant($path) {
   # An account other than Windows itself and the administrators that may change, delete or
   # re-permission $path: its name, else $null. The SYSTEM task works in this folder, so an owner
   # check alone is not enough (review #3: a protected folder that still let Users modify passed).
-  $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-3-0",
+  # OWNER RIGHTS (S-1-3-4) grants only the owner, which Test-Untrusted checks first. Python 3.13 adds
+  # it to folders the engine makes with mode 0o700 (device-activity): server 17 could not update.
+  $trusted = @("S-1-5-18", "S-1-5-32-544", "S-1-3-0", "S-1-3-4",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464") + @(Get-AdministratorSids)  # + TrustedInstaller
   # Write/append data, extended attributes, attributes, delete child, delete, change permissions,
   # take ownership, generic write and generic all.
