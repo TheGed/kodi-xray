@@ -4,6 +4,11 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Windows server 18
+
+- Windows server 18 includes engine 27, the same engine as the Docker image.
+  Nothing else changes.
+
 ## Add-on 1.4.3.2
 
 - Buttons in Settings open on top of Settings, and Back returns to the same tab and place:
