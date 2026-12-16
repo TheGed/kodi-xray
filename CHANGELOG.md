@@ -4,6 +4,17 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.2, engine 27
+
+Kodi profile backups and system updates work with the Internal engine installed.
+
+- Engine 27 contains only ordinary files and folders. Earlier Linux engines included
+  library links that some backup and system update tools refuse, such as a LibreELEC
+  update that backs up the Kodi profile first.
+- X-Ray removes those links from an installed engine by itself, also with an External
+  engine selected, with updates off or without internet. The engine keeps working and
+  doesn't need to be downloaded again.
+
 ## Add-on 1.4.1, engine 26, Windows server 17
 
 Open the Web UI from the QR code in Kodi. Save, name and switch between External engines without leaving the add-on. On Windows, one Kodi X-Ray Server app replaces the old shortcuts.

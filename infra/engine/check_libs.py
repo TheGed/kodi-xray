@@ -25,6 +25,9 @@ if sys.platform.startswith("linux"):
             if handle.read(4) != b"\x7fELF":
                 return None
         out = subprocess.run(["readelf", "-d", str(path)], capture_output=True, text=True).stdout
+        found = re.findall(r"\(RUNPATH\)\s+Library runpath: \[(.+?)\]", out) or \
+            re.findall(r"\(RPATH\)\s+Library rpath: \[(.+?)\]", out)
+        searched[path] = [entry for value in found for entry in value.split(":")]
         return re.findall(r"\(NEEDED\)\s+Shared library: \[(.+?)\]", out)
 
     def is_system(name):
@@ -69,6 +72,30 @@ else:
         lower = name.lower()
         return lower.startswith(("api-ms-win-", "ext-ms-")) or (system32 / name).exists()
 
+searched = {}
+# Owner 2026-12-16 (profile backups): PyInstaller's top-level aliases of <pkg>.libs libraries
+# are removed (plain_files.py). A library that is only in a <pkg>.libs folder must then be found
+# through the binary's own RPATH/RUNPATH; the top of _internal (the bootloader's library path)
+# no longer holds it. Fail the build instead of failing at runtime.
+in_libs = {}
+for p in root.rglob("*"):
+    if p.is_file() and not p.is_symlink() and p.parent.name.endswith(".libs"):
+        in_libs.setdefault(p.name.lower(), set()).add(p.parent)
+top = {p.name.lower() for p in (root / "_internal").glob("*")} if (root / "_internal").is_dir() else set()
+
+
+def resolved(binary, name):
+    """True when a library kept only in a <pkg>.libs folder is reachable from `binary`."""
+    folders = in_libs.get(name.lower())
+    if not folders or name.lower() in top:
+        return True
+    for entry in searched.get(binary, []):
+        folder = pathlib.Path(entry.replace("$ORIGIN", str(binary.parent)).replace("${ORIGIN}", str(binary.parent)))
+        if folder.resolve() in {f.resolve() for f in folders}:
+            return True
+    return False
+
+
 checked = 0
 for path in files:
     names = needed(path)
@@ -78,6 +105,8 @@ for path in files:
     for name in names:
         if name.lower() not in present and not is_system(name):
             missing.setdefault(name, []).append(str(path.relative_to(root)))
+        elif sys.platform.startswith("linux") and not resolved(path, name):
+            missing.setdefault(name + " (not on its RPATH)", []).append(str(path.relative_to(root)))
 
 print(f"{checked} binaries checked in {root}")
 for path in sorted(files, key=lambda p: p.stat().st_size, reverse=True)[:12]:

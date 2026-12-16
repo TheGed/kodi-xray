@@ -36,12 +36,16 @@ Push-Location $work
   --exclude-module tkinter "$root\infra\engine\entry.py"
 if ($LASTEXITCODE) { throw "pyinstaller failed" }
 Pop-Location
-& "$work\venv\Scripts\python.exe" -I "$root\infra\engine\check_libs.py" "$work\dist\xray-engine"
-if ($LASTEXITCODE) { throw "a library the engine needs is missing" }
 
 # For the add-on: the same tar.gz layout as the Linux build (an xray-engine folder).
+& "$work\venv\Scripts\python.exe" -I "$root\infra\engine\plain_files.py" --fix "$work\dist\xray-engine"
+if ($LASTEXITCODE) { throw "the engine folder holds a link or a special file" }
+& "$work\venv\Scripts\python.exe" -I "$root\infra\engine\check_libs.py" "$work\dist\xray-engine"
+if ($LASTEXITCODE) { throw "a library the engine needs is missing" }
 tar -C "$work\dist" -czf "$out\xray-engine-windows-x86_64.tar.gz" xray-engine
 if ($LASTEXITCODE) { throw "tar failed" }
+& "$work\venv\Scripts\python.exe" -I "$root\infra\engine\plain_files.py" --archive "$out\xray-engine-windows-x86_64.tar.gz"
+if ($LASTEXITCODE) { throw "the engine archive holds a link or a special file" }
 
 foreach ($file in Get-ChildItem $out -File) {
   $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()

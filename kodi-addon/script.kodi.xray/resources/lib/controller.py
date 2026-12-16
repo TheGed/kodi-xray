@@ -2890,6 +2890,14 @@ def run_service():
         maintenance.drop_saved_analyses_once()  # before the engine opens its database
     except Exception as exc:
         xbmc.log("Kodi X-Ray: saved answers not cleared: {!r}".format(exc), xbmc.LOGWARNING)
+    try:
+        # Owner 2026-12-16 (profile backups): a downloaded engine holds plain files only, also
+        # with an External engine selected, updates off or no internet.
+        from .engine import repair_engine
+
+        repair_engine()
+    except Exception as exc:
+        xbmc.log("Kodi X-Ray: engine folder check failed: {!r}".format(exc), xbmc.LOGWARNING)
     controller.start_engine()  # once at Kodi start: its face models are checked; it stops when idle
     controller.sync_file_server()
     try:

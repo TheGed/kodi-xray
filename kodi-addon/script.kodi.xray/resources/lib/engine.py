@@ -125,7 +125,12 @@ class Engine:
                 return self.error
             version = engine_version_number(path)
             if not path:
-                recover_engine()
+                try:
+                    # Recovers a half-done update and keeps plain files (profile backups). Under
+                    # the install lock: skipped while another install holds the folder.
+                    repair_engine()
+                except Exception as exc:
+                    xbmc.log("Kodi X-Ray: engine folder check failed: {!r}".format(exc), xbmc.LOGWARNING)
             path = path or default_engine_path()
             if not os.path.isfile(path):
                 self.error = "X-Ray engine not found: {}".format(path)
@@ -388,20 +393,31 @@ class _NoSpace(Exception):
     """Installing would leave the device short of space."""
 
 
-def recover_engine():
-    """An update that stopped between its two renames left only .old: that is the live engine."""
-    live, old = os.path.join(engine_dir(), "xray-engine"), os.path.join(engine_dir(), ".old")
+def _recover_locked(target):
+    """An update that stopped between its two renames left only .old: that is the live engine.
+    The install lock is held, so no other install is between its renames (1.4.2: before, the
+    check for XRay.Downloading made this a no-op inside every real download, review)."""
+    live, old = os.path.join(target, "xray-engine"), os.path.join(target, ".old")
     try:
-        import xbmcgui
-        if xbmcgui.Window(10000).getProperty("XRay.Downloading") == "true":
-            return  # a download is between its two renames right now
-    except Exception:
-        pass
-    try:
-        if not os.path.isdir(live) and os.path.isdir(old):
+        if not os.path.lexists(live) and _plain_dir(old):
             os.rename(old, live)
     except OSError:
         pass
+
+
+def recover_engine():
+    """_recover_locked for callers that do not hold the install lock: skipped while another
+    install holds it."""
+    target = engine_dir()
+    if not _plain_dir(target):
+        return
+    lock = _take_install_lock(target)
+    if lock is None:
+        return
+    try:
+        _recover_locked(target)
+    finally:
+        _release_install_lock(lock)
 
 
 def _release_live_engine():
@@ -440,10 +456,10 @@ def _rename(source, target, tries=1):
 
 def _swap_in(new, live, old):
     """Replace the live engine folder with `new`; on any failure the old engine is put back."""
-    import shutil
-
-    shutil.rmtree(old, ignore_errors=True)
-    had_live = os.path.isdir(live)
+    if not os.path.lexists(live) and _plain_dir(old):
+        os.rename(old, live)  # never delete the only working engine (review, 1.4.2)
+    _remove_tree(old)
+    had_live = _plain_dir(live)
     if had_live:
         _rename(live, old, tries=1 if os.name == "posix" else 10)
     try:
@@ -451,13 +467,228 @@ def _swap_in(new, live, old):
     except BaseException:
         if had_live:
             try:
-                if os.path.isdir(live):
-                    shutil.rmtree(live, ignore_errors=True)
+                if os.path.lexists(live):
+                    _remove_tree(live)
                 os.rename(old, live)
             except OSError:
                 pass
         raise
-    shutil.rmtree(old, ignore_errors=True)
+    _remove_tree(old)
+
+
+# Owner 2026-12-16 (profile backups): X-Ray leaves only ordinary folders and single-link regular
+# files in the Kodi profile. LibreELEC and CoreELEC backups and appliance OTA tools refuse links
+# (CB1 R2.2.0 refused the whole profile). Linux engines up to engine-v26 carry PyInstaller
+# aliases _internal/<lib> -> <pkg>.libs/<lib>. Every binary that needs one of these libraries
+# finds the real file through its own $ORIGIN RPATH, so the aliases are never unpacked, and an
+# installed engine has them removed.
+REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+NAME_SURROGATE = 0x20000000  # reparse tags that point elsewhere: symlinks, junctions (not WOF, cloud)
+
+
+def _library_alias(name, linkname):
+    """True for <...>/_internal/<lib> -> <pkg>.libs/<lib> (posix form)."""
+    import posixpath
+
+    folder, lib = posixpath.split(name)
+    parts = linkname.split("/")
+    return (posixpath.basename(folder) == "_internal" and len(parts) == 2 and lib not in ("", ".", "..")
+            and parts[0].endswith(".libs") and parts[0] != ".libs" and parts[1] == lib)
+
+
+def _redirect(info):
+    """True for a link of any kind: a symlink, or on Windows a junction or other name surrogate.
+    Compressed (WOF) and cloud files are reparse points too, but plain files (review, 1.4.2)."""
+    import stat
+
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if not getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
+        return False
+    return stat.S_ISDIR(info.st_mode) or bool(getattr(info, "st_reparse_tag", NAME_SURROGATE) & NAME_SURROGATE)
+
+
+def _plain_dir(path):
+    """An ordinary folder, not a link or junction to one. Never follows."""
+    import stat
+
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and not _redirect(info)
+
+
+def _remove_tree(path):
+    """Delete path without ever following a link or junction: a link is removed, never its target
+    (shutil.rmtree follows junctions in older Pythons). Best effort: what is left is reported."""
+    import stat
+
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return
+    try:
+        if _redirect(info):
+            try:
+                os.unlink(path)
+            except OSError:
+                os.rmdir(path)  # a Windows junction or directory link
+        elif stat.S_ISDIR(info.st_mode):
+            for name in os.listdir(path):
+                _remove_tree(os.path.join(path, name))
+            os.rmdir(path)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _not_plain(root):
+    """Paths under root (root included) that are not an ordinary folder or a regular file with
+    one link: links, junctions, hard links and special files. Links are never followed."""
+    import stat
+
+    found = []
+
+    def walk(path):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return
+        if _redirect(info):
+            found.append(path)
+        elif stat.S_ISDIR(info.st_mode):
+            for name in os.listdir(path):
+                walk(os.path.join(path, name))
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            # st_nlink 0: Windows can't tell (a scanner holds the file). Not a hard link.
+            found.append(path)
+
+    walk(root)
+    return found
+
+
+def _make_plain(path):
+    """A hard-linked file becomes a file of its own: a private copy beside it replaces it.
+    False when that fails (a running engine holds it on Windows, no space): reinstall."""
+    import shutil
+    import tempfile
+
+    copy = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), prefix=".plain-", delete=False) as handle:
+            copy = handle.name
+            with open(path, "rb") as source:
+                shutil.copyfileobj(source, handle)
+        shutil.copystat(path, copy)
+        os.replace(copy, path)
+        copy = None
+        return True
+    except OSError as exc:
+        xbmc.log("Kodi X-Ray: could not copy hard-linked engine file {}: {!r}".format(path, exc), xbmc.LOGWARNING)
+        return False
+    finally:
+        if copy is not None:
+            try:
+                os.unlink(copy)
+            except OSError:
+                pass
+
+
+def _repair_tree(target):
+    """Make the managed engine folder plain (the install lock is held, target is a plain folder).
+    Returns what is left that is not plain: an empty list means clean."""
+    import stat
+
+    live = os.path.join(target, "xray-engine")
+    # Leftovers of an install that stopped: no install runs while the lock is held. An .old
+    # with no live engine was put back by _recover_locked (or could not be: keep it).
+    for leftover in [".staging"] + ([".old"] if _plain_dir(live) else []):
+        _remove_tree(os.path.join(target, leftover))
+    for name in os.listdir(target):
+        if name.startswith(("tmp", ".plain-")) and (name.endswith(".tar.gz") or name.startswith(".plain-")):
+            _remove_tree(os.path.join(target, name))  # a download Kodi was killed in
+    found = _not_plain(target)
+    if not found:
+        return []
+    internal = os.path.join(live, "_internal")
+    changed = False
+    for path in found:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISLNK(info.st_mode) and os.path.dirname(path) == internal and _plain_dir(internal):
+            try:
+                link = os.readlink(path).replace("\\", "/")
+            except OSError:
+                continue
+            if not _library_alias("_internal/" + os.path.basename(path), link):
+                continue
+            real = os.path.join(internal, *link.split("/"))
+            try:
+                plain = stat.S_ISREG(os.lstat(real).st_mode) and _plain_dir(os.path.dirname(real))
+            except OSError:
+                plain = False
+            if plain:  # the library itself stays: only the alias goes
+                try:
+                    os.unlink(path)
+                    changed = True
+                    xbmc.log("Kodi X-Ray: removed engine library link {}".format(os.path.basename(path)),
+                             xbmc.LOGINFO)
+                except OSError:
+                    pass
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1 and not _redirect(info):
+            changed = _make_plain(path) or changed
+    return _not_plain(target) if changed else found
+
+
+_CLEAN = [None]  # the engine folder as last found clean: no second walk until it changes
+
+
+def _clean_key(target):
+    try:
+        live = os.lstat(os.path.join(target, "xray-engine"))
+    except OSError:
+        return None
+    try:
+        internal = os.lstat(os.path.join(target, "xray-engine", "_internal")).st_mtime_ns
+    except OSError:
+        internal = None
+    return (target, installed_version(), live.st_mtime_ns, live.st_ino, internal)
+
+
+def repair_engine():
+    """At service start and before the engine starts: the installed engine folder holds plain
+    files only (whatever the engine mode, version or connection). Returns the paths still not
+    plain, or None when it was not checked (another install holds the folder)."""
+    target = engine_dir()
+    if not os.path.isabs(target):
+        return None  # Kodi gave no profile path: never work in its current folder
+    if not os.path.lexists(target):
+        return []
+    if not _plain_dir(target):
+        # A linked engine folder: never touch what it points to (review, 1.4.2).
+        xbmc.log("Kodi X-Ray: the engine folder is a link, left as it is: {}".format(target), xbmc.LOGWARNING)
+        return [target]
+    key = _clean_key(target)
+    if key is not None and _CLEAN[0] == key:
+        return []
+    lock = _take_install_lock(target)
+    if lock is None:
+        return None
+    try:
+        _recover_locked(target)
+        left = [path for path in _repair_tree(target) if os.path.basename(path) != ".install.lock"]
+    finally:
+        _release_install_lock(lock)
+    if left:
+        xbmc.log("Kodi X-Ray: the engine folder still holds links or special files: {}".format(
+            ", ".join(os.path.relpath(path, target) for path in left[:5])), xbmc.LOGWARNING)
+    else:
+        _CLEAN[0] = _clean_key(target)
+    return left
 
 
 def _ask_restart():
@@ -535,22 +766,68 @@ def latest_release(asset):
     return best[1] if best else None
 
 
-INSTALL_LOCK_STALE = 3600  # seconds without a downloaded chunk: the install that held it is gone
+INSTALL_LOCK_STALE = 3600  # file lock only (no fcntl): seconds without a chunk, the holder is gone
 
 
 def _take_install_lock(target):
-    """The lock file's path, or None while another install runs. A file, not a threading lock:
-    Settings' download runs as a script of its own (another interpreter) next to the service's
-    automatic update (review #8)."""
+    """A held lock on engine/.install.lock, or None while another install holds it. A file, not a
+    threading lock: Settings' download runs as a script of its own (another interpreter) next to
+    the service's automatic update (review #8). 1.4.2: an operating system lock, released by the
+    kernel when Kodi exits or is killed, so a crash no longer blocks repairs and updates for an
+    hour (review). The empty file stays: a plain file, removing it would race another taker."""
     path = os.path.join(target, ".install.lock")
+    if os.name != "nt":
+        try:
+            import fcntl
+        except ImportError:
+            return _take_file_lock(path)
+    try:
+        handle = open(path, "a+b")
+    except OSError:
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _release_install_lock(lock):
+    if isinstance(lock, str):  # the file lock of a Python without fcntl
+        try:
+            os.unlink(lock)
+        except OSError:
+            pass
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    finally:
+        lock.close()
+
+
+def _take_file_lock(path):
+    """The lock of add-ons before 1.4.2: the file exists while held, stale after an hour."""
     for _ in range(2):
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(path) < INSTALL_LOCK_STALE:
+                if os.path.getsize(path) and time.time() - os.path.getmtime(path) < INSTALL_LOCK_STALE:
                     return None
-                os.unlink(path)  # left by an install that stopped (Kodi was killed)
+                os.unlink(path)  # left by an install that stopped, or an empty kernel-lock file
             except OSError:
                 return None
             continue
@@ -560,6 +837,15 @@ def _take_install_lock(target):
         os.close(handle)
         return path
     return None
+
+
+def _touch_lock(lock):
+    """Downloading: a file lock stays fresh (a kernel lock needs nothing)."""
+    if isinstance(lock, str):
+        try:
+            os.utime(lock)
+        except OSError:
+            pass
 
 
 def download_engine(progress=None, force=False, before_swap=None):
@@ -572,16 +858,16 @@ def download_engine(progress=None, force=False, before_swap=None):
         return _download_engine(progress, force, None, before_swap)
     target = engine_dir()
     os.makedirs(target, exist_ok=True)
+    if not _plain_dir(target):
+        return "error", "The face engine folder is a link. X-Ray only installs into a normal folder."
     lock = _take_install_lock(target)
     if lock is None:
         return "busy", "The face engine is already being downloaded."
     try:
         return _download_engine(progress, force, lock, before_swap)
     finally:
-        try:
-            os.unlink(lock)
-        except OSError:
-            pass
+        _CLEAN[0] = None
+        _release_install_lock(lock)
 
 
 def _download_engine(progress, force, lock, before_swap=None):
@@ -602,7 +888,7 @@ def _download_engine(progress, force, lock, before_swap=None):
         return "error", "No engine build for this device yet. Choose External engine (your home server)."
     target = engine_dir()
     os.makedirs(target, exist_ok=True)
-    recover_engine()
+    _recover_locked(target)
     tmp = None
     staging = os.path.join(target, ".staging")
     try:
@@ -614,10 +900,16 @@ def _download_engine(progress, force, lock, before_swap=None):
         # 1.2.1: a platform archive may lag a release, especially on local test builds.
         offered = int(tag.split("engine-v", 1)[1])
         installed = engine_version_number()
-        if installed > offered and not force:
-            return "current", "Keeping the newer installed face engine ({}).".format(current)
-        if installed == offered and not force and os.path.isfile(default_engine_path()):
-            return "current", "The face engine is up to date ({}).".format(tag)
+        # A version number alone does not prove a clean installation (profile backups, 1.4.2):
+        # repair first. Only what the swap replaces (xray-engine) decides a reinstall; a stray
+        # entry beside it is reported, never downloaded for again and again (review).
+        live = os.path.join(target, "xray-engine")
+        if not force and os.path.isfile(default_engine_path()) and installed >= offered:
+            inside = [path for path in _repair_tree(target) if path == live or path.startswith(live + os.sep)]
+            if installed > offered:
+                return "current", "Keeping the newer installed face engine ({}).".format(current)
+            if not inside:
+                return "current", "The face engine is up to date ({}).".format(tag)
         with urllib.request.urlopen(sha_url, timeout=30) as response:
             expected = response.read().decode("utf-8").split()[0].lower()
         digest = hashlib.sha256()
@@ -635,11 +927,7 @@ def _download_engine(progress, force, lock, before_swap=None):
                         break
                     tmp.write(chunk)
                     digest.update(chunk)
-                    if lock:
-                        try:
-                            os.utime(lock)  # alive: never taken for a stale lock
-                        except OSError:
-                            pass
+                    _touch_lock(lock)  # alive: never taken for a stale lock
                     done += len(chunk)
                     # Asked on every chunk, also when the size is unknown (no Content-Length).
                     # 1.2.1 (owner): network bytes are only the first part of installation.
@@ -654,26 +942,32 @@ def _download_engine(progress, force, lock, before_swap=None):
         checkpoint(76)
         if digest.hexdigest() != expected:
             raise RuntimeError("checksum mismatch")
-        shutil.rmtree(staging, ignore_errors=True)
+        _remove_tree(staging)
         os.makedirs(staging)
         with tarfile.open(tmp.name) as archive:
+            import posixpath
+
             members = archive.getmembers()
+            regular = {posixpath.normpath(member.name) for member in members if member.isfile()}
             for member in members:
                 # Also the Windows forms (C:, \\, \): Kodi's Python can predate tarfile's filters.
                 if _unsafe_name(member.name) or (member.issym() and ("\\" in member.linkname
                                                                      or ":" in member.linkname)):
                     raise RuntimeError("unsafe archive")
                 if member.issym():
-                    # PyInstaller links bundled libraries (lib.so -> pkg.libs/lib.so): allowed
-                    # only as relative links that stay inside the engine folder.
-                    import posixpath
-
-                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))
+                    # Engines up to v26: PyInstaller's library alias _internal/lib.so ->
+                    # pkg.libs/lib.so is left out (profile backups). Any other link is refused.
+                    name = posixpath.normpath(member.name)
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
                     if member.linkname.startswith("/") or not resolved.startswith("xray-engine/"):
                         raise RuntimeError("unsafe archive (a link points outside the engine)")
+                    if (posixpath.dirname(name) != "xray-engine/_internal" or resolved not in regular
+                            or not _library_alias(name, member.linkname)):
+                        raise RuntimeError("unsafe archive (a link that is not a library alias)")
                     continue
                 if member.islnk() or not (member.isfile() or member.isdir()):
                     raise RuntimeError("unsafe archive (hard links or special files)")
+            members = [member for member in members if not member.issym()]
             # Keep extractall's directory and link handling. Count bytes only after
             # tarfile has actually extracted the preceding member.
             def unpacking():
@@ -692,6 +986,8 @@ def _download_engine(progress, force, lock, before_swap=None):
         binary = os.path.join(new, os.path.basename(default_engine_path()))
         if os.path.islink(new) or os.path.islink(binary) or not os.path.isfile(binary) or not os.path.getsize(binary):
             raise RuntimeError("the archive has no usable face engine for this device")
+        if _not_plain(new):
+            raise RuntimeError("unsafe archive (links or special files)")
         # Only now, with the new build unpacked and checked: Windows can't swap the folder of a
         # running engine. The service starts one again at once, the new one or (the swap failed)
         # the old one: on Windows there is no engine until then.
@@ -705,8 +1001,11 @@ def _download_engine(progress, force, lock, before_swap=None):
             if ended:
                 _ask_restart()
             raise
-        with open(os.path.join(target, "version.txt"), "w", encoding="utf-8") as handle:
+        # Written beside it and renamed: a linked version.txt is replaced, never written through.
+        with tempfile.NamedTemporaryFile("w", dir=target, prefix=".plain-", suffix=".txt", delete=False,
+                                         encoding="utf-8") as handle:
             handle.write(tag)
+        os.replace(handle.name, os.path.join(target, "version.txt"))
         if ended:
             _ask_restart()
         if current and current != tag:
@@ -724,7 +1023,7 @@ def _download_engine(progress, force, lock, before_swap=None):
     except Exception as exc:
         return "error", "Engine download failed: {}".format(exc)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        _remove_tree(staging)
         try:
             if tmp is not None:
                 os.unlink(tmp.name)

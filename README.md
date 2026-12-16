@@ -145,7 +145,7 @@ The panel opens at the bottom and moves to the top when that covers fewer faces.
 
 | Tab | What you can change |
 |---|---|
-| **Setup** | Where faces are checked (internal or external engine), TMDb key, server address and token, engine updates, cache size, clear saved data |
+| **Setup** | Where faces are checked (internal or external engine), TMDb key, saved servers, engine updates, cache size, clear saved data |
 | **Playback** | Picture source, X-Ray button, Show X-Ray when I pause, panel style and match score buttons, shortcut labels, what OK opens on a person (X-Ray Info or a person page) |
 | **Panel** | Style, opacity, colours, character names, photos, director and writers, match score, face outlines |
 
@@ -166,13 +166,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.4.1** | Through the Kodi X-Ray Repository |
-| Face engine and Docker image | **26** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Kodi add-on | **1.4.2** | Through the Kodi X-Ray Repository |
+| Face engine and Docker image | **27** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
 | Windows server | **17** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.4.1** · Open the Web UI from the QR code in Kodi. Save, name and switch between External engines without leaving the add-on. On Windows, one Kodi X-Ray Server app replaces the old shortcuts.
+**1.4.2** · Kodi profile backups and system updates work with the Internal engine installed. X-Ray removes the library links that some backup tools refuse, without downloading the engine again.
 
 If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place. [Full changelog](CHANGELOG.md).
 

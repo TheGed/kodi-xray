@@ -4,13 +4,15 @@
 # carry a full FFmpeg.
 # Built on Debian bookworm (glibc 2.36), so it runs on newer glibc systems
 # such as LibreELEC 12/13 and current desktop Linux.
+# Owner 2026-12-16 (profile backups): plain files only. PyInstaller's library aliases are
+# removed and the archive is checked, so a Kodi profile backup or OTA never meets a link.
 FROM python:3.12-slim-bookworm AS build
 ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY backend ./backend
 COPY infra/deps ./infra/deps
-COPY infra/engine/entry.py infra/engine/check_libs.py ./
+COPY infra/engine/entry.py infra/engine/check_libs.py infra/engine/plain_files.py ./
 RUN apt-get update && apt-get install -y --no-install-recommends binutils && rm -rf /var/lib/apt/lists/* \
  && python -I infra/deps/install_wheels.py \
  && pip install . pyinstaller==6.*
@@ -34,8 +36,10 @@ RUN pyinstaller --noconfirm --clean --onedir --name xray-engine \
       --add-data /src/models:models \
       --collect-submodules xray --collect-submodules uvicorn --collect-submodules av \
       --exclude-module tkinter entry.py \
+ && python -I plain_files.py --fix dist/xray-engine \
  && python -I check_libs.py dist/xray-engine \
- && tar -C dist -czf /xray-engine-linux-$(uname -m).tar.gz xray-engine
+ && tar -C dist -czf /xray-engine-linux-$(uname -m).tar.gz xray-engine \
+ && python -I plain_files.py --archive /xray-engine-linux-$(uname -m).tar.gz
 
 FROM scratch
 COPY --from=build /xray-engine-linux-*.tar.gz /

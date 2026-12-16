@@ -664,8 +664,9 @@ def test_archive_with_a_link_out_of_the_engine_is_refused(download, target):
     assert (download["live"] / "xray-engine").read_text() == "old"
 
 
-def test_archive_with_pyinstaller_library_links_installs(download):
-    """The real engine build links _internal/lib.so to pkg.libs/lib.so (engine-v6 has 17)."""
+def test_archive_with_pyinstaller_library_links_installs_without_them(download):
+    """Engines up to v26 alias _internal/lib.so to pkg.libs/lib.so. The library is installed,
+    the alias never reaches the profile (profile backups, owner 2026-12-16)."""
     link = tarfile.TarInfo("xray-engine/_internal/libz.so")
     link.type, link.linkname = tarfile.SYMTYPE, "numpy.libs/libz.so"
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new"),
@@ -673,7 +674,264 @@ def test_archive_with_pyinstaller_library_links_installs(download):
     state, message = download["engine"].download_engine(force=True)
     assert state == "installed", message
     assert (download["live"] / "xray-engine").read_bytes() == b"new"
-    assert (download["live"] / "_internal" / "libz.so").read_bytes() == b"lib"
+    assert (download["live"] / "_internal" / "numpy.libs" / "libz.so").read_bytes() == b"lib"
+    assert not os.path.lexists(str(download["live"] / "_internal" / "libz.so"))
+    assert download["engine"]._not_plain(str(download["live"].parent)) == []
+
+
+@pytest.mark.parametrize("name,target", [
+    ("xray-engine/_internal/libz.so", "numpy/libz.so"),           # not a .libs folder
+    ("xray-engine/_internal/libz.so", "numpy.libs/other.so"),     # another name
+    ("xray-engine/_internal/libz.so", "numpy.libs/libz.so"),      # target missing from the archive
+    ("xray-engine/_internal/av/libz.so", "numpy.libs/libz.so"),   # not at the top of _internal
+    ("xray-engine/_internal/libz.so", "numpy.libs"),              # a folder alias
+])
+def test_archive_with_other_links_is_refused(download, name, target):
+    link = tarfile.TarInfo(name)
+    link.type, link.linkname = tarfile.SYMTYPE, target
+    members = [file_member("xray-engine/xray-engine", b"new"), (link, None)]
+    if target != "numpy.libs/libz.so" or name.endswith("av/libz.so"):
+        members.append(file_member("xray-engine/_internal/numpy.libs/libz.so", b"lib"))
+    download["archive"] = make_tar(members)
+    state, message = download["engine"].download_engine(force=True)
+    assert state == "error" and "unsafe archive" in message
+    assert (download["live"] / "xray-engine").read_text() == "old"
+
+
+needs_symlinks = pytest.mark.skipif(os.name == "nt", reason="symlinks need admin rights on Windows")
+
+
+def v26_tree(live):
+    """An installed engine-v26 on Linux: 8 aliases in _internal (profile backup incident)."""
+    internal = live / "_internal"
+    for folder, names in (("av.libs", ["libavcodec-1.so.63", "libavutil-2.so.61"]),
+                          ("numpy.libs", ["libscipy_openblas64_-3.so"])):
+        (internal / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (internal / folder / name).write_bytes(b"lib")
+            os.symlink(folder + "/" + name, str(internal / name))
+
+
+@needs_symlinks
+def test_installed_v26_loses_its_library_links_and_keeps_the_libraries(download):
+    engine, live = download["engine"], download["live"]
+    v26_tree(live)
+    assert len(engine._not_plain(str(live.parent))) == 3
+    assert engine.repair_engine() == []
+    internal = live / "_internal"
+    assert sorted(os.listdir(str(internal))) == ["av.libs", "numpy.libs"]
+    assert (internal / "av.libs" / "libavcodec-1.so.63").read_bytes() == b"lib"
+    assert (live / "xray-engine").read_text() == "old"
+    assert engine._not_plain(str(live.parent)) == []  # the kept lock file is an empty plain file
+
+
+@needs_symlinks
+def test_repair_never_touches_a_link_it_does_not_know(download, tmp_path):
+    engine, live = download["engine"], download["live"]
+    outside = tmp_path / "user-file"
+    outside.write_text("mine")
+    (live / "_internal").mkdir()
+    os.symlink(str(outside), str(live / "_internal" / "libz.so"))   # not a pkg.libs alias
+    os.symlink("missing.libs/libq.so", str(live / "_internal" / "libq.so"))  # target gone
+    left = engine.repair_engine()
+    assert sorted(os.path.basename(path) for path in left) == ["libq.so", "libz.so"]
+    assert outside.read_text() == "mine"
+
+
+def test_hard_linked_engine_file_becomes_a_file_of_its_own(download, tmp_path):
+    engine, live = download["engine"], download["live"]
+    other = tmp_path / "elsewhere"
+    os.link(str(live / "xray-engine"), str(other))
+    assert engine.repair_engine() == []
+    assert os.stat(str(live / "xray-engine")).st_nlink == 1
+    assert (live / "xray-engine").read_text() == "old" and other.read_text() == "old"
+
+
+def test_repair_clears_install_leftovers_but_waits_for_a_running_install(download):
+    engine, live = download["engine"], download["live"]
+    target = live.parent
+    (target / ".staging" / "xray-engine").mkdir(parents=True)
+    (target / ".old").mkdir()
+    (target / "tmpabc.tar.gz").write_bytes(b"partial")
+    held = engine._take_install_lock(str(target))  # another interpreter is installing
+    assert engine.repair_engine() is None
+    assert (target / ".staging").exists() and (target / "tmpabc.tar.gz").exists()
+    engine._release_install_lock(held)
+    assert engine.repair_engine() == []
+    assert sorted(os.listdir(str(target))) == [".install.lock", "xray-engine"]  # an empty plain file
+
+
+def test_half_done_update_is_recovered_while_a_download_is_flagged(download, monkeypatch):
+    """Review 1.4.2 #4: every real download sets XRay.Downloading first, and recover_engine
+    returned at once: a failed download left only .old. Under the install lock it recovers."""
+    class Busy:
+        def __init__(self, *_):
+            pass
+
+        def getProperty(self, key):
+            return "true" if key == "XRay.Downloading" else ""
+
+    monkeypatch.setattr(sys.modules["xbmcgui"], "Window", Busy)
+    live = download["live"]
+    os.rename(live, live.parent / ".old")
+    download["archive"] = make_tar([file_member("other/x")])
+    assert download["engine"].download_engine(force=True)[0] == "error"
+    assert (live / "xray-engine").read_text() == "old"
+    assert not (live.parent / ".old").exists()
+
+
+def test_a_failed_swap_never_loses_the_only_engine(download, monkeypatch):
+    engine, live = download["engine"], download["live"]
+    os.rename(live, live.parent / ".old")
+    real = os.rename
+
+    def rename(src, dst):
+        if src.endswith(os.path.join(".staging", "xray-engine")):
+            raise OSError("busy")
+        return real(src, dst)
+
+    monkeypatch.setattr(engine, "_recover_locked", lambda _target: None)  # as if recovery missed it
+    monkeypatch.setattr(engine.os, "rename", rename)
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert engine.download_engine(force=True)[0] == "error"
+    assert (live / "xray-engine").read_text() == "old"
+
+
+def test_hard_link_that_cannot_be_replaced_is_reported_and_reinstalled(download, monkeypatch, tmp_path):
+    """Review 1.4.2 #2: Windows refuses to replace a file a running engine holds. No .plain-*
+    copy is left, the rest of the repair goes on and the same version is installed again."""
+    engine, live = download["engine"], download["live"]
+    (live.parent / "version.txt").write_text("engine-v9")
+    os.link(str(live / "xray-engine"), str(tmp_path / "elsewhere"))
+    real = os.replace
+
+    def replace(src, dst):
+        if dst == str(live / "xray-engine"):
+            raise PermissionError("in use")
+        return real(src, dst)
+
+    monkeypatch.setattr(engine.os, "replace", replace)
+    left = engine.repair_engine()
+    assert left == [str(live / "xray-engine")]
+    assert not [name for name in os.listdir(str(live)) if name.startswith(".plain-")]
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert engine.download_engine()[0] == "installed"  # still held: a clean reinstall, no error
+    assert (live / "xray-engine").read_bytes() == b"new"
+    assert (tmp_path / "elsewhere").read_text() == "old"
+
+
+class FakeStat:
+    def __init__(self, mode, nlink=1, attributes=0, tag=0):
+        self.st_mode, self.st_nlink = mode, nlink
+        self.st_file_attributes, self.st_reparse_tag = attributes, tag
+
+
+@pytest.mark.parametrize("info,linked", [
+    (FakeStat(0o100644, attributes=0x400, tag=0x80000017), False),  # WOF compressed file
+    (FakeStat(0o100644, attributes=0x400, tag=0x9000601A), False),  # cloud file (OneDrive)
+    (FakeStat(0o100644, nlink=0), False),                            # Windows could not tell
+    (FakeStat(0o040755, attributes=0x400, tag=0xA0000003), True),   # junction
+    (FakeStat(0o100644, attributes=0x400, tag=0xA000000C), True),   # file symlink
+    (FakeStat(0o120777), True),                                      # posix symlink
+])
+def test_only_real_links_count_as_links(download, monkeypatch, tmp_path, info, linked):
+    """Review 1.4.2 #5: compressed or cloud files and an unknown link count never failed an install."""
+    engine = download["engine"]
+    path = tmp_path / "probe"
+    path.write_text("x")
+    real = os.lstat
+    monkeypatch.setattr(engine.os, "lstat", lambda p: info if str(p) == str(path) else real(p))
+    assert engine._not_plain(str(path)) == ([str(path)] if linked else [])
+
+
+def test_newer_engine_is_kept_only_while_it_is_there(download):
+    """Review 1.4.2 #6: "Keeping the newer installed face engine" with no engine at all."""
+    engine, live = download["engine"], download["live"]
+    (live.parent / "version.txt").write_text("engine-v20")
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"older")])
+    os.unlink(str(live / "xray-engine"))
+    assert engine.download_engine()[0] == "installed"
+    assert (live / "xray-engine").read_bytes() == b"older"
+
+
+def test_a_linked_version_file_is_replaced_never_written_through(download, tmp_path):
+    engine, live = download["engine"], download["live"]
+    outside = tmp_path / "outside.txt"
+    outside.write_text("mine")
+    os.link(str(outside), str(live.parent / "version.txt"))
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert engine.download_engine(force=True)[0] == "installed"
+    assert outside.read_text() == "mine"
+    assert (live.parent / "version.txt").read_text() == "engine-v9"
+    assert os.stat(str(live.parent / "version.txt")).st_nlink == 1
+
+
+def test_a_clean_engine_is_walked_once_until_it_changes(download, monkeypatch):
+    """Review 1.4.2 #8: service start and every engine start walked the whole engine again."""
+    engine, live = download["engine"], download["live"]
+    walks = []
+    real = engine._not_plain
+    monkeypatch.setattr(engine, "_not_plain", lambda root: walks.append(root) or real(root))
+    engine._CLEAN[0] = None
+    assert engine.repair_engine() == []
+    assert engine.repair_engine() == []
+    assert len(walks) == 1
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    assert engine.download_engine(force=True)[0] == "installed"
+    walks.clear()
+    assert engine.repair_engine() == []
+    assert len(walks) == 1
+
+
+def test_a_relative_profile_path_is_never_repaired(download, monkeypatch):
+    engine = download["engine"]
+    monkeypatch.setattr(engine, "engine_dir", lambda: "engine")
+    assert engine.repair_engine() is None
+
+
+@needs_symlinks
+def test_a_linked_engine_folder_is_left_alone(download, tmp_path):
+    """Review 1.4.2 #1: nothing behind a linked engine folder is cleaned or deleted."""
+    engine, live = download["engine"], download["live"]
+    target = live.parent
+    outside = tmp_path / "outside"
+    os.rename(str(target), str(outside))
+    (outside / ".staging").mkdir()
+    (outside / "tmp1.tar.gz").write_bytes(b"x")
+    os.symlink(str(outside), str(target))
+    assert engine.repair_engine() == [str(target)]
+    assert (outside / ".staging").exists() and (outside / "tmp1.tar.gz").exists()
+    assert not (outside / ".install.lock").exists()
+    assert engine.download_engine(force=True)[0] == "error"
+
+
+@needs_symlinks
+def test_leftovers_are_removed_without_following_links(download, tmp_path):
+    engine, live = download["engine"], download["live"]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("mine")
+    (live.parent / ".old").mkdir()
+    os.symlink(str(outside), str(live.parent / ".old" / "inner"))
+    os.symlink(str(outside), str(live.parent / ".staging"))
+    assert engine.repair_engine() == []
+    assert (outside / "keep").read_text() == "mine"
+    assert not os.path.lexists(str(live.parent / ".staging"))
+
+
+@needs_symlinks
+def test_same_version_engine_is_current_only_once_it_is_plain(download):
+    engine, live = download["engine"], download["live"]
+    (live.parent / "version.txt").write_text("engine-v9")
+    download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
+    v26_tree(live)
+    assert engine.download_engine()[0] == "current"  # the aliases went, nothing downloaded
+    assert (live / "xray-engine").read_text() == "old"
+    assert engine._not_plain(str(live.parent)) == []
+    os.symlink("/etc/passwd", str(live / "_internal" / "libx.so"))
+    assert engine.download_engine()[0] == "installed"  # an unknown link: a clean reinstall
+    assert (live / "xray-engine").read_text() == "new"
+    assert engine._not_plain(str(live.parent)) == []
 
 
 def test_failed_rename_rolls_the_old_engine_back(download, monkeypatch):
@@ -2491,7 +2749,8 @@ def test_engine_install_is_refused_when_space_is_short(download, monkeypatch):
     assert state == "error" and message.startswith("Not enough free space for the face engine")
     assert "200 MB is free" in message
     assert (download["live"] / "xray-engine").read_text() == "old"  # the old engine stays
-    assert [p.name for p in download["live"].parent.iterdir()] == ["xray-engine"]  # no download left behind
+    # No download left behind. The empty lock file stays (1.4.2: a kernel lock, plain file).
+    assert sorted(p.name for p in download["live"].parent.iterdir()) == [".install.lock", "xray-engine"]
 
 
 def test_engine_install_goes_ahead_with_room(download, monkeypatch):
@@ -3015,25 +3274,43 @@ def test_a_second_install_never_touches_the_first_ones_staging(download, monkeyp
     staging = tmp_path / "engine" / ".staging"
     staging.mkdir()
     (staging / "half-unpacked").write_text("the first install's")
-    (tmp_path / "engine" / ".install.lock").write_text("1234")  # the first install holds it
+    held = engine._take_install_lock(str(tmp_path / "engine"))  # the first install holds it
     assert engine.download_engine(force=True)[0] == "busy"
     assert (staging / "half-unpacked").exists()
     assert (tmp_path / "engine" / "xray-engine" / "xray-engine").read_text() == "old"
-    (tmp_path / "engine" / ".install.lock").unlink()
-    import shutil
-    shutil.rmtree(staging)
+    engine._release_install_lock(held)
     assert engine.download_engine(force=True)[0] == "installed"
-    assert not (tmp_path / "engine" / ".install.lock").exists()  # given back
+    assert not staging.exists()
+    again = engine._take_install_lock(str(tmp_path / "engine"))  # given back
+    assert again is not None
+    engine._release_install_lock(again)
 
 
-def test_a_lock_left_by_a_killed_kodi_does_not_block_for_ever(download, monkeypatch, tmp_path):
+def test_a_lock_left_by_a_killed_kodi_never_blocks(download, monkeypatch, tmp_path):
+    """1.4.2 (review): a kernel lock dies with Kodi. A fresh lock file of a killed install, or of
+    an add-on before 1.4.2, blocks neither the repair nor the next install."""
     engine = download["engine"]
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
     lock = tmp_path / "engine" / ".install.lock"
     lock.write_text("1234")
+    (tmp_path / "engine" / ".staging").mkdir()
+    assert engine.repair_engine() == []
+    assert not (tmp_path / "engine" / ".staging").exists()
+    assert engine.download_engine(force=True)[0] == "installed"
+
+
+def test_without_fcntl_the_file_lock_still_goes_stale(download, monkeypatch, tmp_path):
+    engine = download["engine"]
+    lock = str(tmp_path / "engine" / ".install.lock")
+    with open(lock, "w") as handle:
+        handle.write("1234")
+    assert engine._take_file_lock(lock) is None  # held by a live install
     old = time.time() - engine.INSTALL_LOCK_STALE - 5
     os.utime(lock, (old, old))
-    assert engine.download_engine(force=True)[0] == "installed"
+    taken = engine._take_file_lock(lock)
+    assert taken == lock
+    engine._release_install_lock(taken)
+    assert not os.path.exists(lock)
 
 
 def test_the_busy_install_leaves_the_running_ones_downloading_flag(dialogs, controller, monkeypatch):
