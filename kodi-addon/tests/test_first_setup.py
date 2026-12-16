@@ -301,7 +301,7 @@ def test_settings_manage_saved_servers(native, setup, snapshot, monkeypatch, tmp
 
     monkeypatch.setattr(wizard.xbmcgui.Dialog, "input", rename, raising=False)
     setting = ElementTree.parse(ADDON / "resources/settings.xml").find(".//setting[@id='manage_servers']")
-    assert setting.findtext("data") == "RunScript(script.kodi.xray,manage_servers)"
+    assert setting.findtext("data") == "SetProperty(XRay.OpenServers,true,home)"  # 1.4.3.1
     assert setting.findtext("control/close") == "true"
     monkeypatch.setattr(sys, "argv", [str(ADDON / "default.py"), "manage_servers"])
     runpy.run_path(sys.argv[0], run_name="__main__")
@@ -572,3 +572,4 @@ def test_unclaimable_new_server_names_windows_and_docker(native, monkeypatch, tm
     assert hooks.authorize_server("https://server.invalid:8787") is False
     assert shown == [("Server Setup", "Finish setup in Kodi X-Ray Server on Windows, "
                                       "or restart the Docker container to reopen setup.")]
+

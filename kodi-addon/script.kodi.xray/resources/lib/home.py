@@ -194,9 +194,28 @@ def finish_setup(addon, step):
         _open_settings(addon)
 
 
+SERVERS_REQUEST = "XRay.OpenServers"
+
+
+def take_servers_request():
+    """Settings > Manage servers leaves this request when it closes Settings (1.4.3.1)."""
+    window = xbmcgui.Window(10000)
+    if window.getProperty(SERVERS_REQUEST) != "true":
+        return False
+    window.clearProperty(SERVERS_REQUEST)
+    return True
+
+
 def _open_settings(addon):
     previous = checks.credentials(addon)
     addon.openSettings()
+    if take_servers_request():
+        # 1.4.3.1 (owner, CB1): Manage servers opened as a second script while this start page came
+        # back, and its list stayed behind it holding Kodi's focus. Open it here, then come back.
+        from .first_setup import show_servers
+
+        show_servers()
+        return
     if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
         wait_for_engine_download()  # its dialog first: this list never comes back over it
         return

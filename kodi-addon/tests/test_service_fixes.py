@@ -4140,3 +4140,49 @@ def test_diagnostics_and_version_summary_report_external_when_internal_cannot_ru
     assert "External engine 22" in rendered[-1] and "Internal engine" not in rendered[-1]
     monkeypatch.setattr(home, "internal_usable", lambda *_: True)
     assert home.effective_mode(addon) == "internal"
+
+
+# -- 1.4.3.1 (owner, CB1): Manage servers from Settings opens once, in order ----------------------
+
+def test_manage_servers_from_the_start_page_opens_after_settings_close(kodi, monkeypatch):
+    """Settings > Manage servers started a second script while the start page came back: the
+    server list stayed behind it and Where faces are checked could not be chosen."""
+    import resources.lib.home as home
+    import resources.lib.first_setup as wizard
+    window = home.xbmcgui.Window(10000)
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: window)  # one Home window, as in Kodi
+    opened = []
+
+    def open_settings(_self):
+        window.setProperty("XRay.OpenServers", "true")  # what the action leaves when Settings closes
+
+    monkeypatch.setattr(home.xbmcaddon.Addon, "openSettings", open_settings, raising=False)
+    monkeypatch.setattr(wizard, "show_servers", lambda: opened.append(window.getProperty("XRay.OpenServers")))
+    home._open_settings(home.xbmcaddon.Addon())
+    assert opened == [""]  # once, after the request was taken
+    assert not window.getProperty("XRay.OpenServers")
+
+
+@pytest.mark.parametrize("home_open", [False, True])
+def test_service_opens_manage_servers_only_when_no_start_page_waits(service, kodi, monkeypatch, tmp_path, home_open):
+    import resources.lib.controller as controller
+    import resources.lib.first_run as first_run
+    from contextlib import contextmanager
+    ran = []
+    monkeypatch.setattr(controller.xbmc, "executebuiltin", lambda command: ran.append(command))
+
+    @contextmanager
+    def lock():
+        yield not home_open
+
+    monkeypatch.setattr(first_run, "native_setup_lock", lock)
+    controller.HOME.setProperty("XRay.OpenServers", "true")
+    service._servers_request_tick()
+    if home_open:
+        assert ran == [] and controller.HOME.getProperty("XRay.OpenServers") == "true"
+        controller.HOME.clearProperty("XRay.OpenServers")
+    else:
+        assert ran == ["RunScript(script.kodi.xray,manage_servers)"]
+        assert not controller.HOME.getProperty("XRay.OpenServers")
+        service._servers_request_tick()
+        assert len(ran) == 1

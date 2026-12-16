@@ -4,6 +4,11 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.3.1
+
+- Manage servers in Settings opens once and closes cleanly. Its list no longer stays behind the
+  start page, and Where faces are checked can be changed afterwards.
+
 ## Add-on 1.4.3, Web UI 1.0.2
 
 The Web UI goes back where you came from and switches engines without repeating First Setup.

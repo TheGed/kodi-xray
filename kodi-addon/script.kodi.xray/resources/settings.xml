@@ -15,7 +15,9 @@
              group that was empty when the dialog opened (seen on Windows, 2026-12-12). -->
         <setting id="manage_servers" type="action" label="32176">
           <level>0</level>
-          <data>RunScript(script.kodi.xray,manage_servers)</data>
+          <!-- 1.4.3.1: a request, not a second script. The start page (when it opened Settings) or the
+               service opens Manage servers once Settings has closed, never both at once. -->
+          <data>SetProperty(XRay.OpenServers,true,home)</data>
           <constraints><allowempty>true</allowempty></constraints>
           <control type="button" format="action"><close>true</close></control>
         </setting>

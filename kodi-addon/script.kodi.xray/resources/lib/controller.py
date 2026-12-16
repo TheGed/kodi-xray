@@ -1142,7 +1142,20 @@ class Controller:
     GROUP_SECONDS = 0.2
     MAX_MATCHES = 3  # first answer, optional intermediate batch and a final pass
 
+    def _servers_request_tick(self):
+        """Settings opened from Kodi's add-on screen: nothing else waits for it, so the service opens
+        Manage servers. When the start page opened Settings it holds the native lock and opens it."""
+        if HOME.getProperty("XRay.OpenServers") != "true":
+            return
+        from .first_run import native_setup_lock
+
+        with native_setup_lock() as free:
+            if free and HOME.getProperty("XRay.OpenServers") == "true":
+                HOME.clearProperty("XRay.OpenServers")
+                xbmc.executebuiltin("RunScript(script.kodi.xray,manage_servers)")
+
     def tick(self):
+        self._servers_request_tick()
         if HOME.getProperty("XRay.WebStart"):
             HOME.clearProperty("XRay.WebStart")
             if not getattr(self, "_web_active", False):
