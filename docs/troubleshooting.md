@@ -54,7 +54,7 @@ when available. In 1.0.7 the panel closes after about four seconds, or ten for a
 longer message or one with advice. Press Back to close it sooner. Problems that
 occur while the panel is closed appear in a band above it on the next press.
 Examples include an unreachable server at playback start, a stopped engine, and
-“No face engine for this device.” The start page (open **Kodi X-Ray** from the
+“No Internal engine for this device.” The start page (open **Kodi X-Ray** from the
 add-on list) re-runs the checks and shows the next step.
 
 - **Can't reach your X-Ray server. Check the server address.** Nothing answered
@@ -80,31 +80,31 @@ add-on list) re-runs the checks and shows the next step.
   removed in a [GitHub issue](https://github.com/TheGed/kodi-xray/issues).
 - **Couldn't capture the frame.** Kodi gave X-Ray no picture. Pause on the video
   and try again, or use *Picture source: Video file*.
-- **The face engine couldn't read the video from Kodi.** With *Picture source:
+- **The engine couldn't read the video from Kodi.** With *Picture source:
   Video file* the engine reads the video from Kodi over the home network. A firewall
   on the Kodi device can block that (on Windows, allow Kodi on private networks); so
   can a disc image (ISO) or a stream Kodi can't seek in, such as Live TV or an
   adaptive (HLS/DASH) stream. Use Screen capture for those. Add-on streams that play a file
   from a web link work; a 4K frame takes about 5–8 s.
-- **Picture source Video file needs a newer X-Ray server / face engine.** For
-  the local engine, use **Settings → Setup → Download or update face engine**.
+- **Picture source Video file needs a newer X-Ray server / Internal engine.** For
+  the local engine, use **Settings → Setup → Download or update Internal engine**.
   On Docker, run `docker compose pull` and then `docker compose up -d`. On
   Windows, open **Kodi X-Ray Server → Updates → Check for Updates**.
   You can also use Screen capture.
-- **No face engine for this device…** No engine build exists for this
+- **No Internal engine for this device…** No engine build exists for this
   platform (builds exist for Linux and Windows on x86-64, and for Linux on
   64-bit ARM; not for 32-bit ARM such as CoreELEC Amlogic-ng). Set *Where faces are checked* to
   *External engine (your home server)* and use an X-Ray server ([install](install.md)).
-- **Face engine didn't start.** Open the add-on and run *Download or update face
+- **Internal engine didn't start.** Open the add-on and run *Download or update Internal
   engine*, then try again. The reason is in `engine.log` in the add-on data
   folder: `userdata/addon_data/script.kodi.xray/engine.log`. Port 8789 in use
   by another program is fixed with *Local engine port* (advanced).
 - **No one recognised.** No face in the paused frame matched the cast. Pause on
   a clearer, larger face; faces under about 28 px are not detected. **All Cast**
   on the panel still lists everyone.
-- **Not enough free space for the face engine…** The engine needs room for the
+- **Not enough free space for the Internal engine…** The engine needs room for the
   download, the unpacked engine and 300 MB left over (the message gives both
-  figures). Free some space and run *Download or update face engine* again; the
+  figures). Free some space and run *Download or update Internal engine* again; the
   old engine keeps working meanwhile.
 - **Under 300 MB free: X-Ray is clearing its oldest saved photos to make room.** The
   device is nearly full. Everything X-Ray saves is a cache, so it keeps working: the

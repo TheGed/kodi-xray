@@ -44,6 +44,8 @@ def parse_schema(path):
                 "min": int(element.findtext("./constraints/minimum", "0")),
                 "max": int(element.findtext("./constraints/maximum", "2147483647")),
                 "step": int(element.findtext("./constraints/step", "1")),
+                # 1.4.3 (review D-15): Kodi's Advanced settings level, shown as such in the Web UI.
+                "advanced": int(element.findtext("level", "0")) >= 2,
             }
     return fields
 

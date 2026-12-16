@@ -4,6 +4,20 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.3, Web UI 1.0.2
+
+The Web UI goes back where you came from and switches engines without repeating First Setup.
+
+- Every page has a Back button, and your phone’s or browser’s back gesture returns to the
+  page you came from, on the same tab.
+- Change a saved server’s TMDb key from External engines with that server’s password. The
+  engine this device uses stays as it is.
+- Switching to an Internal engine that is already installed and has a TMDb key takes one
+  confirmation and returns to the start page. Only a missing step is asked for.
+- Linking a server that wakes up slowly no longer times out, and engine update controls
+  appear only in the Updates tab.
+- Settings and messages call the engine on this device the Internal engine, as First Setup does.
+
 ## Add-on 1.4.2, engine 27
 
 Kodi profile backups and system updates work with the Internal engine installed.

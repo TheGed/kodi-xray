@@ -484,3 +484,91 @@ def test_tmdb_validation_does_not_follow_redirects(native, monkeypatch, token, p
     monkeypatch.setattr(wizard.http.client, "HTTPSConnection", Request)
     assert wizard._tmdb_status(token) == outcome
     assert calls == [("GET", path, headers)]
+
+
+def _staged_grant(native, monkeypatch, tmp_path):
+    hooks = importlib.import_module("resources.lib.setup_hooks")
+    profiles = native[0].server_profiles
+    monkeypatch.setattr(hooks, "store", lambda: profiles.LinkedServers(tmp_path))
+    url = "https://server.invalid:8787"
+    key = profiles.DeviceKey("xrd1_" + "A" * 43, "a" * 64)
+    records = hooks.store()
+    assert records.finish(records.prepare("", url=url, token=key), ("connected", None))
+    change = records.prepare(records.revision, url=url, token=profiles.DeviceKey("xrd1_" + "B" * 43, "a" * 64))
+
+    def fail(_):
+        raise TimeoutError()
+
+    with pytest.raises(TimeoutError):
+        hooks.confirm_link(SimpleNamespace(url=url, certificate=key.certificate, confirm=fail), change)
+    pending = hooks._staged_path(hooks.store(), url)
+    assert pending.is_file()
+    return hooks, url, pending
+
+
+@pytest.mark.parametrize("outcome, kept", [("token", True), ("refused", True), ("connected", True)])
+def test_a_probe_never_deletes_the_staged_grant(
+        native, monkeypatch, tmp_path, outcome, kept):
+    # 1.4.3 (review D-22)
+    hooks, url, pending = _staged_grant(native, monkeypatch, tmp_path)
+    monkeypatch.setattr(native[0].connection, "probe", lambda *_: (outcome, None))
+    if outcome == "refused":
+        with pytest.raises(ValueError):
+            hooks.recover_link(hooks.store(), url)
+    elif outcome == "connected":
+        assert hooks.recover_link(hooks.store(), url) is not None
+    else:
+        assert hooks.recover_link(hooks.store(), url) is None
+    assert pending.is_file() == kept
+
+
+def test_staged_grant_from_an_older_server_list_is_deleted(native, monkeypatch, tmp_path):
+    # 1.4.3 (review D-22)
+    hooks, url, pending = _staged_grant(native, monkeypatch, tmp_path)
+    records = hooks.store()
+    records.rename(records.revision, records.entries()[0][0], "Renamed")
+    monkeypatch.setattr(native[0].connection, "probe", lambda *_: pytest.fail("stale grant must not be probed"))
+    assert hooks.recover_link(hooks.store(), url) is None
+    assert not pending.exists()
+
+
+def test_forget_server_removes_remembered_status_and_staged_grant(native, kodi, monkeypatch, tmp_path):
+    # 1.4.3 (review D-22)
+    hooks, url, pending = _staged_grant(native, monkeypatch, tmp_path)
+    external = hooks.external_engine
+    external.remember(url, {"version": 22, "distribution": "docker"}, checked=True)
+    assert external.snapshot(url)
+    kodi.settings.update({"engine_mode": "external", "backend_url": url})
+    records = hooks.store()
+    key = records.entries()[0][0]
+    with pytest.raises(hooks.server_profiles.Conflict):
+        hooks.forget_server(records, "stale", key)
+    assert external.snapshot(url) and pending.is_file()
+    hooks.forget_server(records, records.revision, key)
+    assert hooks.store().entries() == []
+    assert external.snapshot(url) == {} and not pending.exists()
+    assert kodi.settings["backend_url"] == url and kodi.settings["engine_mode"] == "external"
+
+
+def test_unclaimable_new_server_names_windows_and_docker(native, monkeypatch, tmp_path):
+    # 1.4.3 (review D-26)
+    hooks = importlib.import_module("resources.lib.setup_hooks")
+    profiles = native[0].server_profiles
+    monkeypatch.setattr(hooks, "store", lambda: profiles.LinkedServers(tmp_path))
+
+    class Link:
+        def __init__(self, url, *_):
+            self.url = url
+
+        def status(self):
+            return {"initialized": False, "claimable": False}
+
+    shown = []
+    monkeypatch.setattr(hooks, "Link", Link)
+    monkeypatch.setattr(hooks.xbmcgui.Dialog, "ok", lambda _self, title, text: shown.append((title, text)),
+                        raising=False)
+    monkeypatch.setattr(hooks.xbmcgui.Dialog, "input", lambda *_a, **_k: pytest.fail("no password prompt"),
+                        raising=False)
+    assert hooks.authorize_server("https://server.invalid:8787") is False
+    assert shown == [("Server Setup", "Finish setup in Kodi X-Ray Server on Windows, "
+                                      "or restart the Docker container to reopen setup.")]

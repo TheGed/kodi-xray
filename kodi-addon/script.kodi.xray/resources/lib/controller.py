@@ -407,9 +407,9 @@ class Controller:
                 return False
             if not self.addon.getSetting("engine_path") and engine_asset() and "not found" in error:
                 # No dialog or download here: it would hold up the service loop.
-                self.engine_message = "Face engine not installed: open Kodi X-Ray to get it"
+                self.engine_message = "Internal engine not installed: open Kodi X-Ray to get it"
             elif "port" in error and "used by another program" in error:
-                self.engine_message = "Face engine port is in use: change Local engine port in Settings"
+                self.engine_message = "Internal engine port is in use: change Local engine port in Settings"
             else:
                 self.engine_message = "Engine not available: see Settings"
             self._engine_failed(self.engine_message, quiet=quiet)
@@ -433,7 +433,7 @@ class Controller:
         if stopping() or HOME is None or HOME.getProperty(NO_ENGINE_TOAST) == "true":
             return
         HOME.setProperty(NO_ENGINE_TOAST, "true")
-        self._tell("No face engine for this device. Choose External engine (your home server) "
+        self._tell("No Internal engine for this device. Choose External engine (your home server) "
                    "in Settings \u2192 Setup.", seconds=8.0, engine=True)
 
     def _clear_engine_notice(self):
@@ -456,7 +456,7 @@ class Controller:
             ENGINE.stop()
             self.engine_starting = False
         if message is None and self.engine_failures >= 2:
-            message = "Face engine keeps stopping. Details: engine.log in the add-on data folder."
+            message = "Internal engine keeps stopping. Details: engine.log in the add-on data folder."
         if not message:
             return
         HOME.setProperty("XRay.EngineStartError", message)
@@ -477,7 +477,7 @@ class Controller:
         self.engine_wait_failed = not ok
         retry, self.retry_pending = self.retry_pending and self.retry_generation == self.generation, False
         if not ok:
-            message = "Face engine didn\u2019t start. Details: engine.log in the add-on data folder."
+            message = "Internal engine didn\u2019t start. Details: engine.log in the add-on data folder."
             if not stopping():
                 # A waiting X-Ray request always ends with this message, even
                 # when the failure toast was already shown earlier in this run.
@@ -1262,10 +1262,10 @@ class Controller:
                     if waiting and restarted and self.retry_generation != self.generation:
                         self.retry_generation, self.retry_pending = self.generation, True
                         self._time_stage("retry_wait")
-                        self._step("Restarting face engine…")
+                        self._step("Restarting the Internal engine…")
                     elif waiting and (restarted is not None or self.engine_failures >= 2):
                         self._set_state("unavailable", active=False, count=0)
-                        self._problem(self.engine_message or "Face engine is not ready. Try again.")
+                        self._problem(self.engine_message or "Internal engine is not ready. Try again.")
                 continue
             if kind == "session":
                 if generation != self.playback_generation:
@@ -1328,7 +1328,7 @@ class Controller:
                         self.retry_generation = self.generation
                         self.retry_pending = True
                         self._time_stage("retry_wait")
-                        self._step("Starting face engine\u2026")
+                        self._step("Starting the Internal engine\u2026")
                         continue
                     restarted = self._restart_engine("failed a request", quiet=True)
                 if restarted:
@@ -1337,7 +1337,7 @@ class Controller:
                     self.retry_generation = self.generation
                     self.retry_pending = True
                     self._time_stage("retry_wait")
-                    self._step("Restarting face engine\u2026")
+                    self._step("Restarting the Internal engine\u2026")
                     continue
                 self._set_state("unavailable", active=False, count=0)
                 if restarted is None:
@@ -1932,7 +1932,7 @@ class Controller:
         if error.status in (502, 422) and self.addon.getSetting("frame_source") == "auto":
             return default  # avoid recommending Screen capture after it failed or was unavailable
         if error.status == 502:
-            return "The face engine couldn\u2019t read the video from Kodi. Set Picture source to Screen capture."
+            return "The engine couldn\u2019t read the video from Kodi. Set Picture source to Screen capture."
         if error.status == 404 and not self.screen_mode():
             return "Picture source Video file needs a newer X-Ray server. Update it, or use Screen capture."
         if error.status == 422:
@@ -2114,8 +2114,8 @@ class Controller:
             if automatic and self._retry_screen():
                 return
             self._set_state("unavailable", active=False, count=0)
-            self._problem("Picture source Video file needs a newer face engine",
-                          "Update it: Settings \u2192 Setup \u2192 Download or update face engine.")
+            self._problem("Picture source Video file needs a newer Internal engine",
+                          "Update it: Settings \u2192 Setup \u2192 Download or update Internal engine.")
             return
         if self._live_tv():
             if automatic and self._retry_screen():
@@ -2150,7 +2150,7 @@ class Controller:
                 if self._retry_screen():
                     return
                 self._set_state("unavailable", active=False, count=0)
-                self._problem("Couldn’t share the video with the face engine")
+                self._problem("Couldn’t share the video with the engine")
                 return
             self.sync_file_server(automatic=True)
             if not self._automatic_active(automatic_generation):
@@ -2165,7 +2165,7 @@ class Controller:
             if automatic and self._retry_screen():
                 return
             self._set_state("unavailable", active=False, count=0)
-            self._problem("Couldn\u2019t share the video with the face engine")
+            self._problem("Couldn\u2019t share the video with the engine")
             return
         if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
             return
@@ -2422,10 +2422,10 @@ class Controller:
             if self.engine_starting or (not self.engine_message and self._restart_engine("not ready", quiet=True)):
                 self.retry_generation, self.retry_pending = self.generation, True
                 self._time_stage("retry_wait")
-                self._step("Starting face engine…")
+                self._step("Starting the Internal engine…")
             else:
                 self._set_state("unavailable", active=False, count=0)
-                self._problem(self.engine_message or "Face engine is not ready. Try again.")
+                self._problem(self.engine_message or "Internal engine is not ready. Try again.")
             return
         done = threading.Event()
         if kind == "xray":
@@ -2798,20 +2798,20 @@ def install_engine(force=False):
         nonlocal last
         if percent != last:
             if percent < 76:
-                stage = "Downloading the face engine\u2026"
+                stage = "Downloading the Internal engine\u2026"
             elif percent < 80:
                 stage = "Verifying the download\u2026"
             elif percent < 98:
-                stage = "Unpacking the face engine\u2026"
+                stage = "Unpacking the Internal engine\u2026"
             else:
-                stage = "Installing the face engine\u2026"
+                stage = "Installing the Internal engine\u2026"
             dialog.update(percent, "Kodi X-Ray", stage)
             last = percent
         return monitor.abortRequested()
 
     state = "error"
     try:
-        dialog.create("Kodi X-Ray", "Checking for the face engine\u2026")
+        dialog.create("Kodi X-Ray", "Checking for the Internal engine\u2026")
         state, message = download_engine(progress, force=force)
     finally:
         if state == "installed":

@@ -51,8 +51,19 @@ def _staged_path(records, url):
     return Path(records.path).parent / ("pending-" + hashlib.sha256(url.encode()).hexdigest() + ".json")
 
 
+def _discard_staged(path):
+    # 1.4.3 (review D-22): a staged file holds a plaintext device grant. unlink() removes
+    # a symlink itself and never its target.
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def recover_link(records, url):
-    """An interrupted confirm may already have succeeded on the server."""
+    """An interrupted confirm may already have succeeded on the server.
+
+    A grant staged for an older server list can never be recovered and is deleted."""
     path = _staged_path(records, url)
     if path.is_symlink():
         return None
@@ -60,6 +71,7 @@ def recover_link(records, url):
         with path.open(encoding="utf-8") as f:
             data = json.load(f)
         if data["revision"] != records.revision or data["url"] != url or not data["certificate"]:
+            _discard_staged(path)  # 1.4.3 (review D-22): it can never be recovered
             return None
         token = server_profiles.DeviceKey(data["token"], data["certificate"])
         candidate = records.prepare(records.revision, url=url, token=token)
@@ -70,7 +82,25 @@ def recover_link(records, url):
         return candidate
     if result[0] != "token":
         raise ValueError("Could not verify the previous link.")
+    # Kept on "token": a confirm that timed out may still complete on the server (1.4.0 design,
+    # test_failed_confirm_preserves_prior_grant_and_can_recover). Only a stale grant is deleted.
     return None
+
+
+def forget_server(records, revision, key):
+    """Forget one linked server and what this device remembers about it.
+
+    Removes the entry (records.forget raises server_profiles.Conflict on a stale
+    revision or unknown key, before anything else changes), then that server's
+    remembered connection status and any staged pending grant. Kodi's backend_url
+    and the selected engine are left unchanged.
+    """
+    url = next((u for k, u, _ in records.entries() if k == key), None)
+    records.forget(revision, key)
+    if url:
+        external_engine.forget_status(url)
+        path = _staged_path(records, url)
+        _discard_staged(path)
 
 
 def confirm_link(link, candidate):
@@ -159,7 +189,9 @@ def authorize_server(raw):
         status = link.status()
         first = not status["initialized"]
         if first and not status["claimable"]:
-            dialog.ok("Server Setup", "Restart the container to open a new 15-minute setup window.")
+            # 1.4.3 (review D-26): same text as the Web UI; the server may run on Windows.
+            dialog.ok("Server Setup", "Finish setup in Kodi X-Ray Server on Windows, "
+                      "or restart the Docker container to reopen setup.")
             return False
         def secret(label):
             return dialog.input(label, option=xbmcgui.ALPHANUM_HIDE_INPUT)

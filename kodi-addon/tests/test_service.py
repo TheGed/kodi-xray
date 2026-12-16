@@ -217,7 +217,7 @@ def test_lost_engine_is_restarted_and_the_request_retried_once(service):
     cool_down_over(c)
     feed(c, ("xray", 5, None, api.ApiError("refused", refused=True)))
     assert c.engine.starts == 1 and c.retry_pending
-    assert c._last_step == "Restarting face engine…" and c.toasts == []  # a step on the dock, not a message
+    assert c._last_step == "Restarting the Internal engine…" and c.toasts == []  # a step on the dock, not a message
     feed(c, ready(c))
     assert c.requests == 1  # the retry
     cool_down_over(c)
@@ -252,7 +252,7 @@ def test_external_server_errors_never_restart_the_engine(service, kodi):
 # -- 3. a restart that fails says so --------------------------------------------
 
 @pytest.mark.parametrize("asset, message", [
-    ("xray-engine-linux-x86_64.tar.gz", "Face engine not installed: open Kodi X-Ray to get it"),
+    ("xray-engine-linux-x86_64.tar.gz", "Internal engine not installed: open Kodi X-Ray to get it"),
     (None, "Engine not available: see Settings"),  # no build for this device
 ])
 def test_failed_restart_reports_the_engine_error(service, kodi, monkeypatch, asset, message):
@@ -276,7 +276,7 @@ def test_press_while_the_engine_starts_is_retried_once_it_answers(service):
     c._set_state("analyzing", active=False, count=0)
     feed(c, ("xray", 3, None, api.ApiError("refused", refused=True)))
     assert c.engine.starts == 1 and c.retry_pending and c.retry_generation == 3
-    assert c._last_step == "Starting face engine…" and c.toasts == []
+    assert c._last_step == "Starting the Internal engine…" and c.toasts == []
     assert c.home.getProperty("XRay.State") == "analyzing"
     c.generation = 4  # a second press while it still starts
     feed(c, ("xray", 4, None, api.ApiError("backend returned 401", status=401)))
@@ -294,7 +294,7 @@ def test_press_while_starting_ends_with_the_real_failure(service):
     feed(c, ("xray", 1, None, api.ApiError("refused", refused=True)))
     feed(c, ready(c, False))
     assert c.requests == 0
-    assert c.toasts[-1] == "Face engine didn\u2019t start. Details: engine.log in the add-on data folder."
+    assert c.toasts[-1] == "Internal engine didn\u2019t start. Details: engine.log in the add-on data folder."
     assert c.home.getProperty("XRay.State") == "unavailable"
 
 

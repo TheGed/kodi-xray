@@ -13,7 +13,8 @@ import xbmcaddon
 import xbmcgui
 
 from . import server_profiles
-from .engine import MONITOR, default_engine_path, engine_asset, engine_version_number, internal_supported
+from .engine import (MONITOR, default_engine_path, engine_asset, engine_version_number, internal_supported,
+                     internal_usable)
 from .first_run import apply_defaults, native_setup_lock, read_setup_progress
 from .setup_profile import Stage
 from . import connection as checks, external_engine, maintenance, updates
@@ -60,7 +61,7 @@ def _health(url):
 
 EXTERNAL_SETUP = "This device needs an External engine. Enter your server address."
 INTERNAL_SETUP = "This device can run the Internal engine. Add your TMDb API key or token."
-STARTING = "Starting the face engine\u2026"
+STARTING = "Starting the Internal engine\u2026"
 STARTUP_WAIT = 8.0
 
 
@@ -72,14 +73,14 @@ def check(addon, server=None):
         return "server", EXTERNAL_SETUP
     if mode == "internal":
         if home.getProperty("XRay.Downloading") == "true":
-            return "starting", "Downloading the face engine\u2026"
+            return "starting", "Downloading the Internal engine\u2026"
         path = addon.getSetting("engine_path") or default_engine_path()
         if not os.path.isfile(path) and not engine_asset():
             return "server", EXTERNAL_SETUP
         if not addon.getSetting("tmdb_token"):
             return "key", INTERNAL_SETUP
         if not os.path.isfile(path):
-            return ("engine", "Download the face engine (about 110 MB).") if engine_asset() else (
+            return ("engine", "Download the Internal engine (about 110 MB).") if engine_asset() else (
                 "server", EXTERNAL_SETUP)
         if home.getProperty("XRay.RestartEngine") == "true":
             return "starting", STARTING
@@ -99,7 +100,7 @@ def check(addon, server=None):
         if health:
             return None, "Ready \u00b7 Internal engine (this device)."
         if health is False:
-            return "engine", "The face engine is incomplete: download it again."
+            return "engine", "The Internal engine is incomplete: download it again."
         return "starting", STARTING
     url = (addon.getSetting("backend_url") or "").strip()
     token = server_profiles.credential_for(addon)
@@ -125,10 +126,21 @@ def check(addon, server=None):
     return None, text + " Last connection succeeded."
 
 
+def effective_mode(addon):
+    """The engine the controller actually uses (mirrors Controller._mode_for).
+
+    1.4.3 (review D-21): a device that cannot run the Internal engine (Android, for
+    example) uses External even while engine_mode still says "internal"."""
+    mode = addon.getSetting("engine_mode") or "internal"
+    if mode == "external" or not internal_usable(addon.getSetting("engine_path")):
+        return "external"
+    return "internal"
+
+
 def version_summary(addon, server):
     addon_text = "Add-on {}".format(addon.getAddonInfo("version"))
     offered = None
-    if (addon.getSetting("engine_mode") or "internal") == "internal":
+    if effective_mode(addon) == "internal":
         custom_path = addon.getSetting("engine_path")
         if not os.path.isfile(custom_path or default_engine_path()):
             engine_text = "Internal engine not installed"
@@ -172,7 +184,7 @@ def finish_setup(addon, step):
     if step == "key":
         ask_key(addon)
     elif step == "engine":
-        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the face engine (about 110 MB).",
+        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the Internal engine (about 110 MB).",
                                   nolabel="Later", yeslabel="Download"):
             from .controller import install_engine
 
@@ -358,7 +370,7 @@ def _show():
         elif choice == "storage":
             options = [("clear_data", "Clear saved data ({})".format(maintenance.human(maintenance.size("clear_data"))))]
             if maintenance.size("remove_engine"):
-                options.append(("remove_engine", "Remove face engine ({})".format(
+                options.append(("remove_engine", "Remove Internal engine ({})".format(
                     maintenance.human(maintenance.size("remove_engine")))))
             picked = xbmcgui.Dialog().select("Storage", [text for _, text in options])
             if picked >= 0:

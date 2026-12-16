@@ -35,6 +35,7 @@
         <setting id="timeout" type="integer" label="32005" help="32096">
           <level>2</level>
           <default>10</default>
+          <constraints><minimum>1</minimum><maximum>120</maximum></constraints>
           <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="edit" format="integer"><heading>32005</heading></control>
         </setting>
@@ -160,6 +161,7 @@
         <setting id="pause_debounce_ms" type="integer" label="32012" help="32097">
           <level>1</level>
           <default>350</default>
+          <constraints><minimum>0</minimum><maximum>5000</maximum></constraints>
           <dependencies><dependency type="visible" setting="auto_pause">true</dependency></dependencies>
           <control type="edit" format="integer"><heading>32012</heading></control>
         </setting>

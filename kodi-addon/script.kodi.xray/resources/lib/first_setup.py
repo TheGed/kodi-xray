@@ -367,7 +367,7 @@ class Wizard:
         repair = installed and state == "models" and not custom and bool(engine.engine_asset())
         download = not installed or repair
         label = ("Download again" if repair else "Install and check") if download else "Check engine"
-        detail = "Download the face engine (about 110 MB)." if download else "Check the face models."
+        detail = "Download the Internal engine (about 110 MB)." if download else "Check the face models."
         choice = self.choose(INTERNAL, (label, detail), (PREVIOUS, "Connect to TMDb"))
         if choice < 0:
             return None
@@ -395,7 +395,7 @@ class Wizard:
             return None
         self.ok({
             "error": self.window.getProperty("XRay.EngineStartError"),
-            "models": "The face engine is incomplete. Check the face models.",
+            "models": "The Internal engine is incomplete. Check the face models.",
             "service": "X-Ray service isn’t running. Restart Kodi or re-enable the add-on.",
         }.get(ready) or "The Internal engine isn’t ready. Try again.")
         return Step.INSTALL
@@ -499,7 +499,12 @@ class Wizard:
         if selection == 2 and self.dialog.yesno("Forget server", "Forget this server on Kodi?\n" + url,
                                                  yeslabel="Forget", nolabel="Cancel"):
             try:
-                records.forget(records.revision, key)
+                # 1.4.3 (review): also its remembered status and any staged grant, as in the Web UI.
+                forget = getattr(self.hooks, "forget_server", None)
+                if forget is not None:
+                    forget(records, records.revision, key)
+                else:
+                    records.forget(records.revision, key)
                 self.server_page = None
             except (OSError, ValueError, server_profiles.Conflict):
                 self.ok("Couldn’t update saved servers. Open the list and try again.")

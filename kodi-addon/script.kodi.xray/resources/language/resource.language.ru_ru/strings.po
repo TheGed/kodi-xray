@@ -115,11 +115,11 @@ msgid "Local engine port"
 msgstr "Порт движка"
 
 msgctxt "#32069"
-msgid "Download or update face engine"
+msgid "Download or update Internal engine"
 msgstr ""
 
 msgctxt "#32070"
-msgid "Installs the face engine (about 110 MB) or updates it when a newer one is published."
+msgid "Installs the Internal engine (about 110 MB) or updates it when a newer one is published."
 msgstr ""
 
 msgctxt "#32071"
@@ -359,11 +359,11 @@ msgid "Delete cast photos and recognition data on this device. They are fetched 
 msgstr ""
 
 msgctxt "#32141"
-msgid "Remove face engine"
+msgid "Remove Internal engine"
 msgstr ""
 
 msgctxt "#32142"
-msgid "Delete the face engine from this device. Download it again to use X-Ray here."
+msgid "Delete the Internal engine from this device. Download it again to use X-Ray here."
 msgstr ""
 
 msgctxt "#32143"
@@ -383,11 +383,11 @@ msgid "Colour buttons"
 msgstr ""
 
 msgctxt "#32147"
-msgid "Update face engine automatically"
+msgid "Update Internal engine automatically"
 msgstr ""
 
 msgctxt "#32148"
-msgid "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
+msgid "Once a day, and after the add-on updates, a newer Internal engine is downloaded while nothing is playing."
 msgstr ""
 
 msgctxt "#32149"
@@ -459,7 +459,7 @@ msgid "Cache size on the server (MB)"
 msgstr ""
 
 msgctxt "#32166"
-msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
+msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs engine 16 or an updated server."
 msgstr ""
 
 msgctxt "#32167"

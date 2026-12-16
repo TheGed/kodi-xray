@@ -1,5 +1,5 @@
 """Picture source: Video file. The add-on serves the playing video from Kodi (xbmcvfs) to the
-face engine; Automatic only starts it on demand."""
+Internal engine; Automatic only starts it on demand."""
 import http.client
 import importlib
 import os
@@ -293,7 +293,7 @@ def test_an_old_engine_says_so_instead_of_falling_back(controller, kodi, monkeyp
     monkeypatch.setattr(module, "engine_version_number", lambda *_: 12)
     module.Controller._request_scene(c)
     assert sent == [] and files.shared is None
-    assert any("newer face engine" in told for told in c.told) and not kodi.toasts
+    assert any("newer Internal engine" in told for told in c.told) and not kodi.toasts
 
 
 def test_session_start_never_sends_the_file_path(controller, kodi):

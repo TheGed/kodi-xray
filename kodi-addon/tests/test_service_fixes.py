@@ -155,7 +155,7 @@ def test_no_engine_for_this_device_is_external_with_one_toast_per_session(servic
     assert c.engine_mode() == "external"
     assert c.settings()["backend_url"] == "http://server:8000"
     assert c.start_engine() is False and c.engine.starts == 0
-    assert len(c.told) == 1 and "No face engine for this device" in c.told[0]
+    assert len(c.told) == 1 and "No Internal engine for this device" in c.told[0]
     again = controller.Controller()  # the service restarted in the same Kodi session
     again.start_engine()
     kodi.settings["engine_port"] = "8790"
@@ -559,9 +559,9 @@ def test_update_says_from_which_build_to_which(download, monkeypatch):
     """Owner, 2026-12-12: an update says from where to where; a first install just names it."""
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
     monkeypatch.setattr(download["engine"], "installed_version", lambda: "engine-v8")
-    assert download["engine"].download_engine()[1] == "Face engine updated: engine-v8 \u2192 engine-v9."
+    assert download["engine"].download_engine()[1] == "Internal engine updated: engine-v8 \u2192 engine-v9."
     monkeypatch.setattr(download["engine"], "installed_version", lambda: None)
-    assert download["engine"].download_engine(force=True)[1] == "Face engine engine-v9 installed."
+    assert download["engine"].download_engine(force=True)[1] == "Internal engine engine-v9 installed."
 
 
 def test_install_engine_shows_the_result_in_its_dialog_then_closes(dialogs, kodi, controller, monkeypatch):
@@ -572,9 +572,9 @@ def test_install_engine_shows_the_result_in_its_dialog_then_closes(dialogs, kodi
             seen.append((percent, text))
     controller.xbmcgui.DialogProgressBG = Shown
     monkeypatch.setattr(controller, "download_engine",
-                        lambda *_a, **_k: ("installed", "Face engine updated: engine-v14 \u2192 engine-v15."))
+                        lambda *_a, **_k: ("installed", "Internal engine updated: engine-v14 \u2192 engine-v15."))
     assert controller.install_engine() is None
-    assert seen[-1] == (100, "Face engine updated: engine-v14 \u2192 engine-v15.")
+    assert seen[-1] == (100, "Internal engine updated: engine-v14 \u2192 engine-v15.")
     assert dialogs == [] and kodi.toasts == []  # in the progress dialog: no OK to press, no notice
 
 
@@ -845,7 +845,7 @@ def test_only_real_links_count_as_links(download, monkeypatch, tmp_path, info, l
 
 
 def test_newer_engine_is_kept_only_while_it_is_there(download):
-    """Review 1.4.2 #6: "Keeping the newer installed face engine" with no engine at all."""
+    """Review 1.4.2 #6: "Keeping the newer installed Internal engine" with no engine at all."""
     engine, live = download["engine"], download["live"]
     (live.parent / "version.txt").write_text("engine-v20")
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"older")])
@@ -1855,7 +1855,7 @@ def test_service_stops_the_engine_then_deletes_and_answers(service, controller, 
         (tmp_path / folder).mkdir(parents=True)
         (tmp_path / folder / "f.bin").write_bytes(b"x" * 2048)
     assert maintenance.size("clear_data") == 4096 and maintenance.size("remove_engine") == 2048
-    assert "Face engine 2 KB" in maintenance.summary()
+    assert "Internal engine 2 KB" in maintenance.summary()
     order = []
     monkeypatch.setattr(controller.ENGINE, "stop", lambda wait=0.5: order.append("stop"), raising=False)
     real = maintenance.perform
@@ -2544,8 +2544,8 @@ def test_only_current_engine_warnings_reach_the_next_dock(service, kodi, control
 
     c._open_analysing("/api/v1/xray/frame")
     if transition in ("failed", "bad_install"):
-        expected = ("Face engine not installed: open Kodi X-Ray to get it" if transition == "failed" else
-                    "Face engine port is in use: change Local engine port in Settings")
+        expected = ("Internal engine not installed: open Kodi X-Ray to get it" if transition == "failed" else
+                    "Internal engine port is in use: change Local engine port in Settings")
         assert c.overlay.notices == [expected]
         c.close_overlay()
         c._open_analysing("/api/v1/xray/frame")
@@ -2555,7 +2555,7 @@ def test_only_current_engine_warnings_reach_the_next_dock(service, kodi, control
         kodi.settings["engine_mode"] = "internal"
         c.settings_changed()
         c._open_analysing("/api/v1/xray/frame")
-        assert c.overlay.notices[0].startswith("No face engine for this device.")
+        assert c.overlay.notices[0].startswith("No Internal engine for this device.")
 
 
 @pytest.mark.parametrize("outcome", ["corrected", "conflict", "unchanged", "normalized", "timeout"])
@@ -2729,7 +2729,7 @@ def test_home_rechecks_delayed_repair_before_showing_menu(service, kodi, control
         if outcome == "failed":
             assert "port is in use" in menus[1][1]
         elif outcome == "slow":
-            assert "Starting the face engine" in menus[1][1] and 2 < clock[0] <= 10
+            assert "Starting the Internal engine" in menus[1][1] and 2 < clock[0] <= 10
         else:
             assert not binary.exists() and clock[0] == 0
 
@@ -2746,7 +2746,7 @@ def test_engine_install_is_refused_when_space_is_short(download, monkeypatch):
     _free(monkeypatch, 200 << 20)
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
     state, message = download["engine"].download_engine(force=True)
-    assert state == "error" and message.startswith("Not enough free space for the face engine")
+    assert state == "error" and message.startswith("Not enough free space for the Internal engine")
     assert "200 MB is free" in message
     assert (download["live"] / "xray-engine").read_text() == "old"  # the old engine stays
     # No download left behind. The empty lock file stays (1.4.2: a kernel lock, plain file).
@@ -3039,7 +3039,7 @@ def test_the_bar_follows_the_engine_steps_and_then_the_photos(service, kodi, con
 
 
 def test_start_page_waits_for_the_engine_download_from_settings(kodi, monkeypatch):
-    """Owner, 2026-12-12: Download or update face engine, pressed in Settings opened from the start
+    """Owner, 2026-12-12: Download or update Internal engine, pressed in Settings opened from the start
     page, went behind the start page's list. The list comes back only after the download."""
     import resources.lib.home as home
 
@@ -3445,6 +3445,7 @@ def test_internal_version_summary_comes_from_the_selected_local_engine(kodi, mon
     addon = home.xbmcaddon.Addon()
     monkeypatch.setattr(type(addon), "getAddonInfo", lambda *_: "1.2.1")
     monkeypatch.setattr(home, "default_engine_path", lambda: str(binary))
+    monkeypatch.setattr(home, "internal_usable", lambda _path="": True)  # 1.4.3 (D-21): this device runs it
     engine = importlib.import_module("resources.lib.engine")
     monkeypatch.setattr(engine, "installed_version", lambda: "engine-v21")
     assert home.version_summary(addon, {"version": 20}) == "Add-on 1.2.1 · Internal engine 21"
@@ -4117,3 +4118,25 @@ def test_new_install_and_saved_defaults(kodi, monkeypatch, tmp_path, stored, int
     setup.apply_defaults()
     assert kodi.settings["frame_source"] == (stored or "auto")
     assert kodi.settings["engine_mode"] == expected
+
+
+def test_diagnostics_and_version_summary_report_external_when_internal_cannot_run(kodi, monkeypatch):
+    # 1.4.3 (review D-21): e.g. Android keeps engine_mode "internal" but the controller uses External.
+    home = importlib.import_module("resources.lib.home")
+    diagnostics = importlib.import_module("resources.lib.diagnostics")
+    url = "http://srv:8787"
+    kodi.settings.update({"engine_mode": "internal", "backend_url": url, "linked_key": "t"})
+    diagnostics.external_engine.remember(url, {"version": 22, "distribution": "docker"})
+    addon = home.xbmcaddon.Addon()
+    monkeypatch.setattr(type(addon), "getAddonInfo", lambda *_: "1.4.3")
+    monkeypatch.setattr(home.urllib.request, "urlopen", lambda *_a, **_k: pytest.fail("unexpected network call"))
+    monkeypatch.setattr(home, "internal_usable", lambda *_: False)
+    assert home.effective_mode(addon) == "external"
+    assert home.version_summary(addon, diagnostics.external_engine.snapshot(url)) == "Add-on 1.4.3 · External engine 22"
+    rendered = []
+    monkeypatch.setattr(home.xbmcgui.Dialog, "textviewer", lambda self, title, body: rendered.append(body),
+                        raising=False)
+    diagnostics.show()
+    assert "External engine 22" in rendered[-1] and "Internal engine" not in rendered[-1]
+    monkeypatch.setattr(home, "internal_usable", lambda *_: True)
+    assert home.effective_mode(addon) == "internal"

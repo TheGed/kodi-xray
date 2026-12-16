@@ -70,11 +70,56 @@ class Session:
                     internal=engine.installed_version(), key=current_key(), mode=addon.getSetting("engine_mode"),
                     tmdbChecked=bool(self.tmdb_check and self.tmdb_check == addon.getSetting("tmdb_token")),
                     serverRevision=records.revision,
-                    models=self.home.getProperty("XRay.EngineModels") == "ok",
+                    models=self._models_ready(),
+                    internalReady=first_run.device_check(addon, 110 << 20)["internal"] == "installed",
+                    tmdbConfigured=bool(addon.getSetting("tmdb_token")),
                     downloading=self.home.getProperty("XRay.Downloading") == "true",
                     checked=self.recent_check is not None and self.recent_check == connection.credentials(addon),
                     external=details.get("version"), connection=details.get("connection"))
         return data
+
+    def _models_ready(self):
+        """1.4.3 (review D-05): ready only once the engine started after this tab's TMDb change has
+        checked its models. Review and Finish Setup use the same answer as the page."""
+        home = self.home
+        return (home.getProperty("XRay.EngineModels") == "ok" and not home.getProperty("XRay.RestartEngine")
+                and not home.getProperty("XRay.EngineStartError")
+                and (self.model_attempt is None or self.model_attempt != home.getProperty("XRay.EngineAttempt")))
+
+    def _server_tmdb(self, records, key, token, password):
+        """1.4.3 (owner 2026-12-16): change one saved server's TMDb key with that server's
+        password, from this device. The engine this device uses stays as it is."""
+        from .first_setup import _tmdb_status
+
+        if not isinstance(password, str) or not password.strip() or len(password.encode()) > 1024:
+            return 400, {}
+        if not re.fullmatch("[A-Za-z0-9_.=-]{12,1024}", token):
+            return 200, {"badKey": True}
+        url = next((u for k, u, _ in records.entries() if k == key), None)
+        if url is None:
+            return 409, {}  # forgotten in another tab or on Kodi
+        pin = records.prepare(records.revision, key=key).token.certificate
+        if not re.fullmatch("[0-9a-f]{64}", pin or ""):
+            return 409, {}  # never send a password to a server whose identity is not pinned (review)
+        status = _tmdb_status(token)
+        if status == "invalid":
+            return 200, {"badKey": True}
+        if status != "ok":
+            return 400, {}  # TMDb unreachable: keep the server's working key
+        link = Link(url, setup_hooks.device_name(), pin)
+        try:
+            if not link.status().get("initialized"):
+                return 409, {}
+            try:
+                link.post("login", password=password)
+            except Rejected as error:
+                if error.status == 401:
+                    return 200, {"wrongPassword": True}
+                return (429 if error.status == 429 else 409), {}
+            link.post("tmdb", tmdb=token)
+        finally:
+            self._logout(link)
+        return 200, {"ok": True}
 
     def _checkpoint(self, step, expected, revision, save=None):
         # Validate again under the same cross-interpreter lock as the native
@@ -125,7 +170,7 @@ class Session:
             finally:
                 link.cookie = ""
 
-    def _inspect(self, records, endpoint, expected, revision):
+    def _inspect(self, records, endpoint, expected, revision, reauth=False):
         self._disconnect_setup()
         recovered = setup_hooks.recover_link(records, endpoint)
         if recovered is not None:
@@ -136,6 +181,8 @@ class Session:
             if url == endpoint:
                 candidate = records.prepare(records.revision, key=identifier)
                 pin = candidate.token.certificate
+                if reauth:
+                    break  # "select" found this key rejected a moment ago: sign in again
                 result = candidate.verify(8)
                 if result[0] == "connected":
                     self._save_link(records, candidate, expected, revision, result)
@@ -213,6 +260,11 @@ class Session:
         self.expiry = time.monotonic() + 900
         if action == "status":
             return 200, self.state()
+        if action == "cancel":
+            # 1.4.3 (review): leaving a server sign-in writes no Kodi setting, so it works during
+            # playback and after another tab's change, and the server session ends at once.
+            self._disconnect_setup()
+            return 200, {"ok": True}
         if _playing():
             return 403, {}
         expected = first_run.read_setup_progress()
@@ -237,6 +289,32 @@ class Session:
             if first_run.device_check(xbmcaddon.Addon(), 110 << 20)["internal"] in ("missing_path", "unsupported", "insufficient_space"):
                 return 400, {}
             self._checkpoint(Step.TMDB, expected, revision, lambda: _set("engine_mode", "internal"))
+        elif action == "switch":
+            # 1.4.3 (owner): a finished profile switches to an installed Internal engine that
+            # already has a TMDb key. Nothing else is asked again.
+            addon = xbmcaddon.Addon()
+            if (value != "internal" or expected.stage != Stage.COMPLETE or not addon.getSetting("tmdb_token")
+                    or first_run.device_check(addon, 110 << 20)["internal"] != "installed"):
+                return 400, {}
+            self._checkpoint(Step.SOURCE, expected, revision, lambda: _set("engine_mode", "internal"))
+        elif action == "tmdb" and data.get("target") == "internal":
+            # The same switch for a finished profile without a key yet: key first, then the engine.
+            from .first_setup import _tmdb_status
+            addon = xbmcaddon.Addon()
+            token = value.strip()
+            if (expected.stage != Stage.COMPLETE
+                    or first_run.device_check(addon, 110 << 20)["internal"] != "installed"
+                    or _tmdb_status(token) != "ok"):
+                return 400, {}
+
+            def both():
+                if first_run.device_check(addon, 110 << 20)["internal"] != "installed":
+                    raise Conflict()  # removed while TMDb answered
+                _set("tmdb_token", token)
+                _set("engine_mode", "internal")
+
+            self._checkpoint(Step.SOURCE, expected, revision, both)
+            self.tmdb_check = token
         elif action == "tmdb":
             from .first_setup import _tmdb_status
             token = value.strip() or xbmcaddon.Addon().getSetting("tmdb_token")
@@ -249,20 +327,23 @@ class Session:
             if before != token:
                 self.model_attempt = previous_attempt
                 self.home.setProperty("XRay.RestartEngine", "true")
-        elif action in ("link", "connect", "rename"):
+        elif action in ("link", "connect", "rename", "servertmdb"):
             records = setup_hooks.store()
             if data.get("serverRevision") != records.revision:
                 return 409, {}
+            if action == "servertmdb":
+                return self._server_tmdb(records, key, value.strip(), data.get("password"))
             if action == "link":
-                return self._inspect(records, server_address(value), expected, revision)
+                # 1.4.3 (review D-16): after a rejected key the saved link was just checked.
+                return self._inspect(records, server_address(value), expected, revision,
+                                     reauth=data.get("reauth") == "true")
             if action == "connect":
                 return self._connect(records, expected, revision, data)
             records.rename(records.revision, key, value)
-        elif action == "cancel":
-            self._disconnect_setup()
         elif action == "forget":
             records = setup_hooks.store()
-            records.forget(data.get("serverRevision"), key)
+            # 1.4.3 (review D-22): its remembered status and any staged grant go too.
+            setup_hooks.forget_server(records, data.get("serverRevision"), key)
             self.recent_check = None
         elif action == "select":
             records = setup_hooks.store()
@@ -292,7 +373,7 @@ class Session:
                 xbmc.executebuiltin("RunScript(script.kodi.xray,"+commands.get(key,key)+")")
         elif action == "review":
             if (not self.tmdb_check or self.tmdb_check != xbmcaddon.Addon().getSetting("tmdb_token")
-                    or self.home.getProperty("XRay.EngineModels") != "ok"):
+                    or not self._models_ready()):
                 return 409, {}
             self._checkpoint(Step.SOURCE, expected, revision)
         elif action == "finish":
@@ -300,10 +381,7 @@ class Session:
             if addon.getSetting("engine_mode") == "external":
                 if self.recent_check is None or self.recent_check != connection.credentials(addon):
                     return 409, {}
-            elif (not self.tmdb_check or self.tmdb_check != addon.getSetting("tmdb_token")
-                  or self.model_attempt == self.home.getProperty("XRay.EngineAttempt")
-                  or self.home.getProperty("XRay.EngineModels") != "ok"
-                  or self.home.getProperty("XRay.RestartEngine") or self.home.getProperty("XRay.EngineStartError")):
+            elif not self.tmdb_check or self.tmdb_check != addon.getSetting("tmdb_token") or not self._models_ready():
                 return 409, {}
             before = expected
             if before.stage != Stage.IN_PROGRESS:
@@ -348,10 +426,10 @@ def serve(home):
                                 else:
                                     now = time.monotonic()
                                     for tab in [tab for tab, state in tabs.items() if state.expiry <= now]:
-                                        del tabs[tab]
+                                        tabs.pop(tab)._disconnect_setup()  # its server sign-in ends too
                                     if session not in tabs:
                                         if len(tabs) >= 100:
-                                            del tabs[min(tabs, key=lambda key: tabs[key].expiry)]
+                                            tabs.pop(min(tabs, key=lambda key: tabs[key].expiry))._disconnect_setup()
                                         tabs[session] = Session(home)
                                     state = tabs[session]
                                     result = state.dispatch(action, body)
@@ -365,3 +443,8 @@ def serve(home):
                         continue
         finally:
             home.clearProperty("XRay.WebBridge")
+            for state in tabs.values():
+                try:
+                    state._disconnect_setup()
+                except Exception:
+                    pass

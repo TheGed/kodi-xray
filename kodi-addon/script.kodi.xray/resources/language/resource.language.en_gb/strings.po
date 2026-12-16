@@ -115,12 +115,12 @@ msgid "Local engine port"
 msgstr "Local engine port"
 
 msgctxt "#32069"
-msgid "Download or update face engine"
-msgstr "Download or update face engine"
+msgid "Download or update Internal engine"
+msgstr "Download or update Internal engine"
 
 msgctxt "#32070"
-msgid "Installs the face engine (about 110 MB) or updates it when a newer one is published."
-msgstr "Installs the face engine (about 110 MB) or updates it when a newer one is published."
+msgid "Installs the Internal engine (about 110 MB) or updates it when a newer one is published."
+msgstr "Installs the Internal engine (about 110 MB) or updates it when a newer one is published."
 
 msgctxt "#32071"
 msgid "Person page"
@@ -359,12 +359,12 @@ msgid "Delete cast photos and recognition data on this device. They are fetched 
 msgstr "Delete cast photos and recognition data on this device. They are fetched again when needed."
 
 msgctxt "#32141"
-msgid "Remove face engine"
-msgstr "Remove face engine"
+msgid "Remove Internal engine"
+msgstr "Remove Internal engine"
 
 msgctxt "#32142"
-msgid "Delete the face engine from this device. Download it again to use X-Ray here."
-msgstr "Delete the face engine from this device. Download it again to use X-Ray here."
+msgid "Delete the Internal engine from this device. Download it again to use X-Ray here."
+msgstr "Delete the Internal engine from this device. Download it again to use X-Ray here."
 
 msgctxt "#32143"
 msgid "Shortcut labels"
@@ -383,12 +383,12 @@ msgid "Colour buttons"
 msgstr "Colour buttons"
 
 msgctxt "#32147"
-msgid "Update face engine automatically"
-msgstr "Update face engine automatically"
+msgid "Update Internal engine automatically"
+msgstr "Update Internal engine automatically"
 
 msgctxt "#32148"
-msgid "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
-msgstr "Once a day, and after the add-on updates, a newer face engine is downloaded while nothing is playing."
+msgid "Once a day, and after the add-on updates, a newer Internal engine is downloaded while nothing is playing."
+msgstr "Once a day, and after the add-on updates, a newer Internal engine is downloaded while nothing is playing."
 
 msgctxt "#32149"
 msgid "Show X-Ray Info first"
@@ -459,8 +459,8 @@ msgid "Cache size on the server (MB)"
 msgstr "Cache size on the server (MB)"
 
 msgctxt "#32166"
-msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
-msgstr "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs face engine 16 or an updated server."
+msgid "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs engine 16 or an updated server."
+msgstr "What the X-Ray server keeps, 10 to 200 MB: cast photos, face data and results, for every Kodi device that uses it. When it is full, the oldest go first. Never more than the server’s free space. Needs engine 16 or an updated server."
 
 msgctxt "#32167"
 msgid "Show"

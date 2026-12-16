@@ -25,7 +25,8 @@ def _request(action, session, body):
         return 503, {}
     port, secret = address.split(":", 1)
     with socket.create_connection(("127.0.0.1", int(port)), timeout=2) as conn:
-        conn.settimeout(24)
+        # 1.4.3 (review D-16): a server waking on demand can take several requests to link.
+        conn.settimeout(45)
         with conn.makefile("rb") as src:
             # Never send a credential to a different process reusing an old port.
             import hashlib

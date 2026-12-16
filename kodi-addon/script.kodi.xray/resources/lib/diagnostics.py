@@ -133,10 +133,10 @@ def _connection(addon, mode, server, home):
 
 
 def show():
-    from .home import version_summary
+    from .home import effective_mode, version_summary
 
     addon, home = xbmcaddon.Addon(), xbmcgui.Window(10000)
-    mode = "external" if addon.getSetting("engine_mode") == "external" else "internal"
+    mode = effective_mode(addon)  # 1.4.3 (review D-21): what the controller uses, not just the setting
     scope = _scope(addon, mode)
     server = external_engine.snapshot(addon.getSetting("backend_url")) if mode == "external" else {}
     versions = [version_summary(addon, server)]

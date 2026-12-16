@@ -1,6 +1,6 @@
 """Storage on this device: clear saved data, remove the face engine.
 
-Both are offered in Settings (next to "Download or update face engine") and on the
+Both are offered in Settings (next to "Download or update Internal engine") and on the
 add-on's start page ("Storage", with the sizes). The engine belongs to the service,
 so the service stops it and deletes the files; this module asks and waits.
 """
@@ -107,7 +107,7 @@ def drop_saved_analyses_once():
 
 def summary():
     """For the start page: "Face engine 280 MB · Saved data 4 MB · 11.9 GB free"."""
-    text = "Face engine {} \u00b7 Saved data {}".format(human(size("remove_engine")), human(size("clear_data")))
+    text = "Internal engine {} \u00b7 Saved data {}".format(human(size("remove_engine")), human(size("clear_data")))
     left = space.free()
     if left is None:
         return text
@@ -118,11 +118,11 @@ QUESTIONS = {
     "clear_data": ("Clear saved data ({size})?",
                    "Cast photos and recognition data are deleted. They are fetched again the next time "
                    "you use X-Ray on a title, which takes a little longer once."),
-    "remove_engine": ("Remove the face engine ({size})?",
+    "remove_engine": ("Remove the Internal engine ({size})?",
                       "X-Ray on this device stops working until you choose “Download or update face "
                       "engine” again. Saved data is kept. An X-Ray server on your network still works."),
 }
-DONE_TEXT = {"clear_data": "Saved data cleared", "remove_engine": "Face engine removed"}
+DONE_TEXT = {"clear_data": "Saved data cleared", "remove_engine": "Internal engine removed"}
 
 
 FAILED = ":failed"  # the service's answer when files stayed (DONE is the action, or action + this)
@@ -166,7 +166,7 @@ def run(action):
         return False
     amount = size(action)
     if action == "remove_engine" and not amount:
-        xbmcgui.Dialog().ok("Kodi X-Ray", "No face engine is installed on this device.")
+        xbmcgui.Dialog().ok("Kodi X-Ray", "No Internal engine is installed on this device.")
         return False
     title, text = QUESTIONS[action]
     if not xbmcgui.Dialog().yesno("Kodi X-Ray", "{}\n{}".format(title.format(size=human(amount)), text)):

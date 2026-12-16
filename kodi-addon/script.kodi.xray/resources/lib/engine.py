@@ -859,10 +859,10 @@ def download_engine(progress=None, force=False, before_swap=None):
     target = engine_dir()
     os.makedirs(target, exist_ok=True)
     if not _plain_dir(target):
-        return "error", "The face engine folder is a link. X-Ray only installs into a normal folder."
+        return "error", "The Internal engine folder is a link. X-Ray only installs into a normal folder."
     lock = _take_install_lock(target)
     if lock is None:
-        return "busy", "The face engine is already being downloaded."
+        return "busy", "The Internal engine is already being downloaded."
     try:
         return _download_engine(progress, force, lock, before_swap)
     finally:
@@ -907,9 +907,9 @@ def _download_engine(progress, force, lock, before_swap=None):
         if not force and os.path.isfile(default_engine_path()) and installed >= offered:
             inside = [path for path in _repair_tree(target) if path == live or path.startswith(live + os.sep)]
             if installed > offered:
-                return "current", "Keeping the newer installed face engine ({}).".format(current)
+                return "current", "Keeping the newer installed Internal engine ({}).".format(current)
             if not inside:
-                return "current", "The face engine is up to date ({}).".format(tag)
+                return "current", "The Internal engine is up to date ({}).".format(tag)
         with urllib.request.urlopen(sha_url, timeout=30) as response:
             expected = response.read().decode("utf-8").split()[0].lower()
         digest = hashlib.sha256()
@@ -918,7 +918,7 @@ def _download_engine(progress, force, lock, before_swap=None):
                 total = int(response.headers.get("Content-Length") or 0)
                 left, need = space.free(target), space.engine_need(total)
                 if left is not None and left < need:
-                    raise _NoSpace("Not enough free space for the face engine: it needs about {} "
+                    raise _NoSpace("Not enough free space for the Internal engine: it needs about {} "
                                    "while installing, and {} is free.".format(_size(need), _size(left)))
                 done = 0
                 while True:
@@ -985,7 +985,7 @@ def _download_engine(progress, force, lock, before_swap=None):
             raise RuntimeError("the archive has no xray-engine folder")
         binary = os.path.join(new, os.path.basename(default_engine_path()))
         if os.path.islink(new) or os.path.islink(binary) or not os.path.isfile(binary) or not os.path.getsize(binary):
-            raise RuntimeError("the archive has no usable face engine for this device")
+            raise RuntimeError("the archive has no usable Internal engine for this device")
         if _not_plain(new):
             raise RuntimeError("unsafe archive (links or special files)")
         # Only now, with the new build unpacked and checked: Windows can't swap the folder of a
@@ -1010,8 +1010,8 @@ def _download_engine(progress, force, lock, before_swap=None):
             _ask_restart()
         if current and current != tag:
             # owner, 2026-12-12: say from which build to which
-            return "installed", "Face engine updated: {} \u2192 {}.".format(current, tag)
-        return "installed", "Face engine {} installed.".format(tag)
+            return "installed", "Internal engine updated: {} \u2192 {}.".format(current, tag)
+        return "installed", "Internal engine {} installed.".format(tag)
     except _Cancelled:
         return "cancelled", "Engine download cancelled."
     except _NoSpace as exc:
