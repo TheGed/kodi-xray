@@ -15,9 +15,9 @@
              group that was empty when the dialog opened (seen on Windows, 2026-12-12). -->
         <setting id="manage_servers" type="action" label="32176">
           <level>0</level>
-          <!-- 1.4.3.1: a request, not a second script. The start page (when it opened Settings) or the
-               service opens Manage servers once Settings has closed, never both at once. -->
-          <data>SetProperty(XRay.OpenServers,true,home)</data>
+          <!-- Saves its own settings, so it closes Settings (saved first) and leaves a request: the start
+               page, or else the service, runs it and then opens Settings again. Other buttons stay over Settings. -->
+          <data>SetProperty(XRay.SettingsAction,manage_servers,home)</data>
           <constraints><allowempty>true</allowempty></constraints>
           <control type="button" format="action"><close>true</close></control>
         </setting>
@@ -43,7 +43,7 @@
         </setting>
         <setting id="test_connection" type="action" label="32175">
           <level>0</level>
-          <data>RunScript(script.kodi.xray,test_connection)</data>
+          <data>SetProperty(XRay.SettingsAction,test_connection,home)</data>
           <constraints><allowempty>true</allowempty></constraints>
           <dependencies><dependency type="visible" setting="engine_mode">external</dependency></dependencies>
           <control type="button" format="action"><close>true</close></control>
@@ -60,7 +60,7 @@
           <data>RunScript(script.kodi.xray,download_engine)</data>
           <constraints><allowempty>true</allowempty></constraints>
           <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
-          <control type="button" format="action"><close>true</close></control>
+          <control type="button" format="action"><close>false</close></control>
         </setting>
         <setting id="auto_update_engine" type="boolean" label="32147" help="32148">
           <level>0</level>
@@ -73,7 +73,7 @@
           <data>RunScript(script.kodi.xray,remove_engine)</data>
           <constraints><allowempty>true</allowempty></constraints>
           <dependencies><dependency type="visible" setting="engine_mode">internal</dependency></dependencies>
-          <control type="button" format="action"><close>true</close></control>
+          <control type="button" format="action"><close>false</close></control>
         </setting>
         <setting id="engine_path" type="path" label="32064" help="32065">
           <level>2</level>
@@ -95,7 +95,7 @@
           <level>0</level>
           <data>RunScript(script.kodi.xray,clear_data)</data>
           <constraints><allowempty>true</allowempty></constraints>
-          <control type="button" format="action"><close>true</close></control>
+          <control type="button" format="action"><close>false</close></control>
         </setting>
         <!-- In MB (owner, 2026-12-12): this device's cache with the engine on it, the server's with a
              server. Never more than the free space: the engine answers what it set. -->
@@ -153,7 +153,7 @@
           <level>0</level>
           <data>RunScript(script.kodi.xray,assign_key)</data>
           <constraints><allowempty>true</allowempty></constraints>
-          <control type="button" format="action"><close>true</close></control>
+          <control type="button" format="action"><close>false</close></control>
         </setting>
         <setting id="auto_pause" type="boolean" label="32011" help="32085">
           <level>1</level>
@@ -180,7 +180,7 @@
           <level>0</level>
           <data>RunScript(script.kodi.xray,assign_panel_key,style)</data>
           <constraints><allowempty>true</allowempty></constraints>
-          <control type="button" format="action"><close>true</close></control>
+          <control type="button" format="action"><close>false</close></control>
         </setting>
         <setting id="style_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
         <setting id="score_button_name" type="string" label="32124" help="32125">
@@ -194,7 +194,7 @@
           <level>0</level>
           <data>RunScript(script.kodi.xray,assign_panel_key,score)</data>
           <constraints><allowempty>true</allowempty></constraints>
-          <control type="button" format="action"><close>true</close></control>
+          <control type="button" format="action"><close>false</close></control>
         </setting>
         <setting id="score_button" type="string" label="32005"><level>4</level><default></default><constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32005</heading></control></setting>
         <setting id="shortcut_keys" type="string" label="32143" help="32144">

@@ -33,6 +33,13 @@ if __name__ == "__main__":
         from resources.lib.first_setup import show_servers
 
         show_servers()
+    elif len(sys.argv) > 2 and sys.argv[1] == "settings_action":
+        from resources.lib.first_run import native_setup_lock
+        from resources.lib.home import run_settings_action
+
+        with native_setup_lock() as free:
+            if free:
+                run_settings_action(sys.argv[2])
     elif len(sys.argv) > 1 and sys.argv[1] == "diagnostics":
         from resources.lib.diagnostics import show
 

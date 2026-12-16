@@ -194,28 +194,38 @@ def finish_setup(addon, step):
         _open_settings(addon)
 
 
-SERVERS_REQUEST = "XRay.OpenServers"
+SETTINGS_ACTION = "XRay.SettingsAction"
+SETTINGS_ACTIONS = ("manage_servers", "test_connection")
 
 
-def take_servers_request():
-    """Settings > Manage servers leaves this request when it closes Settings (1.4.3.1)."""
+def take_settings_action():
+    """Manage servers and Test connection save their own settings, so they close Settings and
+    leave this request. The rest of the Settings buttons open over Settings."""
     window = xbmcgui.Window(10000)
-    if window.getProperty(SERVERS_REQUEST) != "true":
-        return False
-    window.clearProperty(SERVERS_REQUEST)
-    return True
+    action = window.getProperty(SETTINGS_ACTION)
+    window.clearProperty(SETTINGS_ACTION)
+    return action if action in SETTINGS_ACTIONS else ""
+
+
+def run_settings_action(action):
+    """Run the action, then open Settings again (owner, 2026-12-16): Back returns to Settings."""
+    while action and not MONITOR.abortRequested():
+        if action == "manage_servers":
+            from .first_setup import show_servers
+
+            show_servers()
+        else:
+            checks.run()
+        if MONITOR.abortRequested():
+            return
+        xbmcaddon.Addon().openSettings()  # a new Addon reads what the action saved
+        action = take_settings_action()
 
 
 def _open_settings(addon):
     previous = checks.credentials(addon)
     addon.openSettings()
-    if take_servers_request():
-        # 1.4.3.1 (owner, CB1): Manage servers opened as a second script while this start page came
-        # back, and its list stayed behind it holding Kodi's focus. Open it here, then come back.
-        from .first_setup import show_servers
-
-        show_servers()
-        return
+    run_settings_action(take_settings_action())
     if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
         wait_for_engine_download()  # its dialog first: this list never comes back over it
         return

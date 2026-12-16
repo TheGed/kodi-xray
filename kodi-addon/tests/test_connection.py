@@ -86,7 +86,7 @@ def test_saved_credentials_checked_once_off_playback(service, check, kodi, monke
 
 def test_test_connection_manual_action_and_old_server(check, kodi, service, monkeypatch):
     action = ElementTree.parse(ADDON / "resources/settings.xml").find(".//setting[@id='test_connection']")
-    assert action.findtext("data") == "RunScript(script.kodi.xray,test_connection)"
+    assert action.findtext("data") == "SetProperty(XRay.SettingsAction,test_connection,home)"
     assert action.findtext("dependencies/dependency") == "external"
     assert action.findtext("control/close") == "true"
     kodi.settings.update(engine_mode="external", backend_url=URL, linked_key=TOKEN)

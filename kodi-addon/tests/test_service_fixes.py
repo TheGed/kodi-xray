@@ -4142,29 +4142,52 @@ def test_diagnostics_and_version_summary_report_external_when_internal_cannot_ru
     assert home.effective_mode(addon) == "internal"
 
 
-# -- 1.4.3.1 (owner, CB1): Manage servers from Settings opens once, in order ----------------------
+# -- 1.4.3.2 (owner): Settings buttons return to Settings ---------------------------------------
 
-def test_manage_servers_from_the_start_page_opens_after_settings_close(kodi, monkeypatch):
-    """Settings > Manage servers started a second script while the start page came back: the
-    server list stayed behind it and Where faces are checked could not be chosen."""
+def test_settings_buttons_open_over_settings():
+    """Only the two actions that save settings themselves close Settings; the rest open over it."""
+    xml = ElementTree.parse(Path(ADDON_DIR) / "resources/settings.xml")
+    closing = {item.get("id") for item in xml.findall(".//setting[@type='action']")
+               if item.findtext("control/close") == "true"}
+    assert closing == {"manage_servers", "test_connection"}
+    for name in closing:
+        data = xml.find(".//setting[@id='{}']".format(name)).findtext("data")
+        assert data == "SetProperty(XRay.SettingsAction,{},home)".format(name)
+
+
+@pytest.mark.parametrize("action", ["manage_servers", "test_connection"])
+def test_settings_action_from_the_start_page_runs_then_reopens_settings(kodi, monkeypatch, action):
+    """1.4.3.1: the action once, after Settings closed (never behind the start page). 1.4.3.2: then
+    Settings again, with a new Addon so it shows what the action saved; a second action chains."""
     import resources.lib.home as home
     import resources.lib.first_setup as wizard
     window = home.xbmcgui.Window(10000)
     monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: window)  # one Home window, as in Kodi
-    opened = []
+    events, addons = [], []
+    other = "test_connection" if action == "manage_servers" else "manage_servers"
 
-    def open_settings(_self):
-        window.setProperty("XRay.OpenServers", "true")  # what the action leaves when Settings closes
+    def open_settings(self):
+        addons.append(self)
+        events.append("settings")
+        if len(addons) < 3:  # what each button leaves when Settings closes
+            window.setProperty("XRay.SettingsAction", action if len(addons) == 1 else other)
 
     monkeypatch.setattr(home.xbmcaddon.Addon, "openSettings", open_settings, raising=False)
-    monkeypatch.setattr(wizard, "show_servers", lambda: opened.append(window.getProperty("XRay.OpenServers")))
-    home._open_settings(home.xbmcaddon.Addon())
-    assert opened == [""]  # once, after the request was taken
-    assert not window.getProperty("XRay.OpenServers")
+    monkeypatch.setattr(wizard, "show_servers",
+                        lambda: events.append(("manage_servers", window.getProperty("XRay.SettingsAction"))))
+    monkeypatch.setattr(home.checks, "run",
+                        lambda: events.append(("test_connection", window.getProperty("XRay.SettingsAction"))))
+    monkeypatch.setattr(home, "wait_for_engine_download", lambda *a, **k: None)
+    first = home.xbmcaddon.Addon()
+    home._open_settings(first)
+    assert events == ["settings", (action, ""), "settings", (other, ""), "settings"]
+    assert addons[0] is first and addons[1] is not first
+    assert not window.getProperty("XRay.SettingsAction")
 
 
 @pytest.mark.parametrize("home_open", [False, True])
-def test_service_opens_manage_servers_only_when_no_start_page_waits(service, kodi, monkeypatch, tmp_path, home_open):
+@pytest.mark.parametrize("action", ["manage_servers", "test_connection"])
+def test_service_runs_settings_action_only_when_no_start_page_waits(service, kodi, monkeypatch, home_open, action):
     import resources.lib.controller as controller
     import resources.lib.first_run as first_run
     from contextlib import contextmanager
@@ -4176,13 +4199,26 @@ def test_service_opens_manage_servers_only_when_no_start_page_waits(service, kod
         yield not home_open
 
     monkeypatch.setattr(first_run, "native_setup_lock", lock)
-    controller.HOME.setProperty("XRay.OpenServers", "true")
-    service._servers_request_tick()
+    controller.HOME.setProperty("XRay.SettingsAction", action)
+    service._settings_action_tick()
     if home_open:
-        assert ran == [] and controller.HOME.getProperty("XRay.OpenServers") == "true"
-        controller.HOME.clearProperty("XRay.OpenServers")
+        assert ran == [] and controller.HOME.getProperty("XRay.SettingsAction") == action
+        controller.HOME.clearProperty("XRay.SettingsAction")
     else:
-        assert ran == ["RunScript(script.kodi.xray,manage_servers)"]
-        assert not controller.HOME.getProperty("XRay.OpenServers")
-        service._servers_request_tick()
+        assert ran == ["RunScript(script.kodi.xray,settings_action,{})".format(action)]
+        assert not controller.HOME.getProperty("XRay.SettingsAction")
+        service._settings_action_tick()
         assert len(ran) == 1
+
+
+def test_settings_action_script_reopens_settings(kodi, monkeypatch):
+    """Settings opened from Kodi's add-on screen: the service's script runs it and opens Settings."""
+    import resources.lib.home as home
+    import resources.lib.first_setup as wizard
+    events = []
+    monkeypatch.setattr(home.xbmcaddon.Addon, "openSettings", lambda _self: events.append("settings"),
+                        raising=False)
+    monkeypatch.setattr(wizard, "show_servers", lambda: events.append("manage_servers"))
+    monkeypatch.setattr(sys, "argv", [str(Path(ADDON_DIR) / "default.py"), "settings_action", "manage_servers"])
+    runpy.run_path(sys.argv[0], run_name="__main__")
+    assert events == ["manage_servers", "settings"]

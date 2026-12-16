@@ -301,7 +301,7 @@ def test_settings_manage_saved_servers(native, setup, snapshot, monkeypatch, tmp
 
     monkeypatch.setattr(wizard.xbmcgui.Dialog, "input", rename, raising=False)
     setting = ElementTree.parse(ADDON / "resources/settings.xml").find(".//setting[@id='manage_servers']")
-    assert setting.findtext("data") == "SetProperty(XRay.OpenServers,true,home)"  # 1.4.3.1
+    assert setting.findtext("data") == "SetProperty(XRay.SettingsAction,manage_servers,home)"
     assert setting.findtext("control/close") == "true"
     monkeypatch.setattr(sys, "argv", [str(ADDON / "default.py"), "manage_servers"])
     runpy.run_path(sys.argv[0], run_name="__main__")
