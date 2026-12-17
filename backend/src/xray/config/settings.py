@@ -71,8 +71,10 @@ class RecognitionSettings(BaseModel):
     possible_threshold: float = Field(0.30, ge=-1, le=1)
     # Below possible_threshold, a closest match still counts as possible when it
     # stands out from the second-closest actor by possible_margin (no coin flips).
-    possible_floor: float = Field(0.24, ge=-1, le=1)
-    possible_margin: float = Field(0.06, ge=0, le=2)
+    # Owner 2026-12-17: 0.27 and a lead of 8 points. Labelled film frames had no right
+    # card in 0.24-0.30; the four known wrong ones (Eman Esfandi, a hand) sat there.
+    possible_floor: float = Field(0.27, ge=-1, le=1)
+    possible_margin: float = Field(0.08, ge=0, le=2)
     # Screen mode: faces the detector is less sure of (rotated, lying down) are
     # kept from this score, but only shown when the match is accepted.
     weak_detector_threshold: float = Field(0.30, ge=0, le=1)

@@ -647,8 +647,10 @@ def test_hand_set_engine_is_not_given_idle_exit(kodi, monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "kill_stale_engines", lambda *_: None)
     monkeypatch.setattr(engine, "wait_port_free", lambda *_: True)
     monkeypatch.setattr(engine.subprocess, "Popen", Popen)
-    assert engine.Engine().start(str(binary), 8789, "") is None
+    instance = engine.Engine()
+    assert instance.start(str(binary), 8789, "") is None
     assert "--idle-exit" not in started["args"] and "--parent-pid" in started["args"]
+    assert instance.version == 0  # engine-v29 features (the raw frame) are never assumed for it
 
 
 # -- 6. waits end at once when Kodi shuts down ----------------------------------

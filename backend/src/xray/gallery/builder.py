@@ -7,6 +7,7 @@ import socket
 import sqlite3
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -18,6 +19,7 @@ import numpy as np
 
 from xray.config import Settings
 from xray.db import Database
+from xray.imageurls import better_size, photo_key
 from xray.metadata import MetadataProvider
 from xray.recognition import FaceRecognitionBackend
 from xray.recognition.backend import load_bgr
@@ -34,22 +36,49 @@ class GalleryBuilder:
     DOWNLOADS = 6
     _cpu_lock = threading.Lock()
     REST = 1.0  # after each piece of face work, a pause as long as it took: at most half the time busy
+    # Engine 29: no rest while a press waits for these photos (the add-on asks for the count every
+    # 0.5 s while its dock says "Getting cast photos"). Foreground work first, as an OS scheduler
+    # boosts the window in front; the pace comes back a few seconds after the last ask.
+    WAIT_HOLD = 5.0
+    _waited_until = [0.0]
+
+    @classmethod
+    def press_waits(cls) -> None:
+        cls._waited_until[0] = time.monotonic() + cls.WAIT_HOLD
+
+    def _rest(self) -> float:
+        return 0.0 if time.monotonic() < GalleryBuilder._waited_until[0] else self.REST
 
     class _Paced:
         """The face work, one piece at a time over all threads, then a rest as long as it took:
         the old one-person-at-a-time worker rested while it waited for TMDb; with several people
-        at once there is always work waiting, and OpenCV uses every core it gets."""
+        at once there is always work waiting. While nobody waits it runs on one thread."""
 
         def __init__(self, owner):
             self.owner = owner
 
         def __enter__(self):
             GalleryBuilder._cpu_lock.acquire()
-            self.started = time.monotonic()
-
-        def __exit__(self, *_exc):
             try:
-                time.sleep((time.monotonic() - self.started) * self.owner.REST)
+                # Engine 29, decided once this piece's turn has come (review: not while it queued):
+                # a press being analysed goes first; then one thread while nobody waits, the press
+                # threads while a press waits for these photos.
+                recognizer = getattr(self.owner, "recognizer", None)
+                wait = getattr(recognizer, "wait_for_presses", None)
+                if wait is not None:
+                    wait()
+                background = getattr(recognizer, "background", None)
+                self.threads = background() if background is not None and self.owner._rest() > 0 else nullcontext()
+                self.started = time.monotonic()
+                self.threads.__enter__()
+            except BaseException:
+                GalleryBuilder._cpu_lock.release()
+                raise
+
+        def __exit__(self, *exc):
+            try:
+                self.threads.__exit__(*exc)
+                time.sleep((time.monotonic() - self.started) * self.owner._rest())
             finally:
                 GalleryBuilder._cpu_lock.release()
             return False
@@ -166,7 +195,14 @@ class GalleryBuilder:
             existing_sources = self.database.embedding_sources(
                 int(job["person_id"]), self.recognizer.model_id, self.recognizer.model_version
             )
-            urls = [url for url in urls if url not in existing_sources]
+            # Engine 29: one size of each photo, never one already stored in another size.
+            stored = {photo_key(source) for source in existing_sources}
+            picked: dict[str, str] = {}
+            for url in urls:
+                key = photo_key(url)
+                if key not in stored and (key not in picked or better_size(picked[key], url)):
+                    picked[key] = url
+            urls = list(picked.values())
             needs_portrait = not person.get("portrait_path")
             successes = 0
             failures: list[str] = []

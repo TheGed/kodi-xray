@@ -68,6 +68,13 @@ You need a 64-bit Linux machine with Docker and the Compose plugin
    between them. The Web UI uses your Kodi web login. If Kodi uses HTTP, credentials
    travel unencrypted between your browser and Kodi. Use a trusted network.
 
+**CPU.** The `cpus:` line limits how much CPU time the server gets. The default, 2, is enough.
+Use a whole number no higher than the machine's CPU count: Docker won't start the container
+otherwise, so on a 1-CPU machine set `cpus: 1`. With 4 or more free cores (a Raspberry Pi 4 or 5
+has 4), 3 or 4 makes each press of the X-Ray button faster. The engine uses at most 4 CPUs, so a
+higher number does nothing. It only uses CPU while it answers a press or prepares cast photos, and
+cast photos prepared in the background use one CPU.
+
 **Password recovery** works from an interactive container console.
 Run `xrayctl reset-password` inside the running container or
 `docker compose exec xray-api xrayctl reset-password` on the host.

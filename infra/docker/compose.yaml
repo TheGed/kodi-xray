@@ -22,7 +22,9 @@ services:
     # The gallery worker runs inside since 1.2.0 (there was an xray-worker container before).
     # While nothing is asked only a small listener runs; the engine starts at the next request.
     mem_limit: 1g
-    cpus: 1.5
+    # 2 is enough. Use a whole number no higher than the machine's CPU count.
+    # With 4 or more free cores, 3 or 4 makes each X-Ray button press faster.
+    cpus: 2
 
 volumes:
   xray-data:

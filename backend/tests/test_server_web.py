@@ -142,3 +142,20 @@ def test_tls_identity_persists(tmp_path,monkeypatch):
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(options["ssl_certfile"],options["ssl_keyfile"])
     assert len(identity)==64 and tls_options(tmp_path)[1]==identity
+
+
+def test_a_closed_setup_says_how_this_kind_of_server_opens_it(web, monkeypatch):
+    from xray import server_web
+
+    app, state = web
+    c = browser(app)
+    state.deadline = time.monotonic() - 1
+    for platform, container, host in (("win32", None, "windows"), ("linux", "1", "docker"), ("linux", None, "service")):
+        monkeypatch.setattr(server_web.sys, "platform", platform)
+        if container:
+            monkeypatch.setenv("XRAY_CONTAINER", container)
+        else:
+            monkeypatch.delenv("XRAY_CONTAINER", raising=False)
+        assert post(c, "status").json()["host"] == host
+    state.deadline = time.monotonic() + 900
+    assert "host" not in post(c, "status").json()  # open: nothing to explain

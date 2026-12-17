@@ -18,6 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
 
 from xray import __version__
 from xray.server_auth import DeviceGrants
@@ -25,6 +26,7 @@ from xray.server_web import install_routes
 from xray import progress as xray_progress_store
 from xray.api.schemas import (
     CacheLimit,
+    FrameMetadata,
     FrameXRayRequest,
     HealthResponse,
     SessionStartRequest,
@@ -37,6 +39,7 @@ from xray.api.schemas import (
 )
 from xray.config import Settings, load_settings
 from xray.db import Database
+from xray.gallery import GalleryBuilder
 from xray.logsafe import quiet_and_redact
 from xray.media import FrameExtractor, PathResolutionError, SecurePathResolver
 from xray.metadata import CompositeMetadataProvider
@@ -281,9 +284,13 @@ async def xray_frame(request: FrameXRayRequest) -> dict:
         raise HTTPException(status_code=422, detail="image is not valid base64") from exc
     if len(image) > svc.settings.screen.max_upload_bytes:
         raise HTTPException(status_code=413, detail="image is too large")
+    return await _analyze_frame(svc, request, image)
+
+
+async def _analyze_frame(svc: Services, frame: FrameMetadata, image: bytes | memoryview) -> dict:
     svc.metrics["requests"] += 1
     try:
-        result = await run_in_threadpool(svc.analyzer.analyze_frame, request, image)
+        result = await run_in_threadpool(svc.analyzer.analyze_frame, frame, image)
     except ValueError as exc:
         svc.metrics["errors"] += 1
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -292,6 +299,36 @@ async def xray_frame(request: FrameXRayRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     svc.metrics["cache_hits" if result["cache_hit"] else "cache_misses"] += 1
     return result
+
+
+FRAME_METADATA_MAX = 1024**2  # the JSON part of a raw frame: media (at most 50 cast), playback
+
+
+@app.post("/api/v1/xray/frame/raw", response_model=XRayResponse, dependencies=[Depends(require_auth)])
+async def xray_frame_raw(request: Request, x_metadata_length: int = Header(ge=2, le=FRAME_METADATA_MAX)) -> dict:
+    """engine-v29: /api/v1/xray/frame without Base64 and its 11 MB JSON string per 1920x1080 frame.
+    The body (application/octet-stream) is the request's JSON fields but "image", X-Metadata-Length
+    bytes, then the picture's own bytes. Same checks, limits, picture identity and answer."""
+    svc = services()
+    if not svc.settings.screen.enabled:
+        raise HTTPException(status_code=422, detail="screen mode is disabled")
+    limit = x_metadata_length + svc.settings.screen.max_upload_bytes
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail="image is too large")
+    body = bytearray()  # read in pieces and given up past the limit, as the gallery's downloads
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise HTTPException(status_code=413, detail="image is too large")
+    try:
+        frame = FrameMetadata.model_validate_json(body[:x_metadata_length])
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+    image = memoryview(body)[x_metadata_length:]  # no second copy of the picture
+    if len(image) < 12:  # as the JSON form's 16 Base64 characters
+        raise HTTPException(status_code=422, detail="image is missing")
+    return await _analyze_frame(svc, frame, image)
 
 
 @app.post("/api/v1/xray/video", response_model=XRayResponse, dependencies=[Depends(require_auth)])
@@ -380,6 +417,8 @@ def media_gallery(media_key: str) -> dict:
     if media_id is None:
         raise HTTPException(status_code=404, detail="unknown media")
     ready, queued = svc.database.gallery_counts(media_id, svc.recognizer.model_id, svc.recognizer.model_version)
+    if queued:
+        GalleryBuilder.press_waits()  # engine-v29: a press waits for these photos: full speed
     return {"gallery_ready": ready, "gallery_queued": queued}
 
 

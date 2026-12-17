@@ -125,6 +125,13 @@ class Database:
         # clears for both (owner, 2026-12-12: clean-ups must never pile up).
         self._room_lock = threading.Lock()
         self.portrait_lock = threading.Lock()
+        # Set when a committed write queued a cast photo job: the gallery worker of this engine
+        # starts on it at once instead of at its next one-second look.
+        self.gallery_jobs_added = threading.Event()
+        self._jobs_added = threading.local()  # per thread: its own uncommitted job only
+        # Raised before every deletion of cached answers that a gallery or cast change makes:
+        # an answer kept after its reply is not written when this moved since its analysis began.
+        self.answers_changed = 0
 
     # -- cache limit (engine-v16): what X-Ray may keep here, in bytes --------------------------
     def get_setting(self, key: str) -> str | None:
@@ -308,7 +315,10 @@ class Database:
         try:
             yield connection
             connection.commit()
+            if getattr(self._jobs_added, "pending", False):  # engine 29: the worker starts at once
+                self.gallery_jobs_added.set()
         finally:
+            self._jobs_added.pending = False
             connection.close()
 
     def initialize(self) -> None:
@@ -448,6 +458,7 @@ class Database:
                     )
                     changed = changed or cursor.rowcount > 0
             if changed:
+                self.answers_changed += 1  # engine 29: a cache write still on its way is dropped
                 connection.execute("DELETE FROM analyses WHERE media_id=?", (media_id,))
 
     def enqueue_gallery(
@@ -474,6 +485,7 @@ class Database:
                           AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=gallery_jobs.person_id))""",
                 (media_id, person_id, json.dumps(urls), now, now),
             )
+            self._jobs_added.pending = True  # the worker is woken once this is committed
 
     # A job is tried at most ATTEMPTS times. A claimed ("running") job whose worker died is claimed
     # again once its lease is over, and a worker starting up takes back what its predecessor held
@@ -600,6 +612,7 @@ class Database:
                     time.time(),
                 ),
             )
+            self.answers_changed += 1  # engine 29: a cache write still on its way is dropped
             connection.execute(
                 "DELETE FROM analyses WHERE media_id IN (SELECT media_id FROM roles WHERE person_id=?)",
                 (person_id,),
@@ -626,7 +639,7 @@ class Database:
         with self.connect() as connection:
             rows = connection.execute(
                 """SELECT p.id person_id,p.external_id,p.name,p.portrait_path,e.vector,e.dimension,
-                          json_group_array(DISTINCT r.role) roles,MIN(r.series) series
+                          e.id embedding_id,e.source,json_group_array(DISTINCT r.role) roles,MIN(r.series) series
                    FROM roles r JOIN people p ON p.id=r.person_id
                    JOIN embeddings e ON e.person_id=p.id
                    WHERE r.media_id=? AND e.model_id=? AND e.model_version=?
@@ -634,6 +647,14 @@ class Database:
                    GROUP BY p.id,e.id""",
                 (media_id, model_id, model_version, media_id),
             ).fetchall()
+        # A TMDb photo stored in two sizes (before engine 29) counts once: no rebuild needed.
+        kept: dict[tuple[int, Any], Any] = {}
+        for row in rows:
+            photo = imageurls.photo_key(row["source"])
+            key = (row["person_id"], photo if photo != row["source"] else row["embedding_id"])
+            if key not in kept or imageurls.better_size(kept[key]["source"], row["source"]):
+                kept[key] = row
+        rows = list(kept.values())
         return [
             {
                 "person_id": row["person_id"],
@@ -663,7 +684,10 @@ class Database:
         model_id: str,
         response: dict[str, Any],
         latency_ms: float,
+        unchanged_since: int | None = None,
     ) -> None:
+        if unchanged_since is not None and self.answers_changed != unchanged_since:
+            return  # the gallery or the cast changed meanwhile: this answer may be out of date
         self.make_room(cache_limit=False)  # free space only: the limit is the gallery worker's
         with self.connect() as connection:
             connection.execute(
@@ -864,6 +888,7 @@ class Database:
 
     def invalidate_media(self, media_key: str) -> int:
         with self.connect() as connection:
+            self.answers_changed += 1  # engine 29: a cache write still on its way is dropped
             cursor = connection.execute(
                 "DELETE FROM analyses WHERE media_id=(SELECT id FROM media WHERE media_key=?)",
                 (media_key,),
@@ -907,6 +932,7 @@ class Database:
             ).rowcount
             if media_ids:
                 media_placeholders = ",".join("?" for _ in media_ids)
+                self.answers_changed += 1  # engine 29: a cache write still on its way is dropped
                 connection.execute(
                     f"DELETE FROM analyses WHERE media_id IN ({media_placeholders})", media_ids
                 )

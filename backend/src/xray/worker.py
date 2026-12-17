@@ -60,7 +60,10 @@ def run_loop(should_stop, recognizer=None, database=None) -> None:
                 except Exception:  # never let housekeeping stop the worker
                     logging.exception("maintenance failed")
                 next_maintenance = time.monotonic() + 86400
-            time.sleep(1)  # nothing to fetch: look again in a second (a new title waits at most that)
+            # Nothing to fetch: look again in a second, or at once when this engine queues a job
+            # (engine 29: a new title's photos no longer wait for the next look).
+            if database.gallery_jobs_added.wait(1):
+                database.gallery_jobs_added.clear()
 
 
 def main() -> None:

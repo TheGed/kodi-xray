@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
+import sys
 import re
 import secrets
 import threading
@@ -41,6 +43,14 @@ def _label(value):
 
 def _json(payload, status=200):
     return JSONResponse(payload, status_code=status, headers=HEADERS)
+
+
+def server_host() -> str:
+    """How a closed setup opens again: windows (the Kodi X-Ray Server app), docker (a restart
+    opens the 15-minute window, see bootstrap_deadline) or service (the install guide's command)."""
+    if sys.platform == "win32":
+        return "windows"
+    return "docker" if os.getenv("XRAY_CONTAINER") == "1" else "service"
 
 
 class ServerWeb:
@@ -114,6 +124,8 @@ class ServerWeb:
         initial = not self.admin.is_initialized()
         result = {"initialized": not initial, "claimable": initial and self._allowed(),
                   "signedIn": bool(generation), "identity": self.identity, "engine": self.version()}
+        if initial and not result["claimable"]:
+            result["host"] = server_host()  # how to open setup again differs (owner, 2026-12-17)
         if generation:
             result["tmdb"] = bool(self.svc.settings.tmdb_token)
             result["devices"] = self.devices.entries()

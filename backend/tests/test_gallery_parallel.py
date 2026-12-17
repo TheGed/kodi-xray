@@ -12,6 +12,12 @@ from xray.gallery.builder import GalleryBuilder
 from xray.recognition.backend import load_bgr
 
 
+@pytest.fixture(autouse=True)
+def nobody_waits(monkeypatch):
+    """A gallery count asked by another test in this run never lifts the pace here."""
+    monkeypatch.setattr(GalleryBuilder, "_waited_until", [0.0])
+
+
 class FakeDb:
     def __init__(self):
         self.path = SimpleNamespace(parent=None)
@@ -413,3 +419,90 @@ def test_face_work_rests_as_long_as_it_took():
     spans.sort()
     assert all(b[0] >= a[1] + 0.045 for a, b in zip(spans, spans[1:]))  # one at a time, a rest between
     assert time.monotonic() - started >= 0.29
+
+
+def test_face_work_runs_without_rests_while_a_press_waits():
+    """Engine 29: the gentle pace for background photos, full speed while a press waits for them."""
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+
+    def run(pieces):
+        started = time.monotonic()
+        for _ in range(pieces):
+            with builder._cpu:
+                time.sleep(0.05)
+        return time.monotonic() - started
+
+    assert run(2) >= 0.19  # nobody waits: a rest as long as each piece
+    GalleryBuilder.press_waits()
+    assert run(2) < 0.15  # a press waits: no rest
+    GalleryBuilder._waited_until[0] = time.monotonic() - 0.01  # WAIT_HOLD after the last count
+    assert run(1) >= 0.095
+
+
+def dedupe_db(stored):
+    db = FakeDb()
+    db.embedding_sources = lambda *_a: set(stored)
+    db.count_embeddings = lambda *_a: len(stored)
+    db.person_checked_since = lambda *_a: False  # due for another look
+    return db
+
+
+@pytest.mark.parametrize("stored,expected", [
+    ([], ["https://image.tmdb.org/t/p/w300/a.jpg", "https://image.tmdb.org/t/p/w300/b.jpg",
+          "https://img.example/c/a.jpg"]),
+    (["https://image.tmdb.org/t/p/original/b.jpg"],
+     ["https://image.tmdb.org/t/p/w300/a.jpg", "https://img.example/c/a.jpg"]),
+])
+def test_one_size_of_each_tmdb_photo_becomes_a_reference(stored, expected):
+    """Phase 5/7 M2: Kodi's original and TMDb's w300 of one photo are one reference, a sized one."""
+    db = dedupe_db(stored)
+    kodi = ["https://image.tmdb.org/t/p/original/a.jpg", "https://image.tmdb.org/t/p/original/b.jpg",
+            "https://img.example/c/a.jpg"]  # another host: never keyed by file name
+    db.claim_gallery_job = lambda: {"id": 1, "person_id": 7, "urls_json": json.dumps(kodi)}
+    db.person_external_ids = lambda _pid: ["tmdb:7"]
+    recognizer = SimpleNamespace(ready=True, model_id="m", model_version="1",
+                                 align=lambda img, face: img, embed=lambda img: np.zeros(128))
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+    builder.settings = SimpleNamespace(metadata=SimpleNamespace(reference_images_per_actor=5))
+    builder.database, builder.recognizer, builder.REST = db, recognizer, 0.0
+    builder.metadata = SimpleNamespace(get_person_images=lambda _id: [
+        "https://image.tmdb.org/t/p/w300/a.jpg", "https://image.tmdb.org/t/p/w300/b.jpg"])
+    fetched = []
+    builder._download = lambda url: fetched.append(url) or np.zeros((10, 10, 3), np.uint8)
+    builder._select_reference_face = lambda image: ("face", 1.0, image)
+    assert builder.run_one()
+    assert db.finished == (1, None)
+    assert sorted(fetched) == sorted(db.added) == sorted(expected)
+
+
+def test_existing_galleries_use_one_size_of_each_photo(tmp_path):
+    """References stored in two sizes before engine 29 count once when matching, no rebuild."""
+    db = Database(tmp_path / "xray.db")
+    db.initialize()
+    media = db.upsert_media("key", "kodi-screen", 0.0, {"title": "Film"})
+    person, other = db.upsert_person("tmdb:1", "One"), db.upsert_person("tmdb:2", "Two")
+    for pid in (person, other):
+        db.set_roles(media, pid, ["Role"])
+    sources = {
+        (person, "https://image.tmdb.org/t/p/original/x.jpg"): [1.0, 0.0],
+        (person, "https://image.tmdb.org/t/p/w300/x.jpg"): [0.0, 1.0],
+        (person, "https://image.tmdb.org/t/p/w300/y.jpg"): [0.6, 0.8],
+        (other, "https://image.tmdb.org/t/p/original/x.jpg"): [0.8, 0.6],  # another person's own photo
+        (other, "kodi"): [0.3, 0.9],
+        (other, "kodi "): [0.9, 0.3],
+    }
+    for (pid, source), vector in sources.items():
+        db.add_embedding(pid, np.asarray(vector, dtype=np.float32), "m", "1", source, 1.0)
+    gallery = db.gallery_for_media(media, "m", "1")
+    kept = sorted((row["person_id"], tuple(np.round(row["vector"], 1))) for row in gallery)
+    assert kept == sorted([(person, (0.0, 1.0)), (person, (0.6, 0.8)), (other, (0.8, 0.6)),
+                           (other, (0.3, 0.9)), (other, (0.9, 0.3))])
+
+
+def test_photo_key_names_one_tmdb_photo_in_any_size():
+    from xray.imageurls import photo_key
+
+    wrapped = "image://https%3a%2f%2fimage.tmdb.org%2ft%2fp%2foriginal%2fa.jpg/"
+    assert photo_key(wrapped) == photo_key("https://image.tmdb.org/t/p/h632/a.jpg") == "tmdb:a.jpg"
+    for other in ("https://img.example/t/p/w300/a.jpg", "https://image.tmdb.org/a.jpg", "photo"):
+        assert photo_key(other) == other

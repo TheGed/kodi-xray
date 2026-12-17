@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import secrets
 import shutil
 import sqlite3
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -28,7 +31,15 @@ logger = logging.getLogger("xray.analyzer")
 
 # Part of the analysis cache key: a paused frame is analysed again after an
 # engine update instead of returning a result made with the old rules.
-ANALYZER_VERSION = "9"  # 1.3.2: older answers split role names at commas
+ANALYZER_VERSION = "10"  # engine 29: Possible below 0.30 needs 0.27 and an 8-point lead (9: role names at commas)
+# Size of the quick look at a turned frame (someone lying down) before its full-size detection.
+TURNED_PROBE_SCALE = 0.5
+# How long an unchanged title and cast (same request data) skips its database writes.
+REGISTERED_REUSE_SEC = 300.0
+
+
+def _resolved(picture_id: Any) -> str:
+    return picture_id() if callable(picture_id) else picture_id
 
 
 class SceneAnalyzer:
@@ -48,6 +59,14 @@ class SceneAnalyzer:
         self.recognizer = recognizer
         self.metadata = metadata
         self._video_share_key = secrets.token_bytes(32)
+        # media_key -> (media_id, fingerprint of the request's title and cast, monotonic time)
+        self._registered: dict[str, tuple[int, str, float]] = {}
+        self._last_registered: str | None = None
+        # Engine 29: an answer is kept in the cache after it was sent (its picture digest and the
+        # database write cost ~40 ms on a small server). One writer keeps them in order; a cache
+        # lookup waits for writes still in flight, so the cache behaves as before.
+        self._stores = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xray-store")
+        self._last_store: Future | None = None
 
     @property
     def _cache_id(self) -> str:
@@ -59,6 +78,12 @@ class SceneAnalyzer:
         return "{}/{}/{}/{}".format(self._cache_id, self.recognizer.model_version, source, color)
 
     def analyze(self, request: XRayRequest) -> dict[str, Any]:
+        """Mapped file (NFS): the press goes before background face work, as in _analyze_image."""
+        press = getattr(self.recognizer, "press", None)
+        with press() if press is not None else nullcontext():
+            return self._analyze_mapped(request)
+
+    def _analyze_mapped(self, request: XRayRequest) -> dict[str, Any]:
         started = time.monotonic()
         resolved = self.resolver.resolve(request.media.file)
         probe = self.extractor.probe(resolved.path)
@@ -72,6 +97,7 @@ class SceneAnalyzer:
         if not request.media.cast and not self.database.media_has_roles(media_id):
             self._sync_metadata_cast(media_id, self.metadata.get_cast(request.media))
         bucket = round(request.playback.position / self.settings.analysis.cache_window_sec)
+        self.wait_for_stores()
         cached = self.database.get_cached(media_id, bucket, self._cache_id)
         if cached and cached.get("timestamp") == request.playback.position:
             cached["cache_hit"] = True
@@ -79,6 +105,7 @@ class SceneAnalyzer:
             return cached
         if not self.recognizer.ready:
             raise RuntimeError("face recognition model is unavailable")
+        changes = getattr(self.database, "answers_changed", None)  # before the gallery is read
         gallery = self.database.gallery_for_media(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
@@ -93,7 +120,7 @@ class SceneAnalyzer:
             # detectable faces, so avoid two expensive decodes in that common case.
             if not central_faces:
                 return self._store_response(
-                    request, media_id, media_key, bucket, central.shape, [], 0, started
+                    request, media_id, media_key, bucket, central.shape, [], 0, started, unchanged_since=changes
                 )
 
             central_evidence = [
@@ -120,7 +147,8 @@ class SceneAnalyzer:
                         for (face, _vector), match in zip(central_evidence, fast_matches)
                     ]
                     return self._store_response(
-                        request, media_id, media_key, bucket, central.shape, people, 0, started
+                        request, media_id, media_key, bucket, central.shape, people, 0, started,
+                        unchanged_since=changes,
                     )
 
             neighbor_paths = self.extractor.extract_neighbors(
@@ -148,20 +176,37 @@ class SceneAnalyzer:
                     continue
                 people.append(self._person(face, match, central.shape))
             return self._store_response(
-                request, media_id, media_key, bucket, central.shape, people, unknown, started
+                request, media_id, media_key, bucket, central.shape, people, unknown, started,
+                unchanged_since=changes,
             )
         finally:
             self.extractor.cleanup(workspace)
 
     def register_screen_media(self, media: Any, cast_from_metadata: bool = True) -> tuple[int, str]:
-        """Create or reuse the media row for an item identified by its ids only."""
+        """Create or reuse the media row for an item identified by its ids only.
+
+        Session start and every press send the same title and cast: writing them again costs
+        40–80 ms on a small server (each write commits). An unchanged request within a few
+        minutes reuses the row, checked by a read so a pruned or rebuilt row is written again."""
         media_key = media_identity_key(media)
+        fingerprint = hashlib.sha256(json.dumps(
+            media.model_dump(exclude={"file"}), sort_keys=True, default=str).encode()).hexdigest()
+        known = self._registered.get(media_key)
+        # Only the title last registered: coming back to another one moves it to the front again
+        # (updated_at decides the gallery's order and which title the cache keeps; review).
+        if known and media_key == self._last_registered and known[1] == fingerprint and time.monotonic() - known[2] < REGISTERED_REUSE_SEC \
+                and self.database.media_id(media_key) == known[0]:
+            return known[0], media_key
         media_id = self.database.upsert_media(
             media_key, "kodi-screen", 0.0, media.model_dump(exclude={"cast", "file"})
         )
+        self._last_registered = media_key
         self._sync_cast(media_id, media.cast)
         if cast_from_metadata and not media.cast and not self.database.media_has_roles(media_id):
             self._sync_metadata_cast(media_id, self.metadata.get_cast(media))
+        if media.cast or self.database.media_has_roles(media_id):
+            # (a cast lookup that found nobody is tried again at the next press)
+            self._registered[media_key] = (media_id, fingerprint, time.monotonic())
         return media_id, media_key
 
     def crew_for(self, media_id: int, media: Any) -> list[dict[str, Any]]:
@@ -186,9 +231,16 @@ class SceneAnalyzer:
             # engine-v28: and the aspect a Surface frame is drawn back to (a stretched and an
             # unstretched reading of the same pixels never share an answer).
             aspect = f":{request.display_aspect!r}" if request.display_aspect is not None else ""
-            digest = hashlib.sha256(f"{request.pixel_format}:{request.width}:{request.height}{aspect}:".encode())
-            digest.update(image_bytes)
-            identity = digest.hexdigest()
+            # Engine 29: worked out only when needed (a cached answer to compare, or the answer
+            # kept after it was sent): 23 ms for a 1080p frame on a small server CPU.
+            known: list[str] = []
+
+            def identity() -> str:
+                if not known:
+                    digest = hashlib.sha256(f"{request.pixel_format}:{request.width}:{request.height}{aspect}:".encode())
+                    digest.update(image_bytes)
+                    known.append(digest.hexdigest())
+                return known[0]
         return self._analyze_image(
             request,
             lambda: frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color,
@@ -213,16 +265,18 @@ class SceneAnalyzer:
         )
 
     def _analyze_image(
-        self, request: XRayRequest, load_frame, source: str, *, picture_id: str | None = None
+        self, request: XRayRequest, load_frame, source: str, *, picture_id: Any = None
     ) -> dict[str, Any]:
+        press = getattr(self.recognizer, "press", None)
         try:
-            return self._analyze_picture(request, load_frame, source, picture_id=picture_id)
+            with press() if press is not None else nullcontext():
+                return self._analyze_picture(request, load_frame, source, picture_id=picture_id)
         except Exception:
             progress.discard(getattr(request, "progress_id", None))
             raise
 
     def _analyze_picture(
-        self, request: XRayRequest, load_frame, source: str, *, picture_id: str | None = None
+        self, request: XRayRequest, load_frame, source: str, *, picture_id: Any = None
     ) -> dict[str, Any]:
         started = time.monotonic()
         media_id, media_key = self.register_screen_media(request.media)
@@ -234,8 +288,10 @@ class SceneAnalyzer:
         )
         cache_id = self._picture_cache_id(source, getattr(request, "color", "sdr"))
         cacheable = not queued and getattr(request, "use_cache", True)
+        if cacheable:
+            self.wait_for_stores()
         cached = self.database.get_cached(media_id, bucket, cache_id) if cacheable else None
-        if cached and picture_id is not None and cached.pop("_picture_id", None) != picture_id:
+        if cached and picture_id is not None and cached.pop("_picture_id", None) != _resolved(picture_id):
             cached = None  # Also covers legacy rows with no share.
         if cached and cached.pop("_gallery_ready", None) != ready:
             cached = None  # Episode credits may have arrived since an early, apparently complete result.
@@ -260,6 +316,7 @@ class SceneAnalyzer:
         progress.report(pid, kind, "reading")
         frame = self._downscale(load_frame())
         progress.report(pid, kind, "detecting")
+        changes = getattr(self.database, "answers_changed", None)  # before the gallery is read
         gallery = self.database.gallery_for_media(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
@@ -280,10 +337,15 @@ class SceneAnalyzer:
         progress.report(pid, kind, "matching", 0, len(faces), **geometry)
         retry_with_gallery = False
         for index, (face, view, image) in enumerate(faces):
+            weak = face.detector_confidence < rec.detector_threshold
+            if weak and min(view.bbox[2], view.bbox[3]) < rec.confident_face_pixels:
+                # Engine 29: unsure and small can never be shown (a small face is never accepted,
+                # an unsure one only as accepted) nor ask for a retry: no embedding (25-40 ms).
+                progress.report(pid, kind, "matching", index + 1, len(faces), **geometry)
+                continue
             vector = self.recognizer.embed(self.recognizer.align(image, face))
             progress.report(pid, kind, "matching", index + 1, len(faces), **geometry)
             match = match_embedding(vector, gallery, rec.match_threshold, rec.match_margin)
-            weak = face.detector_confidence < rec.detector_threshold
             logger.info(
                 "frame face best=%s similarity=%.3f margin=%.3f accepted=%s detector=%.2f%s",
                 match.candidate, match.best, match.margin, match.accepted, face.detector_confidence,
@@ -334,7 +396,7 @@ class SceneAnalyzer:
         response = self._store_response(
             request, media_id, media_key, bucket, frame.shape, people, unknown, started, unknown_boxes,
             store=cacheable, cache_id=cache_id, picture_id=picture_id,
-            gallery_ready=ready, retry_with_gallery=retry_with_gallery,
+            gallery_ready=ready, retry_with_gallery=retry_with_gallery, unchanged_since=changes,
         )
         response["source"] = source
         response["crew"] = crew
@@ -367,9 +429,14 @@ class SceneAnalyzer:
         import cv2
 
         height, width = frame.shape[:2]
+        both = [(code, np.ascontiguousarray(cv2.rotate(frame, code)))
+                for code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE)]
+        # A hint either way pays for both full-size passes: at half size the detector can see
+        # a lying face in the other direction than at full size (real frames, 2026-12-17).
+        if not any(self._turned_face_hint(turned) for _code, turned in both):
+            return []
         found = []
-        for code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
-            turned = np.ascontiguousarray(cv2.rotate(frame, code))
+        for code, turned in both:
             for face in self._distinct(self.recognizer.detect(turned)):
                 if not self._facing_camera(face):
                     continue
@@ -385,6 +452,23 @@ class SceneAnalyzer:
             if not any(self._overlap(item[1].bbox, other[1].bbox) > 0.5 for other in kept):
                 kept.append(item)
         return kept
+
+    def _turned_face_hint(self, turned: np.ndarray) -> bool:
+        """A quick look at half size before the full-size detection of a turned frame.
+
+        Most frames with no upright face have no face at all, and the two turned full-size
+        detections cost ~400 ms on a small server CPU. Only a hint of a face pays for the
+        full-size passes, so the faces found (and their landmarks) come from full size as before."""
+        import cv2
+
+        rec = self.settings.recognition
+        height, width = turned.shape[:2]
+        probe = cv2.resize(turned, (max(1, round(width * TURNED_PROBE_SCALE)), max(1, round(height * TURNED_PROBE_SCALE))),
+                           interpolation=cv2.INTER_AREA)
+        hints = self.recognizer.detect(probe, min_confidence=rec.weak_detector_threshold,
+                                       min_pixels=max(1, int(rec.min_face_pixels * TURNED_PROBE_SCALE)))
+        # Any face at half size (review): its eyes can look closer than at full size.
+        return bool(hints)
 
     @staticmethod
     def _overlap(a, b) -> float:
@@ -466,9 +550,10 @@ class SceneAnalyzer:
         unknown_boxes: list[dict[str, float]] | None = None,
         store: bool = True,
         cache_id: str | None = None,
-        picture_id: str | None = None,
+        picture_id: Any = None,
         gallery_ready: int = 0,
         retry_with_gallery: bool = False,
+        unchanged_since: int | None = None,
     ) -> dict[str, Any]:
         latency = round((time.monotonic() - started) * 1000, 2)
         response = {
@@ -486,18 +571,31 @@ class SceneAnalyzer:
         if store:
             # Keep the existing bucket and replace its row across playbacks.
             # The share belongs only in the cached copy, never in the API result.
-            stored = response
-            if picture_id is not None:
-                stored = dict(response, _picture_id=picture_id, _gallery_ready=gallery_ready)
-            self.database.put_analysis(
-                media_id,
-                request.playback.position,
-                bucket,
-                cache_id or self._cache_id,
-                stored,
-                latency,
-            )
+            stored = json.loads(json.dumps(response))  # the caller adds to the response after this
+            position, cache_id = request.playback.position, cache_id or self._cache_id
+
+            def keep() -> None:
+                row = stored
+                if picture_id is not None:
+                    row = dict(stored, _picture_id=_resolved(picture_id), _gallery_ready=gallery_ready)
+                extra = {} if unchanged_since is None else {"unchanged_since": unchanged_since}
+                self.database.put_analysis(media_id, position, bucket, cache_id, row, latency, **extra)
+
+            self._last_store = self._stores.submit(self._logged, keep)
         return response
+
+    @staticmethod
+    def _logged(work) -> None:
+        try:
+            work()
+        except Exception:  # a lost cache entry only means the next press looks again
+            logger.warning("keeping an answer in the cache failed", exc_info=True)
+
+    def wait_for_stores(self) -> None:
+        """Answers sent but not yet kept: wait until they are (a cache lookup sees them). The one
+        writer works in order, so an empty task behind them is done once they are."""
+        if self._last_store is not None:
+            self._stores.submit(lambda: None).result()
 
     def _cast_person(self, person, *, connection: sqlite3.Connection | None = None) -> int | None:
         try:

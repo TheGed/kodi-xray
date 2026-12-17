@@ -4,6 +4,36 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.6, engine 29, Windows server 20
+
+The update aims to open the panel sooner after a press, especially on small servers.
+
+- The add-on sends the screenshot as raw pixels before drawing the loading dock. It picks up a press
+  up to about 75 ms sooner and draws the result as soon as the engine replies.
+- Cast photos missing on the device download four at a time. Names and photos still appear together.
+- In Cards, the add-on waits until you use Style to switch to Faces before working out the Faces
+  layout.
+- The add-on checks whether the internal engine is ready every 0.1 seconds during startup, down from
+  every 0.5 seconds.
+- Engine 29 replies before caching the answer and converts the picture faster. When nobody is
+  upright, it rotates the frame to look for someone lying down only if a quick check finds a face.
+- The engine skips saving an unchanged movie or TV show again on each press and skips comparing
+  faces too small and too uncertain to show.
+- On a 2-core Debian server, engine 29 took about 150 ms for a frame with one face, down from about
+  290 ms with engine 28. A frame with no face took about 220 ms, down from about 600 ms.
+- A press gets priority and can use up to four CPUs. Background cast photo work pauses while the
+  engine answers and uses one CPU the rest of the time. It starts as soon as a new title arrives, up
+  to a second sooner than before.
+- A Possible match below 30% now needs at least 27% and an 8-point lead over the next actor, up from
+  24% and 6 points. This means fewer wrong Possible cards.
+- The Docker Compose file now gives the server two CPUs, up from 1.5, which the engine treated as
+  one. The install guide explains how to choose the CPU limit.
+- When setup has closed, the server's web setup page shows what to do next. On Docker, restart the
+  container to open a new 15-minute setup window. On Windows, set the server password in the Kodi
+  X-Ray Server app on that PC. For a Linux service, set the password on the server itself as shown
+  in the install guide.
+- Windows server 20 includes engine 29.
+
 ## Add-on 1.4.5
 
 The panel stays on top of Kodi's own playback bar, and nothing in it is drawn again without a reason.

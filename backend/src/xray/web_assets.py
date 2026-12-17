@@ -357,7 +357,7 @@ function serverPage(s){
   title('Server identity changed','Return to Kodi and check the server address before trying again.');return
  }
  if(!s.signedIn){
-  if(!s.initialized&&!s.claimable){title('Server Setup','Setup is closed. Restart the container to open a new 15-minute setup window.');return}
+  if(!s.initialized&&!s.claimable){title('Server Setup',{windows:'Setup is closed. Set the server password in the Kodi X-Ray Server app on that PC.',service:'Setup is closed. Choose the server password on the server itself, as the install guide shows.'}[s.host]||'Setup is closed. Restart the container to open a new 15-minute setup window.');return}
   const first=!s.initialized;title(first?'Set up your server':'Sign in',first?'Choose a server password to approve your Kodi devices.':'Use your X-Ray server password.');
   const f=el(screenEl,'form'),password=field(f,'Server password','password','password',first?'new-password':'current-password');
   const again=first?field(f,'Confirm password','confirm','password','new-password'):null;

@@ -97,7 +97,7 @@ class FakeRecognizer:
     model_version = "1"
     ready = True
 
-    def detect(self, image, min_confidence=None):
+    def detect(self, image, min_confidence=None, min_pixels=None):
         return [
             FaceObservation(
                 bbox=(100.0, 50.0, 80.0, 100.0),
@@ -467,6 +467,116 @@ def test_frame_endpoint_requires_auth(client):
     assert http.post("/api/v1/xray/frame", json={}).status_code == 401
 
 
+# --- engine-v29: the frame's own bytes (compatibility with the add-on's api.py) ----------
+
+
+def addon_api():
+    """The add-on's own client module (standard library only), as Kodi runs it."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[2] / "kodi-addon/script.kodi.xray/resources/lib/api.py"
+    spec = importlib.util.spec_from_file_location("kodi_xray_addon_api", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def addon_request(path, payload):
+    """(path, headers, body) exactly as the add-on would send them."""
+    api = addon_api()
+    client = api.XRayApi("http://engine.invalid", "x" * 32)
+    sent = []
+
+    def request(method, sent_path, body, headers):
+        parts = body if isinstance(body, tuple) else (body,)
+        sent.append((sent_path, headers, b"".join(parts)))
+        return 200, "application/json", b"{}"
+
+    client._request = request
+    client.post(path, dict(payload, image=api.FrameImage(payload["image"])))
+    return sent[0]
+
+
+def raw_payload(position=5.0):
+    return {"client_id": "cb1", "media": {"media_type": "movie", "unique_ids": {"tmdb": "238"}, "title": "雪"},
+            "playback": {"position": position}, "image": np.arange(640 * 360 * 4, dtype=np.uint32)
+            .astype(np.uint8).tobytes(), "pixel_format": "bgra", "width": 640, "height": 360, "color": "hdr"}
+
+
+@pytest.mark.parametrize("addon,engine", [("new", "29"), ("new", "28"), ("old", "29")])
+def test_add_on_and_engine_versions_both_ways(client, addon, engine):
+    """New add-on + engine 29: raw bytes. New add-on + older engine: the JSON path it gates on (the
+    add-on side is in kodi-addon tests). Old add-on + engine 29: the unchanged JSON endpoint."""
+    http, svc = client
+    raw = addon == "new" and engine == "29"
+    path, headers, body = addon_request("/api/v1/xray/frame/raw" if raw else "/api/v1/xray/frame", raw_payload())
+    assert path == ("/api/v1/xray/frame/raw" if raw else "/api/v1/xray/frame")
+    assert headers["Content-Type"] == ("application/octet-stream" if raw else "application/json")
+    if raw:
+        assert int(headers["Content-Length"]) == len(body) < 640 * 360 * 4 + 1024  # no Base64
+    if addon == "old":
+        body = json.dumps(dict(raw_payload(), image=base64.b64encode(raw_payload()["image"]).decode())).encode()
+    seen = []
+    analyze = svc.analyzer.analyze_frame
+    svc.analyzer.analyze_frame = lambda frame, image: seen.append((frame, bytes(image))) or analyze(frame, image)
+    response = http.post(path, headers={**AUTH, **{k: v for k, v in headers.items() if k != "Authorization"}},
+                         content=body)
+    assert response.status_code == 200, response.text
+    frame, image = seen[0]
+    assert image == raw_payload()["image"]  # byte-identical
+    assert (frame.width, frame.height, frame.color, frame.media.title) == (640, 360, "hdr", "雪")
+
+
+def test_raw_and_json_frames_share_the_picture_identity_and_cache(client):
+    http, _svc = client
+    answers = []
+    for path in ("/api/v1/xray/frame", "/api/v1/xray/frame/raw", "/api/v1/xray/frame"):
+        path, headers, body = addon_request(path, raw_payload())
+        answers.append(http.post(path, headers={**AUTH, "Content-Type": headers["Content-Type"],
+                                                **({"X-Metadata-Length": headers["X-Metadata-Length"]}
+                                                   if "X-Metadata-Length" in headers else {})}, content=body).json())
+    assert [answer["cache_hit"] for answer in answers] == [False, True, True]
+    assert answers[0]["people"] == answers[1]["people"] == answers[2]["people"]
+    # A different picture at the same time is never the cached answer.
+    payload = raw_payload()
+    payload["image"] = bytes(len(payload["image"]))
+    path, headers, body = addon_request("/api/v1/xray/frame/raw", payload)
+    other = http.post(path, headers={**AUTH, "Content-Type": headers["Content-Type"],
+                                     "X-Metadata-Length": headers["X-Metadata-Length"]}, content=body)
+    assert other.json()["cache_hit"] is False
+
+
+def test_raw_frame_keeps_the_checks_of_the_json_frame(client):
+    http, svc = client
+    path, headers, body = addon_request("/api/v1/xray/frame/raw", raw_payload())
+    length = int(headers["X-Metadata-Length"])
+    sent = {**AUTH, "Content-Type": "application/octet-stream", "X-Metadata-Length": str(length)}
+    assert http.post(path, headers={"X-Metadata-Length": str(length)}, content=body).status_code == 401
+    assert http.post(path, headers=AUTH, content=body).status_code == 422  # no metadata length
+    bad = http.post(path, headers={**sent, "X-Metadata-Length": str(length - 1)}, content=body)
+    assert bad.status_code == 422 and all(set(item) == {"loc", "msg"} for item in bad.json()["detail"])
+    assert http.post(path, headers=sent, content=body[:length]).status_code == 422  # no picture
+    assert http.post(path, headers=sent, content=body[:-4]).status_code == 422  # size != width x height
+    svc.settings.screen.max_upload_bytes = 256 * 1024
+    assert http.post(path, headers=sent, content=body).status_code == 413
+    svc.settings.screen.max_upload_bytes = 16 * 1024**2
+    svc.settings.screen.enabled = False
+    assert http.post(path, headers=sent, content=body).status_code == 422
+    assert svc.metrics["requests"] == 1  # only the frame with the wrong size reached the analyser
+
+
+@pytest.mark.parametrize("queued", [0, 3])
+def test_a_press_asking_for_queued_photos_lifts_the_gallery_pace(client, monkeypatch, queued):
+    from xray.gallery import GalleryBuilder
+
+    http, svc = client
+    monkeypatch.setattr(GalleryBuilder, "_waited_until", [0.0])
+    monkeypatch.setattr(svc.database, "media_id", lambda _key: 1)
+    monkeypatch.setattr(svc.database, "gallery_counts", lambda *_a: (2, queued))
+    assert http.get("/api/v1/media/{}/gallery".format("a" * 64), headers=AUTH).json()["gallery_queued"] == queued
+    assert (GalleryBuilder._waited_until[0] > 0) is bool(queued)
+
+
 # --- metadata for ids-only items --------------------------------------------
 
 
@@ -742,6 +852,7 @@ def test_only_legacy_possible_results_need_a_fresh_analysis(tmp_path):
     settings.recognition.confident_face_pixels = 90
     result = analyzer.analyze_frame(request, png())
     del result["people"][0]["match_reasons"]
+    analyzer.wait_for_stores()  # the answer is kept after it was sent
     with database.connect() as connection:
         connection.execute("UPDATE analyses SET response_json=?", (json.dumps(result),))
     fresh = analyzer.analyze_frame(request, png())
@@ -822,7 +933,7 @@ def two_actors(database, media_id, best, second):
         database.add_embedding(person, vector, "test-model", "1", "t", 1.0)
 
 
-@pytest.mark.parametrize("best, second, possible", [(0.27, 0.20, True), (0.27, 0.26, False), (0.22, 0.10, False)])
+@pytest.mark.parametrize("best, second, possible", [(0.29, 0.20, True), (0.29, 0.22, False), (0.26, 0.10, False)])
 def test_possible_below_the_threshold_needs_a_clear_lead(tmp_path, best, second, possible):
     _settings, database, analyzer = build(tmp_path)
     request = frame_request(file=STREAM)
@@ -840,15 +951,15 @@ def test_possible_below_the_threshold_needs_a_second_actor_for_the_margin(tmp_pa
     media_id, _ = analyzer.register_screen_media(request.media)
     person = database.upsert_person("tmdb:3084", "Marlon Brando")
     database.set_roles(media_id, person, ["Don Vito Corleone"])
-    # cos = 0.27: below possible_threshold; alone in the gallery there is no lead to measure.
-    database.add_embedding(person, np.asarray([0.27, (1 - 0.27 ** 2) ** 0.5], dtype=np.float32),
+    # cos = 0.28: below possible_threshold; alone in the gallery there is no lead to measure.
+    database.add_embedding(person, np.asarray([0.28, (1 - 0.28 ** 2) ** 0.5], dtype=np.float32),
                            "test-model", "1", "t", 1.0)
     result = analyzer.analyze_frame(request, png())
     assert result["people"] == [] and result["unknown_faces"] == 1
 
 
 class WeakFace(FakeRecognizer):
-    def detect(self, image, min_confidence=None):
+    def detect(self, image, min_confidence=None, min_pixels=None):
         face = super().detect(image)[0]
         floor = 0.45 if min_confidence is None else min_confidence
         return [replace(face, detector_confidence=0.36)] if 0.36 >= floor else []
@@ -871,10 +982,29 @@ def test_unsure_detection_counts_only_as_a_sure_match(tmp_path):
     assert result["people"] == [] and result["unknown_faces"] == 0
 
 
+def test_an_unsure_small_face_is_not_embedded(tmp_path):
+    settings, database, analyzer = build(tmp_path)
+    embedded = []
+
+    class WeakSmallFace(WeakFace):
+        def embed(self, aligned):
+            embedded.append(1)
+            return super().embed(aligned)
+
+    analyzer.recognizer = WeakSmallFace()
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)  # cos = 1: would be accepted if it were not small
+    settings.recognition.confident_face_pixels = 10_000  # every face counts as small
+    result = analyzer.analyze_frame(request, png())
+    assert result["people"] == [] and result["unknown_faces"] == 0 and embedded == []
+    assert not result.get("retry_with_gallery")
+
+
 class LyingDown(FakeRecognizer):
     """Finds a face only in the frame turned clockwise, as YuNet does with someone lying down."""
 
-    def detect(self, image, min_confidence=None):
+    def detect(self, image, min_confidence=None, min_pixels=None):
         height, width = image.shape[:2]
         if height > width:  # turned
             return [replace(super().detect(image)[0], bbox=(100.0, 200.0, 80.0, 100.0))]
@@ -900,7 +1030,7 @@ class LyingDownOtherWay(FakeRecognizer):
     """Finds the face only in the frame turned counter-clockwise: the frame's marked
     top-left pixel ends up bottom-left there (top-right when turned clockwise)."""
 
-    def detect(self, image, min_confidence=None):
+    def detect(self, image, min_confidence=None, min_pixels=None):
         height, width = image.shape[:2]
         if height > width and image[-1, 0].any():
             return [replace(super().detect(image)[0], bbox=(100.0, 200.0, 80.0, 100.0))]
@@ -926,6 +1056,97 @@ def test_lying_down_face_is_found_in_a_frame_turned_counter_clockwise(tmp_path):
     # x = 640 - (200 + 100) = 340, y = 100, w = 100, h = 80.
     assert (round(box["x"] * 640), round(box["y"] * 360), round(box["w"] * 640), round(box["h"] * 360)) \
         == (340, 100, 100, 80)
+
+
+def test_an_unchanged_title_is_not_written_again_at_every_press(tmp_path, monkeypatch):
+    _settings, database, analyzer = build(tmp_path)
+    writes = []
+    upsert = database.upsert_media
+    monkeypatch.setattr(database, "upsert_media", lambda *args: writes.append(args[0]) or upsert(*args))
+    request = frame_request(file=STREAM, cast=[{"name": "Marlon Brando", "role": "Vito Corleone"}])
+    first, key = analyzer.register_screen_media(request.media)
+    assert analyzer.register_screen_media(request.media) == (first, key) and len(writes) == 1
+    # A changed cast is written; so is a row that disappeared (pruned) meanwhile.
+    changed = frame_request(file=STREAM, cast=[{"name": "Al Pacino", "role": "Michael Corleone"}]).media
+    analyzer.register_screen_media(changed)
+    assert len(writes) == 2
+    with database.connect() as connection:
+        connection.execute("DELETE FROM media WHERE media_key=?", (key,))
+    again, _ = analyzer.register_screen_media(changed)
+    assert len(writes) == 3 and database.media_id(key) == again
+
+
+def test_the_answer_is_kept_after_it_was_sent_and_found_by_the_next_press(tmp_path, monkeypatch):
+    import threading
+
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    release, put = threading.Event(), database.put_analysis
+    monkeypatch.setattr(database, "put_analysis", lambda *args, **kw: (release.wait(5), put(*args, **kw)))
+    first = analyzer.analyze_frame(request, png())  # returns while its cache write still waits
+    assert not first["cache_hit"] and not analyzer._last_store.done()
+    threading.Timer(0.2, release.set).start()
+    again = analyzer.analyze_frame(request, png())  # waits for the write, then finds it
+    assert again["cache_hit"] and again["people"] == first["people"]
+
+
+def test_an_answer_kept_late_is_dropped_when_the_cast_changed_meanwhile(tmp_path, monkeypatch):
+    import threading
+
+    _settings, database, analyzer = build(tmp_path)
+    request = frame_request(file=STREAM)
+    media_id, _ = analyzer.register_screen_media(request.media)
+    seed_actor(database, media_id)
+    release, put = threading.Event(), database.put_analysis
+    monkeypatch.setattr(database, "put_analysis", lambda *args, **kw: (release.wait(5), put(*args, **kw)))
+    first = analyzer.analyze_frame(request, png())
+    person = database.upsert_person("tmdb:1158", "Al Pacino")
+    database.set_roles(media_id, person, ["Michael Corleone"])  # cached answers are out of date now
+    release.set()
+    analyzer.wait_for_stores()
+    again = analyzer.analyze_frame(request, png())
+    assert not first["cache_hit"] and not again["cache_hit"]  # the late write was not kept
+
+
+def test_coming_back_to_a_title_moves_it_to_the_front_again(tmp_path, monkeypatch):
+    _settings, database, analyzer = build(tmp_path)
+    writes = []
+    upsert = database.upsert_media
+    monkeypatch.setattr(database, "upsert_media", lambda *args: writes.append(args[0]) or upsert(*args))
+    cast = [{"name": "Marlon Brando", "role": "Vito Corleone"}]
+    first = frame_request(file=STREAM, cast=cast).media
+    other = frame_request(file=STREAM, unique_ids={"tmdb": "240"}, cast=cast).media
+    analyzer.register_screen_media(first)
+    analyzer.register_screen_media(first)
+    assert len(writes) == 1
+    analyzer.register_screen_media(other)
+    analyzer.register_screen_media(first)  # back to the first: written again (updated_at)
+    assert len(writes) == 3
+
+
+class NoFaceAnywhere(FakeRecognizer):
+    """Finds nothing; records the size of every image it was asked to look at."""
+
+    def __init__(self):
+        self.calls = []
+
+    def detect(self, image, min_confidence=None, min_pixels=None):
+        self.calls.append((image.shape[:2], min_pixels))
+        return []
+
+
+def test_a_frame_with_no_face_turns_only_at_half_size(tmp_path):
+    # Two full-size detections of the turned frame cost ~400 ms on a small server: with no
+    # hint of a face at half size they are skipped (the small-face limit is halved too).
+    settings, _database, analyzer = build(tmp_path)
+    recognizer = analyzer.recognizer = NoFaceAnywhere()
+    request = frame_request(file=STREAM)
+    result = analyzer.analyze_frame(request, png(640, 360))
+    assert result["people"] == [] and result["unknown_faces"] == 0
+    half = int(settings.recognition.min_face_pixels * 0.5)
+    assert recognizer.calls == [((360, 640), None), ((320, 180), half), ((320, 180), half)]
 
 
 def test_answer_while_cast_photos_are_queued_says_so_and_is_not_cached(tmp_path):

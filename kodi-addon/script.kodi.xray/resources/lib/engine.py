@@ -100,6 +100,7 @@ class Engine:
         self.port = 8789
         self.error = None
         self.serial = 0  # one per start: results about an engine started earlier are ignored
+        self.version = 0  # of the engine started last (engine_version_number), 0 when unknown
         self._lock = threading.Lock()
 
     @property
@@ -123,7 +124,7 @@ class Engine:
             if not internal_supported():
                 self.error = "The internal engine isn't available on this platform; use an external server."
                 return self.error
-            version = engine_version_number(path)
+            version = self.version = engine_version_number(path)
             if not path:
                 try:
                     # Recovers a half-done update and keeps plain files (profile backups). Under
@@ -239,7 +240,9 @@ class Engine:
                 return False
             if self.check(token=token, process=process) == "ok":
                 return process.poll() is None
-            if stop_wait(0.5):
+            # 1.4.6: a press can be waiting for this start; a refused local connection costs
+            # next to nothing, so look again sooner (it was 0.5 s: 250 ms late on average).
+            if stop_wait(0.1):
                 break
         return False
 

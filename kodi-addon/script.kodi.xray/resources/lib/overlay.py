@@ -1634,9 +1634,14 @@ class OverlayWindow:
         faces_top = self._faces_dock_goes_up()
         if down and faces_top and not self._hides_much(self._faces_dock_top(), 1080):
             faces_top = False
-        if faces_top != getattr(self, "_faces_top", None) or not hasattr(self, "_face_cards"):
+        wanted = self._faces_wanted()
+        if faces_top != getattr(self, "_faces_top", None) or not hasattr(self, "_face_cards") \
+                or (wanted and getattr(self, "_faces_pending", False)):
             self._faces_top = faces_top
-            self._face_cards = self._place_cards(prior) if prior else self._place_cards()
+            # 1.4.6: the card search (up to 500 ms on a crowded frame, CB1) only for Faces; Cards
+            # works it out when the Style key asks for Faces.
+            self._faces_pending = not wanted
+            self._face_cards = None if not wanted else self._place_cards(prior) if prior else self._place_cards()
         shift = self._bottom_dock_shift()
         if down and shift and not self._hides_much(self.B_TOP, 1080):
             shift = 0
@@ -2205,6 +2210,15 @@ class OverlayWindow:
         compact = not portrait or width == self.F_CARD_W or len(self._people) > self.B_CAST_N
         minimum = 138 if compact else self.F_CARD_H
         return width, max(minimum, layout[0] + 12), layout
+
+    def _faces_wanted(self):
+        return self.settings.get("panel_style") == "faces" or getattr(self, "style", None) == "faces"
+
+    def _ensure_face_cards(self):
+        """Faces placement left out for Cards: worked out now (the Style key)."""
+        if getattr(self, "_faces_pending", False):
+            self._faces_pending = False
+            self._face_cards = self._place_cards()
 
     def _place_cards(self, prior=None):
         """One card spot per face, or None. Computed once per render; independent of the
@@ -3404,6 +3418,10 @@ class OverlayWindow:
 
     def _cycle_style(self, focus=None):
         """Next panel style right away; remembered in the settings for next time."""
+        if getattr(self, "_faces_pending", False):
+            # Placed once, where Faces will stand after the key (the key moves the panel anyway)
+            self._faces_top = self._faces_dock_goes_up()
+            self._ensure_face_cards()
         order = list(self.STYLES)
         current = self.style if self.style in order else "bottom"
         index = order.index(current)

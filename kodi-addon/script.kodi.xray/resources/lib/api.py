@@ -8,6 +8,7 @@ import os
 import socket
 import threading
 import urllib.parse
+import uuid
 
 
 class ApiError(RuntimeError):
@@ -71,21 +72,43 @@ def _same_server(old, new):
     return (old_scheme, new_scheme) == ("http", "https")
 
 
-class FrameImage:
-    """Keep the ASCII bytes of one capture for all attempts at matching it."""
+RAW_FRAME = "/api/v1/xray/frame/raw"  # engine-v29: the frame's own bytes, no Base64
 
-    __slots__ = ("_encoded",)
+
+class FrameImage:
+    """Keep one capture for all attempts at matching it, in one form at a time: its own bytes
+    for engines from 29, Base64 ASCII for older ones (made on the first send, not before)."""
+
+    __slots__ = ("_pixels", "_encoded", "_lock")
 
     def __init__(self, pixels):
-        self._encoded = base64.b64encode(pixels)
+        self._pixels = bytes(pixels)  # a snapshot: the capture buffer is not ours
+        self._encoded = None
+        self._lock = threading.Lock()  # a retry can send the same capture from another thread
 
     def body(self, payload):
+        with self._lock:
+            if self._encoded is None:
+                self._encoded, self._pixels = base64.b64encode(self._pixels), None
+            encoded = self._encoded
         # After 1.2.2: escaping an 11 MB Base64 string again dominated preparation
         # on Android. Only the standard Base64 alphabet is safe to insert directly.
         metadata = dict(payload)
         del metadata["image"]
         prefix = json.dumps(metadata, ensure_ascii=False).encode("utf-8")[:-1]
-        return b"".join((prefix, b", " if metadata else b"", b'"image": "', self._encoded, b'"}'))
+        return b"".join((prefix, b", " if metadata else b"", b'"image": "', encoded, b'"}'))
+
+    def raw_body(self, payload):
+        """(body parts, metadata length) for RAW_FRAME: the other fields as JSON, then the
+        pixels. http.client sends the parts one after the other: no joined copy of the frame."""
+        with self._lock:
+            if self._pixels is None:
+                self._pixels, self._encoded = base64.b64decode(self._encoded), None
+            pixels = self._pixels
+        metadata = dict(payload)
+        del metadata["image"]
+        prefix = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+        return (prefix, pixels), len(prefix)
 
 
 class _PairedHTTPS(http.client.HTTPSConnection):
@@ -191,15 +214,26 @@ class XRayApi:
 
     def post(self, path, payload, method=None):
         image = payload.get("image") if isinstance(payload, dict) else None
-        if path == "/api/v1/xray/frame" and isinstance(image, FrameImage):
+        headers = {"Authorization": "Bearer " + self.token, "Content-Type": "application/json",
+                   "User-Agent": "Kodi-XRay/0.1"}
+        if path == RAW_FRAME and not isinstance(image, FrameImage):
+            path = "/api/v1/xray/frame"  # only a kept capture goes as raw bytes
+        if path == RAW_FRAME:
+            body, length = image.raw_body(payload)
+            headers.update({"Content-Type": "application/octet-stream", "X-Metadata-Length": str(length),
+                            "Content-Length": str(sum(len(part) for part in body))})
+        elif path == "/api/v1/xray/frame" and isinstance(image, FrameImage):
             body = image.body(payload)
         else:
             body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        status, _type, data = self._request(
-            method or ("GET" if payload is None else "POST"), path, body,
-            {"Authorization": "Bearer " + self.token, "Content-Type": "application/json",
-             "User-Agent": "Kodi-XRay/0.1"},
-        )
+        status, _type, data = self._request(method or ("GET" if payload is None else "POST"), path, body, headers)
+        if path == RAW_FRAME and status in (404, 405):
+            # An engine older than it said (a server swapped back mid-session): the JSON frame once.
+            headers.update({"Content-Type": "application/json"})
+            headers.pop("X-Metadata-Length", None)
+            headers.pop("Content-Length", None)
+            path, body = "/api/v1/xray/frame", image.body(payload)
+            status, _type, data = self._request(method or "POST", path, body, headers)
         if status >= 400:
             try:
                 detail = json.loads(data.decode("utf-8")).get("detail", "request failed")
@@ -239,7 +273,9 @@ class XRayApi:
             raise ApiError("portrait unavailable: {}".format(status), status=status)
         if not content_type.startswith("image/") or len(data) > 3 * 1024 * 1024:
             raise ApiError("portrait response is invalid")
-        partial = target + ".tmp"  # a half-written file must never pass as a portrait
+        # A half-written file must never pass as a portrait; its own name per download (1.4.6:
+        # photos come in at once, and two presses can fetch the same one).
+        partial = "{}.{}.tmp".format(target, uuid.uuid4().hex[:12])
         try:
             with open(partial, "wb") as handle:
                 handle.write(data)

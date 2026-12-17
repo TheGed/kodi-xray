@@ -493,6 +493,47 @@ def test_add_portraits_hashes_numeric_ids(service, controller, tmp_path):
     assert result["people"][0]["portrait"].endswith(".jpg")
 
 
+def test_missing_portraits_download_together_and_all_arrive_before_the_panel(service, controller, tmp_path):
+    import threading
+    import time
+
+    running, most = [0], [0]
+    lock = threading.Lock()
+
+    class Api:
+        def download_portrait(self, actor_id, target):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            time.sleep(0.15)
+            open(target, "wb").write(b"x")
+            with lock:
+                running[0] -= 1
+
+    result = {"people": [{"actor": {"id": 100 + n}} for n in range(6)]}
+    seen = []
+    started = time.monotonic()
+    controller.Controller._add_portraits(Api(), result, on_photo=lambda got, total: seen.append((got, total)))
+    assert time.monotonic() - started < 0.15 * 6 / 2  # not one after another
+    assert most[0] == controller.PORTRAIT_DOWNLOADS
+    assert all(p["portrait"].endswith(".jpg") for p in result["people"])  # every photo before return
+    assert seen[0] == (0, 6) and seen[-1] == (6, 6)
+
+
+def test_one_download_for_a_photo_two_people_share(service, controller, tmp_path):
+    asked = []
+
+    class Api:
+        def download_portrait(self, actor_id, target):
+            asked.append(actor_id)
+            open(target, "wb").write(b"x")
+
+    result = {"people": [{"actor": {"id": 901}}, {"actor": {"id": 901}}, {"actor": {"id": 902}}]}
+    controller.Controller._add_portraits(Api(), result)
+    assert sorted(asked) == [901, 902]
+    assert all(p["portrait"].endswith(".jpg") for p in result["people"])
+
+
 # -- 12. timeout setting is at least 1 s -------------------------------------------
 
 @pytest.mark.parametrize("value, expected", [("0", 1.0), ("-3", 1.0), ("", 10.0), ("abc", 10.0), ("12", 12.0)])
@@ -1841,9 +1882,14 @@ def test_open_panel_waits_in_short_slices_so_keys_land_sooner(controller):
             waits.append(seconds)
             return False
 
-    assert controller._wait(Monitor(), False) is False and waits == [0.1]
+    assert controller._wait(Monitor(), False) is False and waits == [0.025] * 4
     waits.clear()
     assert controller._wait(Monitor(), True) is False and waits == [0.02] * 2  # a step every 40 ms
+    waits.clear()
+    asked = []
+    # A press (or an answer) cuts the wait at the next slice.
+    assert controller._wait(Monitor(), False, lambda: asked.append(1) or len(asked) == 2) is False
+    assert waits == [0.025] * 2
 
 
 # -- storage: clear saved data / remove the engine -----------------------------------
@@ -4540,3 +4586,108 @@ def test_the_web_bridge_never_starts_while_the_web_ui_is_off(kodi, service, monk
     controller.HOME.setProperty("XRay.WebStart", "true")
     service.tick()
     assert "kodi-xray-web" in started
+
+
+# -- phase 5 (S2): the frame's own bytes for engines from 29, Base64 JSON for older ones ---------
+
+@pytest.mark.parametrize("mode,version,raw", [
+    ("internal", 0, False), ("internal", 28, False), ("internal", 29, True),
+    ("external", None, False), ("external", 28, False), ("external", 30, True),
+])
+def test_the_frame_goes_raw_only_to_engines_that_take_it(service, kodi, controller, panels, monkeypatch,
+                                                         mode, version, raw):
+    """Internal: the engine that runs (ENGINE.version). External: the version its last session start
+    reported; a custom server reports none and keeps the JSON path."""
+    c, workers, sent = service, {}, []
+    real_settings = c.settings
+    monkeypatch.setattr(c, "settings", lambda: dict(real_settings(), api_token="t"))
+    monkeypatch.setattr(c, "engine_mode", lambda: mode)
+    monkeypatch.setattr(c, "_can_send", lambda: True)
+    monkeypatch.setattr(controller.ENGINE, "version", version or 0, raising=False)
+    monkeypatch.setattr(controller.external_engine, "snapshot", lambda _url: {"version": version})
+    monkeypatch.setattr(c, "_thread", lambda target, name: workers.update({name: target}))
+
+    class Api:
+        def post(self, path, payload):
+            sent.append((path, payload))
+            return {"people": []}
+
+    monkeypatch.setattr(controller, "XRayApi", lambda *_: Api())
+    monkeypatch.setattr(c, "_add_portraits", lambda *_a, **_k: None)
+    _press(c, kodi, controller, monkeypatch, spawn=c._spawn)
+    workers.pop("kodi-xray-xray")()
+    assert [path for path, _ in sent] == ["/api/v1/xray/frame/raw" if raw else "/api/v1/xray/frame"]
+    assert c.last_endpoint == "/api/v1/xray/frame"  # retries decide again, for the engine of then
+
+
+def test_a_kept_frame_is_sent_as_parts_without_base64_or_a_joined_copy(controller, monkeypatch):
+    import base64
+    from resources.lib import api as api_module
+
+    pixels = bytearray(range(256)) * 4
+    image = api_module.FrameImage(pixels)
+    pixels[:] = bytes(len(pixels))  # the capture buffer is not ours
+    payload = {"media": {"title": '雪 "x"'}, "width": 16, "height": 16, "image": image}
+    client, calls = api_module.XRayApi("http://example.invalid", "test"), []
+    monkeypatch.setattr(client, "_request", lambda method, path, body, headers:
+                        calls.append((path, body, headers)) or (200, "application/json", b"{}"))
+    client.post(api_module.RAW_FRAME, payload)
+    path, body, headers = calls[-1]
+    metadata, frame = body
+    assert path == api_module.RAW_FRAME and headers["Content-Type"] == "application/octet-stream"
+    assert frame == bytes(range(256)) * 4 and int(headers["X-Metadata-Length"]) == len(metadata)
+    assert int(headers["Content-Length"]) == len(metadata) + len(frame)
+    assert json.loads(metadata) == {"media": {"title": '雪 "x"'}, "width": 16, "height": 16}
+    # An older engine later in the same press (engine restarted): the same picture as Base64.
+    client.post("/api/v1/xray/frame", payload)
+    assert base64.b64decode(json.loads(calls[-1][1])["image"]) == frame
+    assert image._pixels is None  # one form at a time
+    client.post(api_module.RAW_FRAME, payload)
+    assert calls[-1][1][1] == frame and image._encoded is None
+    # Anything but a kept capture never goes raw.
+    client.post(api_module.RAW_FRAME, {"image": "abc"})
+    assert calls[-1][0] == "/api/v1/xray/frame" and json.loads(calls[-1][1]) == {"image": "abc"}
+
+
+# -- phase 5 (S1): the request leaves before the dock is built ---------------------------------
+
+@pytest.mark.parametrize("queued,first", [(0, "xray"), (9, "gallery")])
+def test_the_request_leaves_before_the_dock_opens(service, kodi, controller, panels, monkeypatch, queued, first):
+    c, order = service, []
+    _session(c, crew=CREW, gallery_queued=queued)
+    monkeypatch.setattr(c, "_can_send", lambda: True)
+    _press(c, kodi, controller, monkeypatch,
+           spawn=lambda kind, generation, path, payload: order.append((kind, len(panels))))
+    assert order == [(first, 0)]  # sent while no dock was there yet
+    dock = panels[0]
+    assert len(panels) == 1 and c.overlay is dock and dock.result["crew"] == CREW
+    assert dock.result["analysing"]["text"] == "Finding faces…"
+    assert c._analysing["phase"] == ("match" if first == "xray" else "check")  # the state is the request's
+
+
+def test_a_request_that_cannot_leave_is_explained_in_the_dock(service, kodi, controller, panels, monkeypatch):
+    """Nothing to overlap: the dock opens first, as before, and says why nothing was sent."""
+    c = service
+    monkeypatch.setattr(c, "_can_send", lambda: False)
+    monkeypatch.setattr(c, "_restart_engine", lambda *_a, **_k: False)
+    c.engine_message = "Internal engine is not ready. Try again."
+    _press(c, kodi, controller, monkeypatch, spawn=c._spawn)
+    assert len(panels) == 1 and panels[0].result["analysing"]["error"] == "Internal engine is not ready. Try again."
+
+
+def test_a_refused_raw_frame_is_sent_once_as_json(kodi, monkeypatch):
+    """An engine swapped back to an older one mid-session answers 404 to the raw path."""
+    api = importlib.import_module("resources.lib.api")
+    client = api.XRayApi("http://127.0.0.1:8787", "token")
+    sent = []
+
+    def request(method, path, body, headers):
+        sent.append((path, headers.get("Content-Type")))
+        if path == api.RAW_FRAME:
+            return 404, "application/json", b'{"detail": "Not Found"}'
+        return 200, "application/json", b'{"people": []}'
+
+    monkeypatch.setattr(client, "_request", request)
+    image = api.FrameImage(b"\x01\x02\x03\x04")
+    assert client.post(api.RAW_FRAME, {"image": image, "width": 1, "height": 1}) == {"people": []}
+    assert sent == [(api.RAW_FRAME, "application/octet-stream"), ("/api/v1/xray/frame", "application/json")]

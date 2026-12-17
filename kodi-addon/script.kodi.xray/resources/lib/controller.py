@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import xbmc
 import xbmcaddon
@@ -18,7 +19,7 @@ from . import server_profiles
 from . import diagnostics, external_engine, space, surface
 from .automatic import Preference
 from .connection import Checks
-from .api import ApiError, FrameImage, XRayApi, close_all
+from .api import RAW_FRAME, ApiError, FrameImage, XRayApi, close_all
 from .keymap import current_key, install_default_key, set_panel_keys, sync_key_name
 from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
                      internal_usable, stopping)
@@ -48,6 +49,7 @@ HOME = xbmcgui.Window(10000)
 ENGINE = Engine()
 FILES = FileServer()  # Video file, including on demand for Automatic
 VIDEO_FILE_ENGINE = 13  # the first engine that reads the frame from the video file (/api/v1/xray/video)
+RAW_FRAME_ENGINE = 29  # the first engine that takes the frame's own bytes (api.RAW_FRAME)
 CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
 INFO_TIMEOUT = 6.0  # the Info screen waits for TMDb (first look at a person) in the same callback
 NO_ENGINE_TOAST = "XRay.NoEngineNotified"  # Home property: once per Kodi session, not per service run
@@ -1616,6 +1618,11 @@ class Controller:
 
     def _open_analysing(self, endpoint):
         """Show the loading dock after Screen capture or while Video file is being read."""
+        self._begin_analysing(endpoint)
+        self._show_analysing(endpoint)
+
+    def _begin_analysing(self, endpoint):
+        """The press's analysis state, without the dock (Screen capture opens it after its request)."""
         now = time.monotonic()
         generation = self.generation
         request = self._analysis_requested
@@ -1625,11 +1632,16 @@ class Controller:
                            "generation": generation, "close_at": None, "steps": 1, "phase": "capture",
                            "last": None, "next_at": None, "shown": 0.0}
         self._progress = None
+        if self._analysing_overlay() is None:
+            self.close_overlay()  # anything else on screen goes now, before a request is sent
+
+    def _show_analysing(self, endpoint):
         if self._analysing_overlay() is not None:
             return  # the same press again (engine restarted): the dock stays
         self.close_overlay()
         if stopping():
             return
+        generation = self.generation
         self._adapter = load_adapter()
         settings = self.settings()
         info = self._media_now() or {}
@@ -2016,6 +2028,7 @@ class Controller:
 
     # -- what X-Ray tells the user: on its own panel, never Kodi's toasts (owner, 2026-12-12) --
     _later = None
+    _held = None  # (kind, text) of a request held before its dock existed (see _capture_and_send)
     _later_engine = None  # invalidated independently when the selected engine changes or recovers
 
     def _told(self, message):
@@ -2406,14 +2419,20 @@ class Controller:
             if automatic:
                 attempt["automatic"] = {"decision": "screen", "reason": "retry_screen" if retry_screen else "captured"}
         preference.captured()
-        self._open_analysing("/api/v1/xray/frame")  # after the picture: never in it
+        endpoint = "/api/v1/xray/frame"
+        self._begin_analysing(endpoint)  # the dock opens after the picture: never in it
+
+        def open_dock():
+            self._show_analysing(endpoint)
+            self._warn_low_space()
+            self._step("Finding faces\u2026")
+
         media = current_media(include_file=False)
         if not media:
+            self._show_analysing(endpoint)
             self._set_state("unavailable", active=False, count=0)
             self._problem("Couldn\u2019t tell what is playing. Try again.")
             return
-        self._warn_low_space()
-        self._step("Finding faces\u2026")
         position = playback_position()
         payload = {
             "client_id": self.client_id,
@@ -2436,9 +2455,22 @@ class Controller:
             payload["use_cache"] = False
         if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
             return
-        self.last_payload, self.last_endpoint = payload, "/api/v1/xray/frame"
+        self.last_payload, self.last_endpoint = payload, endpoint
         self._set_state("analyzing", active=False, count=0)
-        self._dispatch()
+        if self._can_send():
+            # Phase 5 (S1): the request leaves first and the dock is built while it travels (the
+            # usual overlap of I/O and UI). Answers are handled on this thread, after the dock.
+            self._held = None
+            self._dispatch()
+            open_dock()
+            # 1.4.6 (review): the engine can go in the moment between the two readiness checks;
+            # what held the request is said in the dock, which did not exist yet.
+            held, self._held = self._held, None
+            if held is not None:
+                self._step(held[1]) if held[0] == "step" else self._problem(held[1])
+        else:
+            open_dock()  # what holds the request (engine starting, a problem) is said in the dock
+            self._dispatch()
 
     def open_person(self, person_id, name):
         target = self.person_target()
@@ -2558,6 +2590,15 @@ class Controller:
         return (self.playback_generation, "external", self.addon.getSetting("backend_url").rstrip("/"),
                 server_profiles.credential_for(self.addon))
 
+    def _raw_frames(self):
+        """Whether the engine takes the frame's own bytes: the Internal engine that runs, or the
+        External one as its last session start reported it (custom servers report none)."""
+        if self.engine_mode() == "internal":
+            version = getattr(ENGINE, "version", 0)
+        else:
+            version = external_engine.snapshot(self.addon.getSetting("backend_url")).get("version")
+        return (version or 0) >= RAW_FRAME_ENGINE
+
     def _spawn(self, kind, generation, path, payload):
         settings = self.settings()
         owner = self._request_owner()
@@ -2571,9 +2612,12 @@ class Controller:
                 self.retry_generation, self.retry_pending = self.generation, True
                 self._time_stage("retry_wait")
                 self._step("Starting the Internal engine…")
+                self._held = ("step", "Starting the Internal engine…")
             else:
                 self._set_state("unavailable", active=False, count=0)
-                self._problem(self.engine_message or "Internal engine is not ready. Try again.")
+                message = self.engine_message or "Internal engine is not ready. Try again."
+                self._problem(message)
+                self._held = ("problem", message)
             return
         done = threading.Event()
         if kind == "xray":
@@ -2585,6 +2629,8 @@ class Controller:
             if self._analysing:
                 self._analysing["progress_id"] = payload["progress_id"]
         attempt = self._attempt_for_send(generation, path, payload) if kind == "xray" else None
+        # Engines before 29 take the frame only as Base64 in JSON: they keep that path.
+        sent_to = RAW_FRAME if path == "/api/v1/xray/frame" and self._raw_frames() else path
 
         request_times = {"roundtrip": 0.0, "portraits": 0.0} if kind == "xray" and self._current_timing() else None
         stages = (request_times,) if request_times is not None else ()
@@ -2606,7 +2652,7 @@ class Controller:
                 api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
                 request_started = time.monotonic()
                 try:
-                    result = api.get(path) if payload is None else api.post(path, payload)
+                    result = api.get(path) if payload is None else api.post(sent_to, payload)
                 finally:
                     if request_times is not None:
                         request_times["roundtrip"] = time.monotonic() - request_started
@@ -2735,9 +2781,8 @@ class Controller:
         portrait_dir = xbmcvfs.translatePath("special://profile/addon_data/script.kodi.xray/portraits")
         os.makedirs(portrait_dir, exist_ok=True)
         people = result.get("people", [])
-        for count, person in enumerate(people):
-            if on_photo is not None:
-                on_photo(count, len(people))
+        missing = {}  # target -> (actor_id, people): one download per photo
+        for person in people:
             actor_id = person.get("actor", {}).get("id")
             if not actor_id:
                 continue
@@ -2746,12 +2791,34 @@ class Controller:
             try:
                 if os.path.isfile(target):
                     os.utime(target)  # mark as recently used
+                    person["portrait"] = target
                 else:
-                    make_room(portrait_dir)
-                    api.download_portrait(actor_id, target)
-                person["portrait"] = target
-            except (ApiError, OSError):
+                    missing.setdefault(target, (actor_id, []))[1].append(person)
+            except OSError:
                 continue
+        done = len(people) - sum(len(waiting) for _, waiting in missing.values())
+        if on_photo is not None:
+            on_photo(done, len(people))
+        if missing:
+            make_room(portrait_dir)
+
+            def fetch(item):
+                target, (actor_id, waiting) = item
+                try:
+                    api.download_portrait(actor_id, target)
+                    for person in waiting:
+                        person["portrait"] = target
+                except (ApiError, OSError):
+                    pass
+                return len(waiting)
+
+            # 1.4.6: the missing photos come in together (each is a request of its own),
+            # and the panel still opens once, with all of them.
+            with ThreadPoolExecutor(max_workers=PORTRAIT_DOWNLOADS, thread_name_prefix="xray-portrait") as pool:
+                for future in as_completed([pool.submit(fetch, item) for item in missing.items()]):
+                    done += future.result()
+                    if on_photo is not None:
+                        on_photo(done, len(people))
         prune_portraits(portrait_dir, cache_bytes)
 
     @staticmethod
@@ -2910,6 +2977,9 @@ class Controller:
         home.setProperty("XRay.Count", str(count))
         if not active:
             home.clearProperty("XRay.MediaKey")
+
+
+PORTRAIT_DOWNLOADS = 4  # missing panel photos fetched at once
 
 
 def make_room(portrait_dir):
@@ -3112,27 +3182,34 @@ def run_service():
                 if repr(exc) != tick_error:
                     tick_error = repr(exc)
                     xbmc.log("Kodi X-Ray: service step failed: {}".format(tick_error), xbmc.LOGWARNING)
-            if _wait(monitor, controller.overlay is not None):
+            if _wait(monitor, controller.overlay is not None,
+                     lambda: HOME.getProperty("XRay.Manual") == "true" or not controller.results.empty()):
                 break
     finally:
         _shutdown(controller)
 
 
-def _wait(monitor, panel_open):
+def _wait(monitor, panel_open, due=None):
     """0.1 s between service steps. Kodi runs the panel's key callbacks only between the slices of
     a wait (up to 100 ms each), so while the panel is up the wait is cut in 20 ms slices: a key
     lands within a slice instead of up to 100 ms later (most felt at 23.976/24/25 Hz, where every
     shown change already waits for a slower frame). The step itself then comes every 40 ms, one
-    frame at 25 fps: the dock's bar moves once a frame, evenly."""
-    if not panel_open:
-        return monitor.waitForAbort(0.1)
-    for _ in range(PANEL_SLICES):
-        if monitor.waitForAbort(0.02):
+    frame at 25 fps: the dock's bar moves once a frame, evenly.
+
+    1.4.6: `due` (an X-Ray press, or an engine answer waiting to be shown) ends the wait at the
+    next slice: the closed wait is cut in 25 ms slices, so a press starts ~50 ms sooner on average
+    and an answer is drawn ~10 ms sooner; one property read per slice."""
+    slices, step = (PANEL_SLICES, 0.02) if panel_open else (CLOSED_SLICES, 0.1 / CLOSED_SLICES)
+    for index in range(slices):
+        if monitor.waitForAbort(step):
             return True
+        if due is not None and index < slices - 1 and due():
+            return False
     return False
 
 
 PANEL_SLICES = 2  # 2 x 20 ms
+CLOSED_SLICES = 4  # 4 x 25 ms
 
 
 def _shutdown(controller):

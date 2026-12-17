@@ -78,8 +78,8 @@ class XRayRequest(BaseModel):
     progress_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
 
 
-class FrameXRayRequest(XRayRequest):
-    """Paused frame captured by Kodi itself.
+class FrameMetadata(XRayRequest):
+    """Paused frame captured by Kodi itself, everything but the picture.
 
     ``pixel_format`` "encoded" is a PNG/JPEG file; "bgra" is the raw buffer from
     xbmc.RenderCapture (``width`` x ``height`` x 4). ``color`` says how to read
@@ -87,7 +87,6 @@ class FrameXRayRequest(XRayRequest):
     whose green channel carries the luma.
     """
 
-    image: str = Field(min_length=16, max_length=96 * 1024**2)
     use_cache: bool = True  # 1.2.1: false when Kodi cannot timestamp the capture
     pixel_format: Literal["encoded", "bgra"] = "encoded"
     width: int | None = Field(default=None, ge=16, le=7680)
@@ -107,6 +106,12 @@ class FrameXRayRequest(XRayRequest):
         except (TypeError, ValueError):
             return None
         return aspect if math.isfinite(aspect) and 0.5 <= aspect <= 4.0 else None
+
+
+class FrameXRayRequest(FrameMetadata):
+    """FrameMetadata with the picture as Base64 in the JSON body (/api/v1/xray/frame)."""
+
+    image: str = Field(min_length=16, max_length=96 * 1024**2)
 
 
 class VideoXRayRequest(XRayRequest):

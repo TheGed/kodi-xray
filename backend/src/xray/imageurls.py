@@ -24,3 +24,22 @@ def shareable(value: str) -> bool:
         return False
     return (parsed.scheme == "https" and bool(parsed.hostname) and parsed.username is None
             and parsed.password is None and not parsed.query and not parsed.fragment)
+
+
+def photo_key(value: str) -> str:
+    """One key for every size of one TMDb photo. A TMDb image address is base + size + file_path
+    (TMDb "Images" guide), so .../original/x.jpg and .../w300/x.jpg are the same photo (phase 5/7
+    assessment, M2: kept twice they used two reference slots and gave one photo two chances)."""
+    try:
+        parsed = urlsplit(unwrap(str(value)))
+    except ValueError:
+        return str(value)
+    if parsed.hostname == "image.tmdb.org" and parsed.path.startswith("/t/p/") and parsed.path.count("/") == 4:
+        return "tmdb:" + parsed.path.rsplit("/", 1)[1]
+    return str(value)
+
+
+def better_size(kept: str, other: str) -> bool:
+    """True when `other` should replace `kept`, two sizes of one photo: a sized one (w300) is
+    kept rather than the original (enough for SFace's 112 px crop)."""
+    return "/t/p/original/" in kept and "/t/p/original/" not in other

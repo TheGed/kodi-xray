@@ -1027,6 +1027,18 @@ def test_faces_layout_once_and_order_independent(overlay, monkeypatch):
     assert window.style == "faces" and len(calls) == 1  # A1: Score keeps the same card geometry
 
 
+def test_cards_leave_the_faces_search_until_the_style_key(overlay, monkeypatch):
+    calls = []
+    original = overlay.OverlayWindow._place_cards
+    monkeypatch.setattr(overlay.OverlayWindow, "_place_cards", lambda self, *a: calls.append(1) or original(self, *a))
+    window = render(overlay, "bottom")
+    assert window.style == "bottom" and calls == []  # Cards: no card search before the panel shows
+    window._cycle_style()
+    assert window.style == "faces" and len(calls) == 1
+    window._cycle_style()
+    assert window.style == "bottom" and len(calls) == 1
+
+
 @pytest.mark.parametrize("case", ["nine", "none", "no-bbox"])
 def test_faces_falls_back_to_bottom(overlay, case):
     nine = [face_person("P{}".format(i), (60 + 200 * i, 300, 120, 150), pid=10 + i) for i in range(9)]
