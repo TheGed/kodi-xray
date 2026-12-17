@@ -74,6 +74,14 @@ MAX_DECODED_FRAMES = 1800
 # keyframe intervals this cut decoding by about a fifth (2026-12-13, 29 positions, every frame
 # identical to a full decode).
 SKIP_NONREF_BEFORE_SEC = 0.25
+# Engine 28: how much further back the seek is tried again when it landed after the position.
+# MPEG-TS has no index: FFmpeg's seek there finds a packet stamped before the position, but the
+# picture decodable from it can come after the position (2026-12-17 desk test: most TS positions
+# failed). Each retry still decodes forward to the exact frame; after the last one it is refused.
+SEEK_BACK_OFF_SEC = (1.0, 2.0, 4.0)  # bounded: each retry decodes forward again (CB1: 4K HEVC in software)
+# Engine 28: a container start further than this from the video's own start is not trusted as
+# Kodi's time origin (see `_origin`).
+ORIGIN_MAX_SHIFT_SEC = 10.0
 
 
 def frame_from_url(url: str, position: float) -> np.ndarray:
@@ -160,19 +168,67 @@ def _read_with_pyav(url: str, position: float, skip_nonref: bool) -> np.ndarray:
         video.close()
 
 
+def _stream_start(stream) -> float:
+    return float(stream.start_time * stream.time_base) if stream.start_time is not None else 0.0
+
+
+def _origin(video: _Video) -> float:
+    """Engine 28: the time Kodi counts its position from, in the video stream's seconds.
+
+    Kodi's VideoPlayer reads files through its own FFmpeg demuxer, and CDVDDemuxFFmpeg's
+    ConvertTimestamp subtracts the *container's* start (AVFormatContext.start_time, the
+    earliest start of all streams) from every timestamp: not the video stream's own start.
+    Where an audio stream starts first (MPEG-TS, AAC priming in an MP4 edit list) the video's
+    first frame is therefore at Kodi time > 0, and reading from the video's start would shift
+    every answer by that constant. Both sides use FFmpeg, so the container start here is the
+    one Kodi sees. Conservatively, a container start more than ORIGIN_MAX_SHIFT_SEC away from
+    the video's (a broken stream, an outlier timestamp) is not used: the video's start stays
+    the origin, as before engine 28. Live TV, where Kodi counts differently, never reaches
+    Video file."""
+    stream = video.stream
+    start = _stream_start(stream)
+    begin = getattr(video.container, "start_time", None)
+    if begin is None:
+        return start
+    begin = float(begin) / 1_000_000  # AV_TIME_BASE
+    return begin if abs(begin - start) <= ORIGIN_MAX_SHIFT_SEC else start
+
+
 def _read_frame(video: _Video, position: float, skip_nonref: bool, times: dict[str, float]) -> np.ndarray:
+    stream = video.stream
+    target = _origin(video) + position
+    stream.codec_context.skip_frame = "DEFAULT"
+    # A video read before is wound back too: it stands where its last read stopped.
+    seek_at = target if position > 0 or video.reads else None
+    shown, shown_at, past = _decode_to(video, position, target, seek_at, skip_nonref, times)
+    if shown is None and seek_at is not None:
+        # Engine 28: the seek landed after the position, or at the end (MPEG-TS). Seek further
+        # back, a bounded amount, and decode forward to the same exact frame again. A TS seek
+        # a little before the video's first frame can still land after its keyframe (audio
+        # packets come first, and decode times precede presentation times), so the retries go
+        # on until one is a full second before the first frame: from there the seek starts at
+        # the beginning of the file and further back changes nothing.
+        floor = _stream_start(stream) - 1.0
+        for back in SEEK_BACK_OFF_SEC:
+            seek_at = target - back
+            shown, shown_at, past = _decode_to(video, position, target, seek_at, skip_nonref, times)
+            if shown is not None or seek_at < floor:
+                break
+    return _checked_frame(shown, shown_at, past, position, target, stream.time_base, skip_nonref)
+
+
+def _decode_to(video: _Video, position: float, target: float, seek_at: float | None,
+               skip_nonref: bool, times: dict[str, float]) -> tuple:
+    """Seeks to `seek_at` (when given) and decodes forward: the last frame stamped at or before
+    `target`, its time, and whether a frame after `target` was reached."""
     import av
 
     container, stream = video.container, video.stream
     time_base = stream.time_base
-    start = float(stream.start_time * time_base) if stream.start_time is not None else 0.0
-    target = start + position
-    stream.codec_context.skip_frame = "DEFAULT"
     started = time.monotonic()
     try:
-        # A video read before is wound back too: it stands where its last read stopped.
-        if position > 0 or video.reads:
-            container.seek(int(target / time_base), stream=stream, backward=True, any_frame=False)
+        if seek_at is not None:
+            container.seek(int(seek_at / time_base), stream=stream, backward=True, any_frame=False)
     except av.FFmpegError as exc:
         raise _FFmpegFailed() from exc
     finally:
@@ -218,13 +274,18 @@ def _read_frame(video: _Video, position: float, skip_nonref: bool, times: dict[s
         times["frames"] = times.get("frames", 0) + decoded
         if first_at is not None:
             times["from"] = max(0.0, target - first_at)
+    return shown, shown_at, past
+
+
+def _checked_frame(shown, shown_at, past: bool, position: float, target: float, time_base,
+                   skip_nonref: bool) -> np.ndarray:
     # 1.2.1: a short read can end silently. At EOF the last frame must itself
     # cover the requested time. A later frame normally establishes that interval.
     if not past and shown is not None and target > shown_at + POSITION_ROUNDING_SEC:
         duration = (getattr(shown, "duration", 0) or 0) * time_base
         if target >= shown_at + float(duration):
             raise VideoReadError("the video ended before this position")
-    if skip_nonref and shown is not None and shown_at < skip_until:
+    if skip_nonref and shown is not None and shown_at < target - SKIP_NONREF_BEFORE_SEC:
         # The frame shown is from where frames were skipped (a gap in the video): a skipped
         # frame may have been the one on screen. Read it again without skipping.
         raise _ReadAgainWithoutSkipping
@@ -481,8 +542,7 @@ def _open_ahead(url: str, position: float, pending: Future) -> bool:
         try:
             if position > 0:
                 stream = video.stream
-                begin = float(stream.start_time * stream.time_base) if stream.start_time is not None else 0.0
-                video.container.seek(int((begin + position) / stream.time_base), stream=stream,
+                video.container.seek(int((_origin(video) + position) / stream.time_base), stream=stream,
                                      backward=True, any_frame=False)
                 video.reads += 1  # the next read winds it again
         except av.FFmpegError:

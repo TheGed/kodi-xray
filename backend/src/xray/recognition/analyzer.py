@@ -183,12 +183,16 @@ class SceneAnalyzer:
         # Compare the uploaded pixels and their interpretation, never save the image.
         identity = None
         if request.use_cache:
-            digest = hashlib.sha256(f"{request.pixel_format}:{request.width}:{request.height}:".encode())
+            # engine-v28: and the aspect a Surface frame is drawn back to (a stretched and an
+            # unstretched reading of the same pixels never share an answer).
+            aspect = f":{request.display_aspect!r}" if request.display_aspect is not None else ""
+            digest = hashlib.sha256(f"{request.pixel_format}:{request.width}:{request.height}{aspect}:".encode())
             digest.update(image_bytes)
             identity = digest.hexdigest()
         return self._analyze_image(
             request,
-            lambda: frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color),
+            lambda: frame_from_upload(image_bytes, request.pixel_format, request.width, request.height, request.color,
+                                      request.display_aspect),
             "video" if request.pixel_format == "bgra" else "screen",
             picture_id=identity,
         )

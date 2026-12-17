@@ -3555,6 +3555,172 @@ def test_an_open_dock_is_hidden_while_the_picture_is_taken(service, kodi, contro
     assert seen == ["hide", "capture", "show"] and c.overlay is dock and len(panels) == 1
 
 
+@pytest.mark.parametrize("on_screen", [None, "Window.IsActive(videoosd)", "panel"])
+def test_capture_waits_for_the_closing_osd_or_panel_then_one_frame(service, kodi, controller, panels, monkeypatch,
+                                                                    on_screen):
+    """rc131: a dock or OSD closing at the press could be in a CB1 picture (RenderCapture has the GUI)."""
+    waits, seen = [], []
+    tick = controller.Controller.CAPTURE_TICK
+
+    def gone():
+        kodi.true.discard("Window.IsActive(videoosd)")
+        controller.HOME.clearProperty(controller.PANEL_PROPERTY)
+
+    def wait(seconds=0):
+        waits.append(seconds)
+        if len(waits) == 3:
+            gone()
+        return False
+
+    if on_screen == "panel":
+        controller.HOME.setProperty(controller.PANEL_PROPERTY, "closing")
+    elif on_screen:
+        kodi.true.add(on_screen)
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", wait)
+    _press(service, kodi, controller, monkeypatch, capture=lambda: (seen.append(list(waits)), (b"\0" * 16, 2, 2))[1])
+    # Nothing on screen: no wait at all. Otherwise polls until it is gone, then one more frame.
+    assert seen == [[] if on_screen is None else [tick] * 4]
+
+
+def test_capture_settle_wait_is_bounded(service, kodi, controller, panels, monkeypatch):
+    waits, seen = [], []
+    kodi.true.add("Window.IsActive(videoosd)")  # never closes
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", lambda seconds=0: waits.append(seconds) and False)
+    _press(service, kodi, controller, monkeypatch, capture=lambda: (seen.append(len(waits)), (b"\0" * 16, 2, 2))[1])
+    c = controller.Controller
+    assert seen == [round(c.CAPTURE_SETTLE_MAX / c.CAPTURE_TICK) + 1] and sum(waits) <= c.CAPTURE_SETTLE_MAX + 0.1
+
+
+def test_a_paused_seekbar_never_holds_the_capture(service, kodi, controller, panels, monkeypatch):
+    """CB1 phase 4: Kodi keeps the seekbar up while paused; waiting for it cost the 1 s cap per press."""
+    waits, seen = [], []
+    kodi.true.add("Window.IsActive(seekbar)")
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", lambda seconds=0: waits.append(seconds) and False)
+    _press(service, kodi, controller, monkeypatch, capture=lambda: (seen.append(len(waits)), (b"\0" * 16, 2, 2))[1])
+    assert seen[0] <= 2  # closed, one frame; never the 1 s cap
+
+
+def test_surface_capture_never_waits_for_the_gui(service, kodi, controller, panels, monkeypatch):
+    """Sony phase 4: PixelCopy has no GUI, and Estuary keeps its paused seekbar up (1.4 s per press)."""
+    waits, seen = [], []
+    kodi.true.add("Window.IsActive(seekbar)")  # never closes
+    monkeypatch.setattr(controller.surface, "active", lambda: True)
+    monkeypatch.setattr(controller.surface, "capture", lambda: (seen.append(len(waits)), (b"\0" * 16, 2, 2))[1])
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", lambda seconds=0: waits.append(seconds) and False)
+    _press(service, kodi, controller, monkeypatch)
+    assert seen == [0]
+
+
+@pytest.mark.parametrize("busy", ["Player.Caching", "Player.Seeking"])
+@pytest.mark.parametrize("polls", [3, None])
+def test_capture_waits_while_kodi_caches_or_seeks_bounded(service, kodi, controller, panels, monkeypatch, busy, polls):
+    """CB1 phase 4: RenderCapture while Kodi caches returns only the GUI on a blank plane."""
+    waits, seen = [], []
+    c = controller.Controller
+
+    def wait(seconds=0):
+        waits.append(seconds)
+        if len(waits) == polls:
+            kodi.true.discard(busy)
+        return False
+
+    kodi.true.add(busy)
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", wait)
+    _press(service, kodi, controller, monkeypatch, capture=lambda: (seen.append(len(waits)), (b"\0" * 16, 2, 2))[1])
+    cap = round(c.CAPTURE_PLAYER_MAX / c.CAPTURE_TICK)
+    assert seen == [(polls or cap) + 1]  # the polls, then one frame; never past the cap
+    assert sum(waits) <= c.CAPTURE_PLAYER_MAX + c.CAPTURE_TICK + 1e-9
+    assert service._capture_wait["player"] == (polls or cap) and service._capture_wait["gui"] == 0
+
+
+@pytest.mark.parametrize("cancel", ["generation", "abort"])
+def test_resume_or_shutdown_during_the_capture_wait_ends_it_without_a_capture(service, kodi, controller, panels,
+                                                                             monkeypatch, cancel):
+    """Neon gate #1: Play, Stop, Seek or Kodi's shutdown during the wait ends it at once (no last
+    frame wait), takes no picture and is neither learned by Automatic nor logged as a failure."""
+    waits, captured, fallback = [], [], []
+    kodi.settings.update(frame_source="auto", debug_logging="true")
+    kodi.true.add("Player.Caching")  # never ends
+
+    def wait(seconds=0):
+        waits.append(seconds)
+        if len(waits) == 2:
+            if cancel == "generation":
+                service.generation += 1  # what resume(), stop() and seek() do
+            else:
+                kodi.aborting = True
+        return kodi.aborting
+
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", wait)
+    monkeypatch.setattr(controller.Preference, "capture_failed", lambda *_: pytest.fail("learned"))
+    monkeypatch.setattr(service, "_automatic_file", lambda *a: fallback.append(a))
+    _press(service, kodi, controller, monkeypatch, capture=lambda: captured.append(True) or (b"\0" * 16, 2, 2))
+    assert captured == [] and fallback == [] and len(waits) == 2
+    assert "automatic" not in (service._attempt or {})
+    assert service._capture_cancelled(service.generation) == (cancel == "abort")
+
+
+def test_pause_by_auto_pause_starts_an_attempt_and_settles_what_it_closed(service, kodi, controller, panels,
+                                                                         monkeypatch):
+    """Neon gate #6: auto_pause is a press too: its attempt line and the wait for the closed dock."""
+    kodi.settings.update(auto_pause="true", debug_logging="true", pause_debounce_ms="0")
+    _press(service, kodi, controller, monkeypatch)
+    assert service.overlay is not None
+    monkeypatch.setattr(service, "settings", lambda: pytest.fail("settings read for the attempt"))
+    service.pause()
+    assert service.overlay is None and service._capture_settle == service.generation
+    assert service._attempt["generation"] == service.generation and service._attempt["source"] == "screen"
+    service.pause()  # nothing open now
+    assert service._capture_settle is None and service._attempt["generation"] == service.generation
+
+
+def _attempt_request(service, kodi, controller, monkeypatch, image, logs):
+    monkeypatch.setattr(controller.xbmc, "log", lambda message, *_: logs.append(message))
+    _press(service, kodi, controller, monkeypatch, capture=lambda: (image, 64, 64))
+    service.engine_live = True
+    answer = {"people": [{"accepted": True}, {"accepted": False}], "unknown_faces": 2, "cache_hit": False}
+
+    class Api:
+        def __init__(self, *_):
+            pass
+
+        def post(self, _path, _payload):
+            return dict(answer)
+
+    monkeypatch.setattr(controller, "XRayApi", Api)
+    monkeypatch.setattr(service, "_add_portraits", lambda *_: None)
+    monkeypatch.setattr(service, "_thread", lambda target, name: target() if name == "kodi-xray-xray" else None)
+    controller.Controller._spawn(service, "xray", service.generation, service.last_endpoint, service.last_payload)
+    return [message for message in logs if message.startswith("Kodi X-Ray: attempt ")]
+
+
+def test_attempt_line_costs_nothing_without_debug_logging(service, kodi, controller, panels, monkeypatch):
+    monkeypatch.setattr(controller, "frame_digest", lambda *_: pytest.fail("hashed without debug logging"))
+    assert _attempt_request(service, kodi, controller, monkeypatch, b"\0" * 64 * 64 * 4, []) == []
+    assert service._attempt is None
+
+
+def test_attempt_line_once_per_request_with_debug_logging(service, kodi, controller, panels, monkeypatch):
+    import hashlib
+
+    kodi.settings["debug_logging"] = "true"
+    image = bytes(range(256)) * 64  # 64 x 64 BGRA
+    lines = _attempt_request(service, kodi, controller, monkeypatch, image, [])
+    assert len(lines) == 1
+    record = json.loads(lines[0][len("Kodi X-Ray: attempt "):])
+    pixels = [image[i:i + 4] for i in range(0, len(image), 4)]
+    luma = sum(299 * p[2] + 587 * p[1] + 114 * p[0] for p in pixels) / (1000.0 * len(pixels))
+    assert record["id"] == service._progress["id"] and len(record["id"]) == 16  # keyed by the progress id
+    assert record["sha256"] == hashlib.sha256(image).hexdigest()[:12] and record["luma"] == round(luma, 1)
+    assert (record["engine"], record["source"], record["path"], record["color"]) == (
+        "internal", "screen", "render_capture", "sdr")
+    assert record["time_ms"] == {"press": 1000, "capture": 1000, "send": 1000}
+    assert (record["width"], record["height"], record["aspect"]) == (64, 64, 1.0)
+    assert record["seeking"] is False and record["caching"] is False and "version" in record
+    assert record["wait"]["player"] == record["wait"]["gui"] == 0 and "ms" in record["wait"]
+    assert (record["accepted"], record["possible"], record["unknown"], record["cache_hit"]) == (1, 1, 2, False)
+
+
 def test_a_failed_capture_still_says_so_in_the_dock(service, kodi, controller, panels, monkeypatch):
     def no_picture():
         raise controller.CaptureError("video frame capture failed")
@@ -4222,3 +4388,155 @@ def test_settings_action_script_reopens_settings(kodi, monkeypatch):
     monkeypatch.setattr(sys, "argv", [str(Path(ADDON_DIR) / "default.py"), "settings_action", "manage_servers"])
     runpy.run_path(sys.argv[0], run_name="__main__")
     assert events == ["manage_servers", "settings"]
+
+
+# -- Owner 2026-12-17: Web UI switch and Kodi's web server ----------------------------------------
+
+@pytest.mark.parametrize("web_ui,state,detail", [
+    ("true", "disabled", "Web UI · Kodi web server is off · Settings → Services → Control"),
+    ("false", "disabled", "Change recognition, controls or the panel."),
+    ("false", "configured", "Change recognition, controls or the panel."),
+])
+def test_start_page_says_where_to_turn_on_kodis_web_server(kodi, service, monkeypatch, web_ui, state, detail):
+    home = importlib.import_module("resources.lib.home")
+    setup = importlib.import_module("resources.lib.first_run")
+    addresses = importlib.import_module("resources.lib.web_address")
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home.xbmcgui, "ListItem", _HomeRow, raising=False)
+    monkeypatch.setattr(home, "check", lambda *_: (None, "Ready"))
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    endpoint = addresses.Endpoint(state, "http://192.168.1.9:8080/addons/webinterface.xray/"
+                                  if state == "configured" else None, True)
+    monkeypatch.setattr(addresses, "configured_endpoint", lambda _: endpoint)
+    setup.apply_defaults()
+    setup.setup_progress(verified=True, expected=setup.setup_progress())
+    kodi.settings["web_ui"] = web_ui
+    rows = []
+
+    def select(_dialog, heading, items, *, useDetails):
+        rows.extend((item.label, item.detail) for item in items)
+        return -1
+
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert ("Settings", detail) in rows
+
+
+@pytest.mark.parametrize("http_on", [False, True])
+def test_turning_the_web_ui_on_while_kodis_web_server_is_off_says_where(kodi, service, monkeypatch, http_on):
+    import resources.lib.controller as controller
+    addresses = importlib.import_module("resources.lib.web_address")
+    monkeypatch.setattr(addresses, "configured_endpoint",
+                        lambda _: addresses.Endpoint("configured" if http_on else "disabled"))
+    ran = []
+    monkeypatch.setattr(controller.xbmc, "executebuiltin", ran.append)
+    kodi.settings["web_ui"] = "false"
+    service.settings_changed()
+    kodi.settings["web_ui"] = "true"
+    service.settings_changed()
+    service.settings_changed()  # no change: no second warning
+    assert ran == ([] if http_on else ["RunScript(script.kodi.xray,web_server_warning)"])
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_web_server_warning_opens_kodis_services_settings(kodi, monkeypatch, answer):
+    import resources.lib.home as home
+    asked, ran = [], []
+    monkeypatch.setattr(home.xbmcgui.Dialog, "yesno",
+                        lambda _self, *a, **k: asked.append((a, k)) or answer, raising=False)
+    monkeypatch.setattr(home.xbmc, "executebuiltin", ran.append)
+    monkeypatch.setattr(sys, "argv", [str(Path(ADDON_DIR) / "default.py"), "web_server_warning"])
+    runpy.run_path(sys.argv[0], run_name="__main__")
+    assert asked == [(("Web UI", "Enable Allow remote control via HTTP in Settings → Services → Control "
+                                "to use the Web UI."), {"nolabel": "Later", "yeslabel": "Open Kodi settings"})]
+    assert ran == (["ActivateWindow(ServiceSettings)"] if answer else [])
+
+
+def test_web_server_warning_waits_while_the_start_page_is_open(kodi, monkeypatch):
+    """Neon gate #2: the start page holds the native lock while it has Settings open and warns itself."""
+    import resources.lib.first_run as first_run
+    import resources.lib.home as home
+    monkeypatch.setattr(home.xbmcgui.Dialog, "yesno", lambda *_a, **_k: pytest.fail("second warning"),
+                        raising=False)
+    monkeypatch.setattr(sys, "argv", [str(Path(ADDON_DIR) / "default.py"), "web_server_warning"])
+    with first_run.native_setup_lock() as locked:
+        assert locked
+        runpy.run_path(sys.argv[0], run_name="__main__")
+
+
+def test_service_leaves_the_web_server_warning_to_the_start_page(kodi, service, monkeypatch):
+    import resources.lib.controller as controller
+    import resources.lib.first_run as first_run
+    addresses = importlib.import_module("resources.lib.web_address")
+    monkeypatch.setattr(addresses, "configured_endpoint", lambda _: addresses.Endpoint("disabled"))
+    ran = []
+    monkeypatch.setattr(controller.xbmc, "executebuiltin", ran.append)
+    kodi.settings["web_ui"] = "false"
+    service.settings_changed()
+    kodi.settings["web_ui"] = "true"
+    with first_run.native_setup_lock() as locked:
+        assert locked
+        service.settings_changed()
+    assert ran == []
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_start_page_warns_itself_and_closes_over_kodis_services_settings(kodi, service, monkeypatch, answer):
+    """Neon gate #2: Web UI turned on in Settings opened from the start page, Kodi's web server off."""
+    home = importlib.import_module("resources.lib.home")
+    setup = importlib.import_module("resources.lib.first_run")
+    addresses = importlib.import_module("resources.lib.web_address")
+    monkeypatch.setattr(home.xbmcgui, "Window", lambda *_: service.home)
+    monkeypatch.setattr(home.xbmcgui, "ListItem", _HomeRow, raising=False)
+    monkeypatch.setattr(home, "check", lambda *_: (None, "Ready"))
+    monkeypatch.setattr(home, "version_summary", lambda *_: "")
+    monkeypatch.setattr(home.maintenance, "summary", lambda: "")
+    monkeypatch.setattr(home, "wait_for_engine_download", lambda *a, **k: None)
+    monkeypatch.setattr(addresses, "configured_endpoint", lambda _: addresses.Endpoint("disabled"))
+    setup.apply_defaults()
+    setup.setup_progress(verified=True, expected=setup.setup_progress())
+    kodi.settings["web_ui"] = "false"
+    events = []
+    monkeypatch.setattr(home.xbmcaddon.Addon, "openSettings",
+                        lambda _self: events.append("settings") or kodi.settings.update(web_ui="true"), raising=False)
+    monkeypatch.setattr(home.xbmcgui.Dialog, "yesno", lambda *_a, **_k: events.append("warning") or answer,
+                        raising=False)
+    monkeypatch.setattr(home.xbmc, "executebuiltin", events.append)
+
+    def select(_dialog, _heading, items, *, useDetails):
+        events.append("start page")
+        return 2 if events.count("start page") == 1 else -1  # Settings, then Back
+
+    monkeypatch.setattr(home.xbmcgui.Dialog, "select", select, raising=False)
+    home.show()
+    assert events == (["start page", "settings", "warning", "ActivateWindow(ServiceSettings)"] if answer
+                      else ["start page", "settings", "warning", "start page"])
+
+
+def test_first_setup_offers_no_phone_while_the_web_ui_is_off(kodi, monkeypatch):
+    """Neon gate #3: no QR code and no web server prompt with the Web UI off."""
+    hooks = importlib.import_module("resources.lib.setup_hooks")
+    addresses = importlib.import_module("resources.lib.web_address")
+    monkeypatch.setattr(addresses, "configured_endpoint", lambda _: pytest.fail("web server checked"))
+    kodi.settings["web_ui"] = "false"
+    assert hooks.phone_handoff().state == "unavailable"
+
+
+def test_the_web_bridge_never_starts_while_the_web_ui_is_off(kodi, service, monkeypatch):
+    """Neon gate #4: XRay.WebOff ends a bridge still serving a phone; a new one never starts."""
+    import resources.lib.controller as controller
+    started = []
+    service._thread = lambda _target, name: started.append(name)
+    kodi.settings["web_ui"] = "false"
+    service.settings_changed()
+    assert controller.HOME.getProperty("XRay.WebOff") == "true"
+    controller.HOME.setProperty("XRay.WebStart", "true")
+    service.tick()
+    assert "kodi-xray-web" not in started and not controller.HOME.getProperty("XRay.WebStart")
+    kodi.settings["web_ui"] = "true"
+    service.settings_changed()
+    assert not controller.HOME.getProperty("XRay.WebOff")
+    controller.HOME.setProperty("XRay.WebStart", "true")
+    service.tick()
+    assert "kodi-xray-web" in started

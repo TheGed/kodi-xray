@@ -17,6 +17,10 @@ RESTRICTED = set("""
 """.split())
 
 
+# Owner 2026-12-17: the Web UI is turned on and off only in Kodi, so a phone can't lock itself out.
+KODI_ONLY = {"web_ui"}
+
+
 class Conflict(Exception):
     pass
 
@@ -26,7 +30,7 @@ def parse_schema(path):
     for section in ElementTree.parse(path).iter("category"):
         for element in section.iter("setting"):
             key = element.get("id")
-            if int(element.findtext("level", "0")) >= 4:
+            if int(element.findtext("level", "0")) >= 4 or key in KODI_ONLY:
                 continue
             roles = [name for name, group in (
                 ("preference", PREFERENCES), ("label", LABELS), ("private", PRIVATE),

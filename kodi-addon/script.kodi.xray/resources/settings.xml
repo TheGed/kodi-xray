@@ -90,6 +90,15 @@
           <control type="edit" format="integer"><heading>32068</heading></control>
         </setting>
       </group>
+      <!-- Owner 2026-12-17: Web UI on or off, only here (never in the Web UI itself). The Web UI also
+           needs Kodi's own Allow remote control via HTTP. -->
+      <group id="5" label="32177">
+        <setting id="web_ui" type="boolean" label="32177" help="32178">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
       <group id="2" label="32161">
         <setting id="clear_data" type="action" label="32139" help="32140">
           <level>0</level>

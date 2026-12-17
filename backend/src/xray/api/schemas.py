@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -92,6 +93,20 @@ class FrameXRayRequest(XRayRequest):
     width: int | None = Field(default=None, ge=16, le=7680)
     height: int | None = Field(default=None, ge=16, le=4320)
     color: Literal["sdr", "hdr", "dv_tunnel"] = "sdr"
+    # engine-v28: the video's display aspect, for a 1920x1080 frame from the Android Surface
+    # helper, whose PixelCopy stretches the picture to fill it. A value out of range is ignored.
+    display_aspect: float | None = None
+
+    @field_validator("display_aspect", mode="before")
+    @classmethod
+    def sane_aspect(cls, value: object) -> object:
+        if value is None or isinstance(value, bool):  # JSON true is not an aspect of 1.0
+            return None
+        try:
+            aspect = float(value)
+        except (TypeError, ValueError):
+            return None
+        return aspect if math.isfinite(aspect) and 0.5 <= aspect <= 4.0 else None
 
 
 class VideoXRayRequest(XRayRequest):

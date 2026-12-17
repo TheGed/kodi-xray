@@ -191,7 +191,21 @@ def finish_setup(addon, step):
             # An installed engine that answers without its models is downloaded again, not "up to date".
             install_engine(force=os.path.isfile(default_engine_path()))  # the service restarts it afterwards
     elif step in ("server", "start_failed"):
-        _open_settings(addon)
+        return _open_settings(addon)
+    return False
+
+
+WEB_SERVER_OFF = "Kodi web server is off · Settings → Services → Control"
+WEB_SERVER_HELP = "Enable Allow remote control via HTTP in Settings → Services → Control to use the Web UI."
+
+
+def web_server_warning():
+    """Web UI turned on while Kodi's web server is off (owner 2026-12-17): say where to turn it on.
+    True when Kodi's Services settings were opened."""
+    if xbmcgui.Dialog().yesno("Web UI", WEB_SERVER_HELP, nolabel="Later", yeslabel="Open Kodi settings"):
+        xbmc.executebuiltin("ActivateWindow(ServiceSettings)")
+        return True
+    return False
 
 
 SETTINGS_ACTION = "XRay.SettingsAction"
@@ -223,12 +237,20 @@ def run_settings_action(action):
 
 
 def _open_settings(addon):
+    """True when Kodi's Services settings were opened: the start page then closes (Neon gate #2)."""
     previous = checks.credentials(addon)
+    web_ui = addon.getSetting("web_ui") != "false"
     addon.openSettings()
     run_settings_action(take_settings_action())
+    if not web_ui and xbmcaddon.Addon().getSetting("web_ui") != "false":
+        from .web_address import configured_endpoint
+
+        # The service leaves this warning to the start page, which holds the native lock.
+        if configured_endpoint(xbmc).state == "disabled" and web_server_warning():
+            return True
     if (xbmcaddon.Addon().getSetting("engine_mode") or "internal") == "internal":
         wait_for_engine_download()  # its dialog first: this list never comes back over it
-        return
+        return False
     current = checks.credentials(xbmcaddon.Addon())
     if current and current != previous and all(current):
         # Settings can close before Kodi dispatches the service callback. Wait only
@@ -238,6 +260,7 @@ def _open_settings(addon):
             if (window.getProperty("XRay.Service") != "true"
                     or window.getProperty(checks.BUSY) or MONITOR.waitForAbort(0.1)):
                 break
+    return False
 
 
 def wait_for_engine_download(start=0.6, step=100):
@@ -365,10 +388,12 @@ def _show():
         items = []
         endpoint = None
         for _id, label, label2 in rows:
-            if _id == "settings":
+            if _id == "settings" and addon.getSetting("web_ui") != "false":
                 from .web_address import configured_endpoint
                 endpoint = configured_endpoint(xbmc)
-                if endpoint.url and xbmc.getCondVisibility("System.HasAddon(webinterface.xray)"):
+                if endpoint.state == "disabled":
+                    label2 = "Web UI · " + WEB_SERVER_OFF
+                elif endpoint.url and xbmc.getCondVisibility("System.HasAddon(webinterface.xray)"):
                     label2 = "Web UI · " + endpoint.url
             item = xbmcgui.ListItem(label, label2)
             item.setArt({"icon": icon, "thumb": icon})
@@ -388,13 +413,15 @@ def _show():
             elif step == "server" and addon.getSetting("engine_mode") == "external":
                 from .first_setup import show_servers
                 show_servers()
+            elif finish_setup(addon, step):
+                return  # Kodi's Services settings are open: the start page never sits on them
             else:
-                finish_setup(addon, step)
                 wait_for_start = True
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
-            _open_settings(addon)
+            if _open_settings(addon):
+                return  # Kodi's Services settings are open: the start page never sits on them
             wait_for_start = True
         elif choice == "storage":
             options = [("clear_data", "Clear saved data ({})".format(maintenance.human(maintenance.size("clear_data"))))]

@@ -4,6 +4,24 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.4, Web UI 1.0.3, engine 28, Windows server 19
+
+The first press after a seek finds the faces, and the Android TV picture keeps its true shape.
+
+- Screen capture waits while Kodi is still loading the picture after a seek or a start. Before,
+  a press at that moment could send a picture without the video and find nobody.
+- On Android with MediaCodec (Surface), a black frame or a busy moment no longer switches
+  Automatic to Video file for good. That press is answered through Video file and the setting
+  stays as it was.
+- Engine 28 draws Android TV pictures back to the film's real shape (2.39:1, 4:3) before it
+  looks for faces. Dolby Vision pictures from Android TV are handled as HDR, which removes
+  false suggestions in dark backgrounds.
+- Video file finds the exact frame in MPEG-TS files (TV recordings) too, and counts time the
+  same way Kodi does.
+- Turn the Web UI on or off in Settings → Setup → Web UI. When Kodi's web server is off, the
+  start page says where to turn it on.
+- Windows server 19 includes engine 28.
+
 ## Add-on 1.4.3.2, Windows server 18.1
 
 - Buttons in Settings open on top of Settings, and Back returns to the same tab and place:

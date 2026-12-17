@@ -40,6 +40,13 @@ if __name__ == "__main__":
         with native_setup_lock() as free:
             if free:
                 run_settings_action(sys.argv[2])
+    elif len(sys.argv) > 1 and sys.argv[1] == "web_server_warning":
+        from resources.lib.first_run import native_setup_lock
+        from resources.lib.home import web_server_warning
+
+        with native_setup_lock() as free:  # the start page warns itself over its own Settings
+            if free:
+                web_server_warning()
     elif len(sys.argv) > 1 and sys.argv[1] == "diagnostics":
         from resources.lib.diagnostics import show
 

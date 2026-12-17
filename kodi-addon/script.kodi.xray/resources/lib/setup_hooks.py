@@ -21,6 +21,8 @@ def phone_handoff():
     from .web_address import configured_endpoint
     from .setup_qr import address_and_png
 
+    if xbmcaddon.Addon().getSetting("web_ui") == "false":
+        return PhoneHandoff("unavailable")  # Web UI off: no phone QR and no web server prompt
     endpoint = configured_endpoint(xbmc)
     if endpoint.state == "disabled":
         return PhoneHandoff("http_off")

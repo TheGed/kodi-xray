@@ -41,6 +41,22 @@ def _request(action, session, body):
             return json.loads(src.readline(131072))
 
 
+def web_ui_off():
+    """X-Ray Settings → Setup → Web UI (owner 2026-12-17)."""
+    try:
+        import xbmcaddon
+    except ImportError:  # not in Kodi (unit tests)
+        return False
+    try:
+        return xbmcaddon.Addon("script.kodi.xray").getSetting("web_ui") == "false"
+    except Exception:  # Neon gate #4: an unreadable setting never opens the Web UI
+        return True
+
+
+OFF = ("<h1>Web UI is off</h1><p>Turn it on in Kodi: Kodi X-Ray → Settings → Setup → Web UI.</p>"
+       "</main></body></html>")
+
+
 def _same_origin(origin, host):
     from urllib.parse import urlsplit
 
@@ -68,9 +84,13 @@ def application(environ, start_response):
             if path == "/" and method in ("GET", "HEAD"):
                 from xray_web_assets import render
                 page, extra = render("kodi")
+                if web_ui_off():  # the page's look, without its script
+                    page = page.split("</header>", 1)[0] + "</header>" + OFF
                 headers.update(extra)
                 headers["Content-Type"] = "text/html; charset=utf-8"
                 status, payload = 200, page.encode("utf-8")
+            elif path.startswith("/api/") and method == "POST" and web_ui_off():
+                status = 503
             elif path.startswith("/api/") and method == "POST":
                 status = 403
                 host = environ.get("HTTP_HOST", "")

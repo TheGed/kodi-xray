@@ -396,3 +396,69 @@ def test_web_ui_pages_have_back_and_updates_appear_once():
         assert "backButton(" in body or "'Back'" in body, page
     assert "history.pushState" in KODI and "addEventListener('popstate'" in KODI
     assert "!UPDATES.includes(id)" in KODI
+
+
+# -- Owner 2026-12-17: Web UI on or off in X-Ray Settings, never in the Web UI itself --------------
+
+def get_page(web):
+    status = []
+    env = {"REQUEST_METHOD": "GET", "SCRIPT_NAME": web.MOUNT, "PATH_INFO": "/"}
+    body = web.application(env, lambda code, _: status.append(code))
+    return int(status[0].split()[0]), body[0].decode()
+
+
+def test_web_ui_off_shows_where_to_turn_it_on_and_starts_nothing(kodi, web, monkeypatch):
+    import sys
+    from xray import web_assets
+
+    monkeypatch.setitem(sys.modules, "xray_web_assets", web_assets)
+    started = []
+    monkeypatch.setattr(web, "_request", lambda *a: started.append(a) or (200, {}))
+    headers = {"HTTP_X-XRAY": "1", "HTTP_X-XRAY-SESSION": "c" * 32}
+    assert "<script" in get_page(web)[1] and post(web, **headers)[0] == 200  # on by default
+    kodi.settings["web_ui"] = "false"
+    status, page = get_page(web)
+    assert status == 200 and "<script" not in page and "Kodi X-Ray" in page
+    assert "Web UI is off" in page and "Kodi X-Ray → Settings → Setup → Web UI" in page
+    assert post(web, **headers)[0] == 503 and len(started) == 1
+
+
+def test_the_web_ui_switch_is_never_in_the_web_ui(kodi):
+    prefs = importlib.import_module("resources.lib.web_preferences")
+    settings = Path(__file__).parents[1] / "script.kodi.xray/resources/settings.xml"
+    assert "web_ui" not in prefs.parse_schema(settings)
+    from xml.etree import ElementTree
+
+    setting = ElementTree.parse(settings).find(".//category[@id='general']//setting[@id='web_ui']")
+    assert setting.get("type") == "boolean" and setting.findtext("default") == "true"
+
+
+def test_web_ui_gate_fails_closed_inside_kodi(kodi, web, monkeypatch):
+    """Neon gate #4: only a missing xbmcaddon (no Kodi) counts as on; an unreadable setting is off."""
+    import sys
+
+    def broken(*_):
+        raise RuntimeError("add-on not found")
+
+    monkeypatch.setattr(sys.modules["xbmcaddon"], "Addon", broken)
+    assert web.web_ui_off() is True
+    monkeypatch.setitem(sys.modules, "xbmcaddon", None)  # import raises ImportError
+    assert web.web_ui_off() is False
+
+
+def test_web_bridge_ends_once_the_web_ui_is_turned_off(kodi):
+    import threading
+    import time
+
+    bridge = importlib.import_module("resources.lib.web_service")
+    home = importlib.import_module("xbmcgui").Window(10000)
+    thread = threading.Thread(target=bridge.serve, args=(home,), daemon=True)
+    thread.start()
+    for _ in range(100):
+        if home.getProperty("XRay.WebBridge"):
+            break
+        time.sleep(0.01)
+    assert home.getProperty("XRay.WebBridge")
+    home.setProperty("XRay.WebOff", "true")
+    thread.join(1.0)  # within one 0.4 s accept timeout
+    assert not thread.is_alive() and not home.getProperty("XRay.WebBridge")

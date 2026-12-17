@@ -493,3 +493,11 @@ msgstr ""
 msgctxt "#32174"
 msgid "Automatic"
 msgstr ""
+
+msgctxt "#32177"
+msgid "Web UI"
+msgstr ""
+
+msgctxt "#32178"
+msgid "Change X-Ray from a phone or computer browser. Kodi’s web server must be on too: Settings → Services → Control → Allow remote control via HTTP."
+msgstr ""

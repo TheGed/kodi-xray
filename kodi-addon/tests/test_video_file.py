@@ -868,6 +868,66 @@ def test_learn_from_capture_only_and_ignore_engine_errors(automatic, kodi, monke
     assert not module.Preference(c.addon).prefers_file
 
 
+@pytest.mark.parametrize("error", ["Incomplete Surface capture", "Surface capture unavailable"])
+def test_surface_errors_never_teach_automatic_but_render_capture_failures_do(automatic, kodi, monkeypatch, error):
+    """A black frame, a helper timeout or lost focus fails the Surface helper too: inconclusive."""
+    module, c, files, sent = automatic
+    state = importlib.import_module("resources.lib.diagnostic_state")
+    labels = {"Player.Process(videodecoder)": "amc-hevc(S)", "System.BuildVersion": "22.0"}
+    monkeypatch.setattr(module.xbmc, "getInfoLabel", lambda key: labels.get(key, ""))
+    kodi.true.update(("System.Platform.Android", "VideoPlayer.IsFullscreen"))
+    monkeypatch.setattr(c, "_capture_clean", module.Controller._capture_clean.__get__(c))
+
+    def surface_error():
+        raise module.CaptureError(error)
+
+    def render_error(*_):
+        raise module.CaptureError("video frame capture failed")
+
+    monkeypatch.setattr(module.surface, "capture", surface_error)
+    monkeypatch.setattr(module, "capture_video", render_error)
+    module.Preference(c.addon).captured()
+    learned = state.read_state("automatic-source.json")
+
+    def press():
+        c.close_overlay()
+        c.generation += 1
+        c._request_scene()
+        return sent[-1][1]
+
+    assert [press(), press(), press()] == ["/api/v1/xray/video"] * 3  # answered through Video file
+    assert state.read_state("automatic-source.json") == learned and not module.Preference(c.addon).prefers_file
+    kodi.true.discard("System.Platform.Android")  # RenderCapture: a real capture failure
+    assert [press(), press()] == ["/api/v1/xray/video"] * 2
+    assert module.Preference(c.addon).prefers_file
+
+
+@pytest.mark.parametrize("on_surface, color, sent_color",
+                         [(True, "dv_tunnel", "hdr"), (True, "sdr", "sdr"), (False, "dv_tunnel", "dv_tunnel")])
+def test_surface_frame_never_sends_dv_tunnel(automatic, kodi, monkeypatch, on_surface, color, sent_color):
+    module, c, files, sent = automatic
+    kodi.true.add("VideoPlayer.IsFullscreen")
+    monkeypatch.setattr(module, "video_color", lambda: color)
+    monkeypatch.setattr(module.surface, "active", lambda: on_surface)
+    monkeypatch.setattr(c, "_capture_clean", lambda: (b"\0" * 16, 2, 2))
+    c._request_scene()
+    assert sent[-1][1] == "/api/v1/xray/frame" and sent[-1][2]["color"] == sent_color
+
+
+@pytest.mark.parametrize("on_surface, aspect, sent_aspect",
+                         [(True, 2.39, 2.39), (True, None, None), (False, 2.39, None)])
+def test_only_a_surface_frame_sends_the_display_aspect(automatic, kodi, monkeypatch, on_surface, aspect, sent_aspect):
+    """Engine 28: the Surface frame is stretched to 1920x1080; the engine draws it back to
+    Kodi's display aspect. A RenderCapture frame already has the right shape."""
+    module, c, files, sent = automatic
+    kodi.true.add("VideoPlayer.IsFullscreen")
+    monkeypatch.setattr(module, "display_aspect", lambda: aspect)
+    monkeypatch.setattr(module.surface, "active", lambda: on_surface)
+    monkeypatch.setattr(c, "_capture_clean", lambda: (b"\0" * 16, 2, 2))
+    c._request_scene()
+    assert sent[-1][1] == "/api/v1/xray/frame" and sent[-1][2].get("display_aspect") == sent_aspect
+
+
 def test_auto_preference_tracks_decoder_build_and_prior_success(automatic, monkeypatch):
     module, c, _, _ = automatic
     labels = {"System.BuildVersion": "22", "Player.Process(videodecoder)": "amc-hevc(S)"}

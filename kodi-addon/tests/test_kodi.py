@@ -137,6 +137,20 @@ def test_video_color(kodi, label, expected):
     assert kodi.video_color() == expected
 
 
+@pytest.mark.parametrize("color,expected", [("dv_tunnel", "hdr"), ("hdr", "hdr"), ("sdr", "sdr")])
+def test_surface_color_never_sends_dv_tunnel(kodi, color, expected):
+    assert kodi.surface_color(color) == expected
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("2.39", 2.39), ("1,33", 1.33), (" 2.40 ", 2.4), ("1.78", None), ("1.77", None), ("1.81", None),
+    ("1.85", 1.85), ("", None), ("auto", None), ("0.3", None), ("9.0", None), ("nan", None), ("inf", None),
+])
+def test_display_aspect_from_kodi_only_when_it_differs_from_16_9(kodi, label, expected):
+    kodi.xbmc.getInfoLabel = lambda name: label if name == "Player.Process(videodar)" else ""
+    assert kodi.display_aspect() == expected
+
+
 def test_failed_show_lookup_is_not_cached(kodi, monkeypatch):
     answers = [{}, {"tvshowdetails": {"year": 2015}}]
     calls = []

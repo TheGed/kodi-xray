@@ -29,6 +29,7 @@ from .kodi import (
     active_video_player_id,
     capture_video,
     current_media,
+    display_aspect,
     json_rpc,
     play_pause,
     video_color,
@@ -36,8 +37,9 @@ from .kodi import (
     platform_name,
     playback_position,
     picture_source,
+    surface_color,
 )
-from .overlay import create_overlay
+from .overlay import PANEL_PROPERTY, create_overlay
 from .result_motion import MAX_SWEEPS, pending_faces
 from .theme import load_adapter
 
@@ -49,6 +51,20 @@ VIDEO_FILE_ENGINE = 13  # the first engine that reads the frame from the video f
 CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
 INFO_TIMEOUT = 6.0  # the Info screen waits for TMDb (first look at a person) in the same callback
 NO_ENGINE_TOAST = "XRay.NoEngineNotified"  # Home property: once per Kodi session, not per service run
+
+
+def _ms(seconds):
+    return None if seconds is None else int(round(seconds * 1000))
+
+
+def frame_digest(image, samples=4096):
+    """Debug log only: SHA-256 prefix of the exact BGRA bytes sent, and their mean luma from a
+    sparse subsample (C-level slices, never a Python loop over every pixel)."""
+    step = max(1, len(image) // 4 // samples) * 4
+    blue, green, red = image[0::step], image[1::step], image[2::step]
+    count = min(len(blue), len(green), len(red)) or 1
+    luma = (299 * sum(red[:count]) + 587 * sum(green[:count]) + 114 * sum(blue[:count])) / (1000.0 * count)
+    return hashlib.sha256(image).hexdigest()[:12], round(luma, 1)
 
 
 class _AnalysisTiming:
@@ -111,6 +127,8 @@ class Controller:
         self._video_lock = threading.Lock()
         self._playing = False
         self._source_settings = self._source_signature()
+        self._web_ui = self.addon.getSetting("web_ui") != "false"
+        self._mark_web_ui()
         self.connection = Checks(HOME, self.addon)
         self._server_limit = self._cache_mb("cache_server_mb")
         self._server_limit_edited = False
@@ -320,9 +338,29 @@ class Controller:
                 self.addon.getSetting("backend_url").rstrip("/") if external else "",
                 server_profiles.credential_for(self.addon) if external else "")
 
+    def _mark_web_ui(self):
+        """Web UI off: a bridge still serving a phone ends (web_service.serve, Neon gate #4)."""
+        if HOME is None:
+            return
+        if self._web_ui:
+            HOME.clearProperty("XRay.WebOff")
+        else:
+            HOME.setProperty("XRay.WebOff", "true")
+
     def settings_changed(self):
         self.addon = xbmcaddon.Addon()
         self.connection.changed(self.addon)
+        web_ui, self._web_ui = self.addon.getSetting("web_ui") != "false", getattr(self, "_web_ui", True)
+        if web_ui and not self._web_ui:
+            from .first_run import native_setup_lock
+            from .web_address import configured_endpoint
+            if configured_endpoint(xbmc).state == "disabled":
+                # The start page holds the lock while it has Settings open and warns itself.
+                with native_setup_lock() as free:
+                    if free:
+                        xbmc.executebuiltin("RunScript(script.kodi.xray,web_server_warning)")
+        self._web_ui = web_ui
+        self._mark_web_ui()
         signature = self._source_signature()
         previous, self._source_settings = self._source_settings, signature
         limit = self._cache_mb("cache_server_mb")
@@ -693,10 +731,14 @@ class Controller:
             # Pause issued by the X-Ray key itself; the frame is already captured.
             self._suppress_pause = False
             return
+        closing = self.overlay is not None
         self.close_overlay()
         if not manual and not self._bool_setting("auto_pause", False):
             return
         self.generation += 1
+        # As a press (Neon gate #6): what this closed can still be on screen, and the attempt log.
+        self._capture_settle = self.generation if closing else None
+        self._new_attempt(self.generation)
         debounce = 0 if manual else int(self.addon.getSetting("pause_debounce_ms") or 350)
         now = time.monotonic()
         self._start_analysis_timing(self.generation, now)
@@ -1161,7 +1203,7 @@ class Controller:
         self._settings_action_tick()
         if HOME.getProperty("XRay.WebStart"):
             HOME.clearProperty("XRay.WebStart")
-            if not getattr(self, "_web_active", False):
+            if getattr(self, "_web_ui", True) and not getattr(self, "_web_active", False):
                 self._web_active = True
 
                 def bridge():
@@ -2024,13 +2066,17 @@ class Controller:
         pressed_at = time.monotonic()
         if self.engine_failures >= 2:
             self._engine_reset()  # automatic restarts had stopped: the user asks, one more attempt
+        closing = self.overlay is not None
         self.close_overlay()
         # The X-Ray key takes over from the playback controls once. Estuary can open its pause
         # strip again while paused; only Screen capture needs to dismiss the seekbar for the picture.
-        self._close_osd("videoosd")
+        closing = self._close_osd("videoosd") or closing
         screen = self.screen_mode()
         self.generation += 1
         generation = self.generation
+        # What this press closed can still be on screen when the picture is taken (_capture_clean).
+        self._capture_settle = generation if closing else None
+        self._new_attempt(generation)
         self._pause_wait = None
         self._start_analysis_timing(generation, pressed_at)
         self.due_at = None
@@ -2205,17 +2251,72 @@ class Controller:
         self._dispatch()
 
     CAPTURE_HIDE_WAIT = 0.1  # s: an open dock, hidden, is gone from the screen (a few frames)
+    CAPTURE_TICK = 0.05  # s: one rendered frame, even at 24 Hz
+    CAPTURE_SETTLE_MAX = 1.0  # s: the longest wait for a closing dock or Kodi OSD
+    CAPTURE_PLAYER_MAX = 3.0  # s: the longest wait for Kodi's caching or seeking to end
+
+    @staticmethod
+    def _gui_on_picture():
+        # Not the seekbar: Kodi keeps it up while paused and shows it again at once when closed
+        # (CB1 phase 4), so waiting for it always ran to the cap. It is a thin strip, never a face.
+        return bool(HOME is not None and HOME.getProperty(PANEL_PROPERTY)) or xbmc.getCondVisibility(
+            "Window.IsActive(videoosd)")
+
+    @staticmethod
+    def _player_busy():
+        return xbmc.getCondVisibility("Player.Caching") or xbmc.getCondVisibility("Player.Seeking")
+
+    def _capture_cancelled(self, generation):
+        return stopping() or MONITOR.abortRequested() or self.generation != generation
+
+    def _settle_for_capture(self, settle, last_wait, generation=None):
+        """The one wait before a Screen capture. While Kodi caches or seeks, RenderCapture returns
+        no video, only the GUI (CB1, phase 4): wait until both end, at most CAPTURE_PLAYER_MAX.
+        CB1's RenderCapture includes Kodi's GUI: a dock or OSD that is closing could become faces
+        (rc131): wait until none is up, at most CAPTURE_SETTLE_MAX. Then one more frame renders.
+        Resume, stop, seek or Kodi's shutdown ends the wait at once (Neon gate #1).
+        Returns the polls spent on each, for the attempt log line."""
+        generation = self.generation if generation is None else generation
+        polls = {"player": 0, "gui": 0}
+        gui_limit = int(round(self.CAPTURE_SETTLE_MAX / self.CAPTURE_TICK)) if settle else 0
+        for _ in range(int(round(self.CAPTURE_PLAYER_MAX / self.CAPTURE_TICK))):
+            if self._capture_cancelled(generation):
+                return polls
+            if self._player_busy():
+                polls["player"] += 1
+            elif polls["gui"] < gui_limit and self._gui_on_picture():
+                polls["gui"] += 1
+            else:
+                break
+            if MONITOR.waitForAbort(self.CAPTURE_TICK):
+                break
+        if (settle or polls["player"]) and not self._capture_cancelled(generation):
+            MONITOR.waitForAbort(last_wait)
+        return polls
 
     def _capture_clean(self):
         """The paused picture without X-Ray's own panel on it. A dock already open (a press that
         waited for the engine) is hidden for the capture and shown again."""
-        self._close_osd("videoosd", "seekbar")
+        generation = self.generation
+        closed = self._close_osd("videoosd", "seekbar")
+        # A Surface (PixelCopy) frame never has Kodi's GUI on it: no GUI wait there (Sony, phase 4:
+        # Estuary keeps its paused seekbar up, so the wait always ran to its cap).
+        on_surface, self._capture_surface = getattr(self, "_capture_surface", None), None
+        if on_surface is None:
+            on_surface = surface.active()
+        settle = not on_surface and (closed or getattr(self, "_capture_settle", None) == self.generation
+                                     or self._gui_on_picture())
+        self._capture_settle = None
         dock = self.overlay
         hidden = dock is not None and hasattr(dock, "hide_for_capture") and dock.hide_for_capture()
         try:
-            if hidden:
-                MONITOR.waitForAbort(self.CAPTURE_HIDE_WAIT)
-            return surface.capture() if surface.active() else capture_video()
+            started = time.monotonic()
+            polls = self._settle_for_capture(hidden or settle, self.CAPTURE_HIDE_WAIT if hidden else self.CAPTURE_TICK,
+                                             generation)
+            self._capture_wait = dict(polls, ms=_ms(time.monotonic() - started))
+            if self._capture_cancelled(generation):
+                raise CaptureError("capture cancelled")  # discarded by _capture_and_send, never learned
+            return surface.capture() if on_surface else capture_video()
         finally:
             if hidden:
                 dock.show_after_capture()
@@ -2237,8 +2338,12 @@ class Controller:
             return
         preference = Preference(self.addon)
         if automatic and preference.prefers_file and not retry_screen and not self._live_tv():
+            self._note_attempt(automatic={"decision": "video_file", "reason": "prefers_file"})
             self._automatic_file(generation, preference)
             return
+        # Decided once per capture: _capture_clean takes the same picture path (Neon gate #7).
+        on_surface = self._capture_surface = surface.active()
+        self._capture_wait = None
         capture_started = time.monotonic()
         timing = self._current_timing()
         if timing:
@@ -2247,14 +2352,25 @@ class Controller:
             image, width, height = self._capture_clean()
         except (CaptureError, RuntimeError) as exc:
             self._time_stage("prepare")
-            if generation != self.generation or stopping():
+            if self._capture_cancelled(generation):
                 return
+            self._note_attempt(wait=self._capture_wait)
             if automatic and not retry_screen:
                 if not self._automatic_active(generation) or not xbmc.getCondVisibility("VideoPlayer.IsFullscreen"):
                     # Leaving playback is not evidence of an incompatible decoder.
                     if self._automatic_active(generation):
+                        self._note_attempt(automatic={"decision": "video_file", "reason": "left_playback"})
                         self._automatic_file(generation, None)
                     return
+                if on_surface:
+                    # The Surface helper also fails on an all-black frame, a timeout or a lost window
+                    # focus: inconclusive, answered through Video file and never learned.
+                    self._note_attempt(automatic={"decision": "video_file", "reason": "surface_inconclusive",
+                                                  "error": str(exc)})
+                    self._automatic_file(generation, None)
+                    return
+                self._note_attempt(automatic={"decision": "video_file", "reason": "capture_failed",
+                                              "error": str(exc)})
                 warn = preference.capture_failed()
                 notice = None
                 if preference.prefers_file:
@@ -2280,6 +2396,15 @@ class Controller:
         if self._bool_setting("debug_logging", False):
             xbmc.log("Kodi X-Ray: screen capture {:.1f} ms".format(
                 (time.monotonic() - capture_started) * 1000), xbmc.LOGINFO)
+        attempt = self._note_attempt(path="surface" if on_surface else "render_capture", wait=self._capture_wait)
+        if attempt is not None:
+            attempt["time_ms"]["capture"] = _ms(playback_position())
+            digest, luma = frame_digest(image)
+            attempt.update(seeking=xbmc.getCondVisibility("Player.Seeking"),
+                           caching=xbmc.getCondVisibility("Player.Caching"), width=width, height=height,
+                           aspect=round(width / float(height), 4) if height else None, sha256=digest, luma=luma)
+            if automatic:
+                attempt["automatic"] = {"decision": "screen", "reason": "retry_screen" if retry_screen else "captured"}
         preference.captured()
         self._open_analysing("/api/v1/xray/frame")  # after the picture: never in it
         media = current_media(include_file=False)
@@ -2298,8 +2423,15 @@ class Controller:
             "pixel_format": "bgra",
             "width": width,
             "height": height,
-            "color": video_color(),
+            # A Surface (PixelCopy) frame is not a Dolby Vision tunnel frame (kodi.SURFACE_COLOR).
+            "color": surface_color(video_color()) if on_surface else video_color(),
         }
+        if on_surface:
+            # Engine 28 draws the stretched 1920x1080 PixelCopy frame back to this aspect. Older
+            # engines ignore the field (their request models drop unknown fields).
+            aspect = display_aspect()
+            if aspect is not None:
+                payload["display_aspect"] = aspect
         if position is None:
             payload["use_cache"] = False
         if generation != self.generation or stopping() or (automatic and not self._automatic_active(generation)):
@@ -2452,11 +2584,13 @@ class Controller:
                               "id": payload["progress_id"]}
             if self._analysing:
                 self._analysing["progress_id"] = payload["progress_id"]
+        attempt = self._attempt_for_send(generation, path, payload) if kind == "xray" else None
 
         request_times = {"roundtrip": 0.0, "portraits": 0.0} if kind == "xray" and self._current_timing() else None
         stages = (request_times,) if request_times is not None else ()
 
         def work():
+            nonlocal attempt
             try:
                 if kind == "session" and generation != self.playback_generation:
                     return
@@ -2484,6 +2618,9 @@ class Controller:
                         len(result.get("people", [])), result.get("unknown_faces", 0), result.get("latency_ms"),
                         [(p.get("actor", {}).get("name"), p.get("similarity"), p.get("accepted"))
                          for p in result.get("people", [])]), xbmc.LOGINFO)
+                if attempt is not None:
+                    attempt, logged = None, attempt
+                    self._log_attempt(logged, result)
                 done.set()  # the engine has answered: no more looks at its progress
                 if kind == "xray" and settings["show_portrait"]:
                     portraits_started = time.monotonic() if request_times is not None else None
@@ -2508,6 +2645,8 @@ class Controller:
                             state.pop("portrait_faces", None)
                 self.results.put((kind, generation, result, None, owner, *stages))
             except Exception as exc:
+                if attempt is not None:
+                    self._log_attempt(attempt, None, exc)
                 self.results.put((kind, generation, None, exc, owner, *stages))  # see _engine_lost
             finally:
                 done.set()
@@ -2518,6 +2657,42 @@ class Controller:
         if kind == "xray":  # after the request (a test that runs threads one by one never waits here)
             self._thread(lambda: self._watch_progress(settings, payload["progress_id"], generation, done),
                          "kodi-xray-progress")
+
+    def _new_attempt(self, generation):
+        """Debug logging only: one record per X-Ray press, logged once per request it sends."""
+        self._attempt = None
+        if self._bool_setting("debug_logging", False):
+            self._attempt = {"generation": generation, "version": self.addon.getAddonInfo("version"),
+                             "engine": self.engine_mode(), "source": picture_source(self.addon),
+                             "time_ms": {"press": _ms(playback_position())}}
+
+    def _note_attempt(self, **fields):
+        attempt = getattr(self, "_attempt", None)
+        if attempt is None or attempt["generation"] != self.generation:
+            return None
+        attempt.update(fields)
+        return attempt
+
+    def _attempt_for_send(self, generation, path, payload):
+        attempt = getattr(self, "_attempt", None)
+        if attempt is None or attempt["generation"] != generation or payload is None:
+            return None
+        record = dict(attempt, id=payload.get("progress_id"), color=payload.get("color"),
+                      path="video_file" if path.endswith("/video") else attempt.get("path"))
+        record["time_ms"] = dict(attempt["time_ms"], send=_ms(playback_position()))
+        del record["generation"]
+        return record
+
+    @staticmethod
+    def _log_attempt(attempt, result, error=None):
+        if result is not None:
+            people = result.get("people") or []
+            accepted = sum(1 for person in people if person.get("accepted"))
+            attempt.update(cache_hit=result.get("cache_hit"), accepted=accepted, possible=len(people) - accepted,
+                           unknown=result.get("unknown_faces", 0))
+        else:
+            attempt["error"] = str(error)
+        xbmc.log("Kodi X-Ray: attempt {}".format(json.dumps(attempt, sort_keys=True)), xbmc.LOGINFO)
 
     def _watch_progress(self, settings, progress_id, generation, done):
         """While the engine works: its step, a few times a second (a short timeout: a slow look
@@ -2581,9 +2756,13 @@ class Controller:
 
     @staticmethod
     def _close_osd(*windows):
+        """True when one of them was open."""
+        closed = False
         for osd in windows:
             if xbmc.getCondVisibility("Window.IsActive({})".format(osd)):
                 xbmc.executebuiltin("Dialog.Close({},true)".format(osd))
+                closed = True
+        return closed
 
     def _partial_fraction(self, state):
         """Form 1 A: use only counts or progress already reported for this step.
@@ -3000,6 +3179,7 @@ def _shutdown(controller):
         try:
             HOME.clearProperty("XRay.Service")
             HOME.clearProperty("XRay.WebBridge")
+            HOME.clearProperty("XRay.WebOff")
             for prop in ("XRay.CheckingConnection", "XRay.TestConnection", "XRay.ConnectionDone"):
                 HOME.clearProperty(prop)
             if controller.__dict__.get("_engine_update", {}).get("flagged"):

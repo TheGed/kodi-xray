@@ -641,3 +641,155 @@ def test_stop_between_seek_failure_and_retry_prevents_reopen(monkeypatch):
     with pytest.raises(VideoReadError):
         pool.replace(url, video, {})
     assert calls == [True] and pool.count() == 0
+
+
+# -- engine 28: MPEG-TS seeks that land after the position; Kodi's time origin ----------------
+
+MARKER_FPS, MARKER_FRAMES, MARKER_BITS = 25, 200, 8
+
+
+def _marker_picture(n):
+    """Frame n carries n in binary as eight black/white bars: every frame boundary is a hard cut."""
+    picture = np.zeros((64, 16 * MARKER_BITS, 3), np.uint8)
+    for bit in range(MARKER_BITS):
+        picture[:, bit * 16:(bit + 1) * 16] = 230 if (n >> bit) & 1 else 25
+    return picture
+
+
+def _marker_index(image):
+    grey = image.mean(axis=2)
+    return sum(1 << bit for bit in range(MARKER_BITS) if grey[8:-8, bit * 16 + 4:(bit + 1) * 16 - 4].mean() > 128)
+
+
+def _marker_video(path, fmt, bframes, video_start_frames=0, audio=False):
+    """200 frames at 25 fps (x264, keyframe every 2 s), the video starting `video_start_frames`
+    after the file's zero; with `audio`, a silent track from zero (audio before the video)."""
+    from fractions import Fraction
+
+    av = pytest.importorskip("av")
+    try:
+        av.codec.Codec("libx264", "w")
+    except Exception:
+        pytest.skip("this PyAV has no libx264 encoder")
+    with av.open(str(path), "w", format=fmt) as out:
+        video = out.add_stream("libx264", rate=MARKER_FPS)
+        video.width, video.height, video.pix_fmt = 16 * MARKER_BITS, 64, "yuv420p"
+        video.options = {"bf": str(bframes), "g": "50", "x264-params": "keyint=50:scenecut=0"}
+        sound, samples = None, 0
+        if audio:
+            sound = out.add_stream("aac" if fmt == "mp4" else "mp2", rate=48000)
+            sound.layout = "mono"
+        for n in range(MARKER_FRAMES):
+            while sound is not None and samples / 48000 <= (n + video_start_frames) / MARKER_FPS:
+                chunk = av.AudioFrame.from_ndarray(np.zeros((1, 1024 if fmt == "mp4" else 1152), np.int16),
+                                                   format="s16", layout="mono")
+                chunk.sample_rate, chunk.pts = 48000, samples
+                samples += chunk.samples
+                for packet in sound.encode(chunk):
+                    out.mux(packet)
+            frame = av.VideoFrame.from_ndarray(_marker_picture(n), format="rgb24")
+            frame.pts, frame.time_base = n + video_start_frames, Fraction(1, MARKER_FPS)
+            for packet in video.encode(frame):
+                out.mux(packet)
+        for packet in video.encode():
+            out.mux(packet)
+        if sound is not None:
+            for packet in sound.encode():
+                out.mux(packet)
+    with av.open(str(path)) as source:
+        stream = source.streams.video[0]
+        # Kodi counts from the container's start: where the first video frame is in Kodi time.
+        return float(stream.start_time * stream.time_base) - source.start_time / 1_000_000
+
+
+MARKER_CASES = {
+    "ts-bframes": ("mpegts", 2, 0, False),
+    "ts-no-bframes": ("mpegts", 0, 0, False),
+    "ts-late-start": ("mpegts", 2, 250, False),  # the video's timestamps start at 10 s
+    "ts-audio-first": ("mpegts", 2, 12, True),
+    "mp4": ("mp4", 2, 0, False),
+    "mp4-audio-first": ("mp4", 2, 12, True),  # an edit list delays the video
+    "mkv": ("matroska", 2, 0, False),
+    "mkv-audio-first": ("matroska", 0, 12, True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MARKER_CASES))
+def test_pyav_gives_the_exact_frame_in_every_container_or_nothing(tmp_path, case):
+    """Before engine 28 most MPEG-TS positions were refused (the seek landed after them), and
+    a video starting after its audio was read from the video's own start: shifted by a
+    constant. Every read is now the very frame shown at Kodi's time, or a refusal; never a
+    neighbour."""
+    fmt, bframes, start_frames, audio = MARKER_CASES[case]
+    path = tmp_path / ("film." + {"mpegts": "ts", "mp4": "mp4", "matroska": "mkv"}[fmt])
+    first = _marker_video(path, fmt, bframes, start_frames, audio)
+    if audio:
+        assert first > 0.4  # the case really has the video starting after the container
+    checks = []
+    for k in (0, 1, 24, 25, 49, 50, 51, 87, 100, 101, 149, 150, 175, 198, 199):
+        for offset in (0.0005, 0.02, 0.037):
+            checks.append((first + k / MARKER_FPS + offset, k))
+        if k:
+            checks.append((first + k / MARKER_FPS - 0.003, k - 1))  # just before the cut
+    kept = stream_module._Video(str(path))
+    try:
+        for seconds, expected in checks:
+            for read in (lambda: stream_module._frame_with_pyav(str(path), seconds),
+                         lambda: stream_module._read_kept(kept, seconds, {})):
+                try:
+                    got = _marker_index(read())
+                except VideoReadError:
+                    # Only the last frame may be refused, where TS gives no frame duration.
+                    assert expected == MARKER_FRAMES - 1 and seconds > first + expected / MARKER_FPS + 0.001, (seconds, expected)
+                    continue
+                assert got == expected, (case, seconds)
+        for seconds in (first + MARKER_FRAMES / MARKER_FPS + 0.5,) + ((first - 0.1,) if first > 0.2 else ()):
+            # After the end, or before the video's first frame: nothing, not the nearest frame.
+            with pytest.raises(VideoReadError):
+                stream_module._frame_with_pyav(str(path), seconds)
+    finally:
+        kept.close()
+
+
+def test_pyav_a_seek_landing_after_the_position_is_tried_further_back(monkeypatch):
+    """The first seek lands past the position, the retries a bounded way further back; the
+    frame read is the exact one, and a seek that never gets before it is refused."""
+    import av
+
+    class LandsLate(_FakeContainer):
+        def __init__(self, reach, late=30):
+            super().__init__(count=600)
+            self.reach, self.late, self.seeks, self.at = reach, late, [], 0
+
+        def seek(self, offset, **_k):
+            self.seeks.append(offset / 10)
+            # Lands `late` frames after any point later than `reach`, at the start otherwise.
+            self.at = 0 if offset / 10 <= self.reach else int(offset + self.late)
+
+        def demux(self, stream):
+            return (_FakePacket(p, stream.codec_context, self.log) for p in self.pts if p >= self.at)
+
+    container = LandsLate(reach=8.0)
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: container)
+    image = stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 12.0)
+    assert image.shape == (24, 32, 3)
+    assert container.seeks[:4] == [12.0, 11.0, 10.0, 8.0]
+    container = LandsLate(reach=-100.0, late=200)
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: container)
+    with pytest.raises(VideoReadError):
+        stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 20.0)
+    assert len(container.seeks) <= 1 + len(stream_module.SEEK_BACK_OFF_SEC)
+    assert min(container.seeks) >= 20.0 - max(stream_module.SEEK_BACK_OFF_SEC)
+
+
+def test_kodi_time_counts_from_the_container_start_unless_far_from_the_video():
+    from fractions import Fraction
+
+    video = type("V", (), {})()
+    video.stream = type("S", (), {"start_time": 12, "time_base": Fraction(1, 25)})()
+    video.container = type("C", (), {"start_time": 0})()
+    assert stream_module._origin(video) == 0.0
+    video.container.start_time = None
+    assert stream_module._origin(video) == pytest.approx(0.48)
+    video.container.start_time = -60_000_000  # an outlier timestamp: the video's start stays
+    assert stream_module._origin(video) == pytest.approx(0.48)

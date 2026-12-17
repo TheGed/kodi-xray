@@ -148,7 +148,11 @@ def decode_bgr(data: bytes) -> np.ndarray:
     return image
 
 
-def frame_from_upload(data: bytes, pixel_format: str, width: int | None, height: int | None, color: str) -> np.ndarray:
+SURFACE_SIZE = (1920, 1080)
+
+
+def frame_from_upload(data: bytes, pixel_format: str, width: int | None, height: int | None, color: str,
+                      display_aspect: float | None = None) -> np.ndarray:
     """Build a BGR frame for detection from what Kodi sent."""
     import cv2
 
@@ -156,6 +160,7 @@ def frame_from_upload(data: bytes, pixel_format: str, width: int | None, height:
         if not width or not height or len(data) != width * height * 4:
             raise ValueError("raw frame size does not match width and height")
         image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)[:, :, :3]
+        image = unstretched(image, display_aspect)
     else:
         image = decode_bgr(data)
     if pixel_format == "bgra" and color != "dv_tunnel" and looks_like_dv_tunnel(image):
@@ -172,6 +177,25 @@ def frame_from_upload(data: bytes, pixel_format: str, width: int | None, height:
         lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(lab[:, :, 0])
         return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
     return np.ascontiguousarray(image)
+
+
+def unstretched(image: np.ndarray, display_aspect: float | None) -> np.ndarray:
+    """engine-v28: the Android Surface helper's PixelCopy frame is always 1920x1080, the
+    picture stretched to fill it (2.39:1 vertically, 4:3 horizontally; phase 4, Sony): drawn
+    back to the video's display aspect, so faces have their true shape. Wider than 16:9 keeps
+    the width, narrower keeps the height. Anything else is left as it came."""
+    import cv2
+
+    if not display_aspect or (image.shape[1], image.shape[0]) != SURFACE_SIZE:
+        return image
+    width, height = SURFACE_SIZE
+    if abs(display_aspect / (width / height) - 1.0) <= 0.02:
+        return image
+    if display_aspect > width / height:
+        size = (width, max(16, round(width / display_aspect)))
+    else:
+        size = (max(16, round(height * display_aspect)), height)
+    return cv2.resize(np.ascontiguousarray(image), size, interpolation=cv2.INTER_AREA)
 
 
 def looks_like_dv_tunnel(image: np.ndarray) -> bool:

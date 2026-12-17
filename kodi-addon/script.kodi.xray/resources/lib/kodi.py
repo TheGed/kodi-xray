@@ -236,6 +236,34 @@ def capture_video(width=1920):
     return data, width, height
 
 
+# Colour mode for a Surface (PixelCopy) frame, by the mode video_color() gives. That frame is not a
+# Dolby Vision tunnel frame: on the saved Sony DV8.1 Surface frame dv_tunnel and sdr each gave a
+# false Possible, hdr none (phase 4 colour replay). HDR10 stays "hdr".
+SURFACE_COLOR = {"dv_tunnel": "hdr"}
+
+
+def surface_color(color):
+    return SURFACE_COLOR.get(color, color)
+
+
+SURFACE_ASPECT = 1920 / 1080.0
+
+
+def display_aspect():
+    """Engine 28: the video's display aspect from Kodi ("2.39", "1,78"), for a Surface frame.
+    The Surface helper's PixelCopy frame is always 1920x1080, the picture stretched to fill it
+    (phase 4, Sony): the engine draws it back to this aspect before detecting. None when Kodi
+    gives no sane value or it is 16:9 within 2% (nothing to undo)."""
+    label = (xbmc.getInfoLabel("Player.Process(videodar)") or "").strip().replace(",", ".")
+    try:
+        aspect = float(label)
+    except ValueError:
+        return None
+    if not 0.5 <= aspect <= 4.0 or abs(aspect / SURFACE_ASPECT - 1.0) <= 0.02:
+        return None
+    return round(aspect, 4)
+
+
 def video_color():
     hdr = (xbmc.getInfoLabel("VideoPlayer.HdrType") or "").lower()
     if "dolby" in hdr:

@@ -605,6 +605,54 @@ def test_frame_endpoint_accepts_raw_capture(client):
     assert response.json()["source"] == "video"
 
 
+@pytest.mark.parametrize("aspect,shape", [
+    (2.39, (803, 1920)), (4 / 3, (1080, 1440)), (1.78, (1080, 1920)), (None, (1080, 1920)),
+])
+def test_stretched_surface_frame_is_drawn_back_to_the_display_aspect(aspect, shape):
+    """engine-v28: the Surface helper's PixelCopy frame is 1920x1080 whatever the video; a
+    circle stretched into an ellipse is round again after the frame is drawn back."""
+    import cv2
+
+    from xray.recognition.backend import frame_from_upload
+
+    true_width, true_height = shape[1], shape[0]
+    picture = np.zeros((true_height, true_width, 3), np.uint8)
+    cv2.circle(picture, (true_width // 2, true_height // 2), 300, (255, 255, 255), -1)
+    stretched = cv2.resize(picture, (1920, 1080), interpolation=cv2.INTER_LINEAR)
+    raw = np.dstack([stretched, np.full((1080, 1920), 255, np.uint8)])
+    frame = frame_from_upload(raw.tobytes(), "bgra", 1920, 1080, "sdr", aspect)
+    assert frame.shape[:2] == shape
+    rows, cols = np.nonzero(frame[:, :, 0] > 128)
+    assert abs((cols.max() - cols.min()) / (rows.max() - rows.min()) - 1.0) < 0.02
+    # Another size (RenderCapture already has the video's shape) is never resized.
+    small = np.zeros((360, 640, 4), np.uint8)
+    assert frame_from_upload(small.tobytes(), "bgra", 640, 360, "sdr", 2.39).shape[:2] == (360, 640)
+
+
+def test_display_aspect_is_optional_and_a_wrong_one_is_ignored():
+    base = {"client_id": "cb1", "media": {}, "playback": {"position": 1.0}, "image": "A" * 16}
+    assert FrameXRayRequest.model_validate(base).display_aspect is None
+    assert FrameXRayRequest.model_validate({**base, "display_aspect": 2.39}).display_aspect == 2.39
+    for wrong in (0.1, 12, "wide", [1], True, False, "nan", "inf", float("nan"), float("inf")):
+        assert FrameXRayRequest.model_validate({**base, "display_aspect": wrong}).display_aspect is None
+
+
+def test_stretched_and_unstretched_readings_never_share_a_cached_answer(tmp_path):
+    _settings, database, analyzer = build(tmp_path)
+    raw = np.zeros((1080, 1920, 4), np.uint8).tobytes()
+
+    def request(aspect):
+        body = {"client_id": "sony", "media": {"media_type": "movie", "unique_ids": {"tmdb": "238"}},
+                "playback": {"position": 30.0}, "image": "A" * 16, "pixel_format": "bgra",
+                "width": 1920, "height": 1080, "display_aspect": aspect}
+        return FrameXRayRequest.model_validate(body)
+
+    media_id, _ = analyzer.register_screen_media(request(None).media)
+    seed_actor(database, media_id)
+    hits = [analyzer.analyze_frame(request(aspect), raw)["cache_hit"] for aspect in (None, 2.39, 2.39, None, 1.33)]
+    assert hits == [False, False, True, False, False]  # one answer kept per window: the latest
+
+
 def test_media_cast_lists_whole_cast_in_billing_order(client):
     http, _svc = client
     media = {

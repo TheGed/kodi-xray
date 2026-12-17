@@ -404,7 +404,8 @@ def serve(home):
         home.setProperty("XRay.WebBridge", str(listener.getsockname()[1])+":"+token)
         end = time.monotonic()+90
         try:
-            while not engine.stopping() and time.monotonic() < end:
+            # Web UI turned off in Settings: end now, and with it any server sign-in (Neon gate #4).
+            while not engine.stopping() and time.monotonic() < end and home.getProperty("XRay.WebOff") != "true":
                 try:
                     conn, _ = listener.accept()
                 except socket.timeout:
