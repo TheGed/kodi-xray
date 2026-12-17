@@ -4,6 +4,17 @@ Add-on versions are the Kodi add-on (installed from the X-Ray repository). The f
 (`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
 (`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
 
+## Add-on 1.4.5
+
+The panel stays on top of Kodi's own playback bar, and nothing in it is drawn again without a reason.
+
+- The X-Ray panel opens in its own window, above Kodi's paused bar and add-on windows such as
+  POV's. Kodi's own controls come back as before when the panel closes.
+- Changing the style, turning pages, opening All Cast and coming back keep everything that
+  stays in place, so names, photos and the focus no longer blink.
+- Cast and crew names look the same: always bold. Only a name that does not fit gets smaller,
+  never the others. Crew names keep a little space from the photo and the tile edge.
+
 ## Add-on 1.4.4, Web UI 1.0.3, engine 28, Windows server 19
 
 The first press after a seek finds the faces, and the Android TV picture keeps its true shape.

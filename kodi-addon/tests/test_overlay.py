@@ -113,12 +113,22 @@ class Window:
             self.controls.remove(control)
 
 
-class Dialog:
+class PanelDialog(Window):
+    """xbmcgui.WindowXMLDialog as the panel uses it: one window that draws the controls and
+    takes the keys, open between show() and close()."""
+    OPENED = []  # every dialog opened, in order
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.args, self.shown = args, False
+
     def show(self):
-        pass
+        self.shown = True
+        PanelDialog.OPENED.append(self)
 
     def close(self):
-        pass
+        self.shown = False
+        self.controls = []  # a closed dialog draws none of its controls
 
 
 @pytest.fixture
@@ -134,7 +144,7 @@ def overlay(monkeypatch):
     xbmc.Monitor = type("Monitor", (), {"abortRequested": lambda self: False})
     xbmcgui = ModuleType("xbmcgui")
     xbmcgui.ControlLabel, xbmcgui.ControlImage, xbmcgui.Window = Label, Image, Window
-    xbmcgui.WindowDialog = Dialog
+    xbmcgui.WindowXMLDialog = PanelDialog
     xbmcgui.getCurrentWindowDialogId = lambda: 13001
     xbmcaddon = ModuleType("xbmcaddon")
 
@@ -154,12 +164,13 @@ def overlay(monkeypatch):
     for name in [n for n in sys.modules if n.startswith("resources")]:
         monkeypatch.delitem(sys.modules, name)
     module = importlib.import_module("resources.lib.overlay")
-    module.gui_size = lambda: (1920, 1080)
+    module.gui_size = lambda *_: (1920, 1080)
     module.view_mode = lambda: {}
     module.OverlayWindow._font_file = None
     CREATED.clear()
     PROPERTIES.clear()
     BUILTINS.clear()
+    PanelDialog.OPENED.clear()
     CURRENT[0] = None
     return module
 
@@ -300,6 +311,143 @@ def paint_snapshot(window):
     layers = Counter((lower, upper) for i, upper in enumerate(controls)
                      for lower in controls[:i] if window._hit(lower[0], upper[0]))
     return Counter(controls), layers
+
+
+def look(control):
+    return (type(control).__name__, control.x, control.y, control.w, control.h, control.text, control.font,
+            control.source, control.color, control.align)
+
+
+def redraw(window, action):
+    """Runs a panel action: (kept, removed, added) controls. A kept control never gets a new
+    visibility condition, so the focus frame on it cannot blink."""
+    before = list(window.window.controls)
+    conditions = []
+    for control in before:
+        real = control.setVisibleCondition
+        control.setVisibleCondition = (lambda c, r: lambda *a: (conditions.append(c), r(*a)))(control, real)
+    action()
+    after = window.window.controls
+    kept = [c for c in after if c in before]
+    assert not [c for c in conditions if c in kept]
+    assert after == window.dynamic_controls
+    return kept, [c for c in before if c not in after], [c for c in after if c not in before]
+
+
+def assert_drawn_once(removed, added, allowed=()):
+    """Nothing left the window only to come back looking the same."""
+    gone = Counter(look(c) for c in removed)
+    again = [c for c in added if gone[look(c)] and c not in allowed]
+    assert not again, [look(c) for c in again]
+
+
+def assert_like_fresh(window):
+    """The incremental draw paints exactly what a draw from nothing paints, in the same order,
+    with the same focus (the motion marks of an update are not part of the layout). The window
+    is then the fresh draw: take its controls again for the next step."""
+    def painted():
+        motion = window.motion
+        skip = {item[0] for item in motion.lines + motion.sweeps + motion.rails}
+        controls = [look(c)[1:] for c in visible_controls(window) if c not in skip]
+        layers = Counter((low, up) for i, up in enumerate(controls) for low in controls[:i]
+                         if window._hit(low[:4], up[:4]))
+        return Counter(controls), layers
+
+    focus, view, shown = window.selected, window.view, painted()
+    frame = window.selectables[focus]["frame"]
+    assert all(on_screen(c) for c in frame) and sum(on_screen(c) for e in window.selectables for c in e["frame"]) == 4
+    window._clear()
+    if view == "strip":
+        window._draw_strip(focus)
+    else:
+        window._draw_cast(window.cast_page, focus)
+        window._commit()
+    assert painted() == shown and window.selected == focus
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_match_details_keeps_what_does_not_change(overlay, style):
+    """F3 adds or drops the reason boxes and the score. Portraits, card bases, crew, header and
+    backdrop stay the same controls; a reason box never takes an unchanged name with it. Only the
+    focused button's frame is added again: its label is centred anew (On/Off), and the frame
+    must stay above it. It keeps its focus value, so it shows at once."""
+    window = render(overlay, style)
+    for _ in range(2):  # off, then on again
+        window._select(next(i for i, e in enumerate(window.selectables) if e["kind"] == "score"))
+        stays = [window._backdrop] + [c for c in window.window.controls if c.source == "p.jpg"]
+        stays += [e["base"] for e in window.selectables if e["kind"] == "person"]
+        stays += [c for c in labels(window) if c.text in ("X-RAY", "Cherien Dabis", "Ben Philippe")]
+        focus = PROPERTIES[overlay.FOCUS_PROPERTY]
+        kept, removed, added = redraw(window, window._cycle_score)
+        assert all(c in kept for c in stays if c is not None)
+        assert_drawn_once(removed, added, allowed=window.selectables[window.selected]["frame"])
+        assert PROPERTIES[overlay.FOCUS_PROPERTY] == focus
+        assert_like_fresh(window)
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_all_cast_and_back_keep_the_backdrop_and_scroll_keeps_the_header(overlay, monkeypatch, style):
+    window, _ = _episode_window(overlay, SERIES_INFO)
+    if style == "faces":
+        window._cycle_style()
+    waits = []
+    monkeypatch.setattr(overlay.xbmc, "sleep", waits.append)
+    backdrop = window._backdrop
+    kept, removed, added = redraw(window, window._open_cast)
+    assert backdrop in kept and window.STALE_HOLD_MS not in waits
+    assert_drawn_once(removed, added)
+    assert_like_fresh(window)
+    backdrop = window._backdrop
+    window._switch_cast("series")
+    window._move(0, 1)
+    header = [c for c in labels(window) if c.y < window.A_GRID_Y - 40]
+    kept, removed, added = redraw(window, lambda: [window._move(0, 1) for _ in range(3)])
+    assert window.cast_page == 1 and all(c in kept for c in header) and backdrop in kept
+    assert_drawn_once(removed, added)
+    assert_like_fresh(window)
+    backdrop = window._backdrop
+    waits.clear()  # the fresh draws above
+    kept, removed, added = redraw(window, lambda: window._on_action(window.ACTION_BACK[0]))  # Back
+    assert window.view == "strip" and backdrop in kept and backdrop is window._backdrop
+    assert window.selectables[window.selected]["kind"] == "cast" and window.STALE_HOLD_MS not in waits
+    assert_drawn_once(removed, added)
+    assert_like_fresh(window)
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_page_turns_keep_the_header_the_other_section_and_the_backdrop(overlay, style):
+    """Cards: the cast pages keep the header and the crew; Faces: the crew pages keep the header
+    and the face cards. The backdrop stays in both, and nothing is held."""
+    window = bottom(overlay, MORE_CAST, MORE_CREW) if style == "bottom" else faces(overlay, THREE, MORE_CREW)
+    if style == "faces":
+        window._select(next(i for i, e in enumerate(window.selectables) if e.get("section") == "crew"))
+    keys, turned = ("RRRR", "cast") if style == "bottom" else ("RRR", "crew")
+    for key in keys + "L":
+        other = [e for e in window.selectables if e["kind"] != "person" or e.get("section", "cast") != turned]
+        stays = [window._backdrop] + [c for e in other for c in [e["base"]] + e["frame"] if c is not None]
+        page = window._pages[turned]
+        kept, removed, added = redraw(window, lambda: press(window, overlay, key))
+        if window._pages[turned] != page:
+            assert all(c in kept for c in stays), "a page turn drew the rest again"
+        assert_drawn_once(removed, added)
+        assert_like_fresh(window)
+    assert window._pages[turned] == 0
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_a_progressive_update_and_a_restore_keep_what_stays(overlay, style):
+    window = faces(overlay, F2) if style == "faces" else bottom(overlay, F2, C1_CREW)
+    window._select(next(i for i, e in enumerate(window.selectables) if e["name"] == "Benedict Wong"))
+    stays = [window._backdrop] + [e["base"] for e in window.selectables if e.get("section") == "crew"]
+    stays += [c for c in labels(window) if c.text in ("X-RAY", "Jessica Chastain")]
+    kept, removed, added = redraw(window, lambda: window.refresh_result(dict(window.result, people=THREE)))
+    assert all(c in kept for c in stays) and window.selectables[window.selected]["name"] == "Benedict Wong"
+    assert_drawn_once(removed, added)
+    assert_like_fresh(window)
+    state = window.snapshot()
+    kept, removed, added = redraw(window, lambda: window.restore(state))
+    assert removed == added == [] and window.selectables[window.selected]["name"] == "Benedict Wong"
+    assert_like_fresh(window)
 
 
 @pytest.mark.parametrize("style", ["bottom", "faces"])
@@ -593,7 +741,7 @@ def test_measuring_pass_always_ends(overlay, monkeypatch):
 
 
 def test_controls_added_one_by_one_without_add_controls(overlay):
-    class Old(Window):
+    class Old(PanelDialog):
         addControls = None  # older Kodi: calling it raises TypeError
 
     window = bottom(overlay, C1_CAST, C1_CREW, window_class=Old)
@@ -601,15 +749,14 @@ def test_controls_added_one_by_one_without_add_controls(overlay):
     assert window.frame[0].w == 280  # the focus frame was placed after the controls were added
 
 
-def test_close_closes_the_input_first_and_survives_errors(overlay):
+def test_close_closes_the_dialog_first_and_survives_errors(overlay):
     events = []
 
-    class Input:
+    class Broken(PanelDialog):
         def close(self):
-            events.append("input")
+            events.append("dialog")
             raise RuntimeError("gone")
 
-    class Broken(Window):
         def removeControls(self, controls):
             events.append("controls")
             raise KeyboardInterrupt  # anything at all
@@ -618,12 +765,14 @@ def test_close_closes_the_input_first_and_survives_errors(overlay):
             raise RuntimeError
 
     window = bottom(overlay, C1_CAST, C1_CREW, window_class=Broken)
-    window.input = Input()
+    window.activate(None, None)
     closed = []
     window.on_closed = closed.append
     window.close()
-    assert events == ["input", "controls"]
+    # The closed dialog took its controls off the screen: nothing is removed one by one.
+    assert events == ["dialog"]
     assert window.input is None and window.closed and closed == [window]
+    assert window.dynamic_controls == [] and window.selectables == []
 
 
 def test_nothing_happens_after_stopping_or_closing(overlay, monkeypatch):
@@ -1073,7 +1222,10 @@ def test_crew_tile_photo_and_text_are_centred(overlay, style, crew):
         assert (photo.w, photo.h) == (80, 120)  # one size on every tile
         inset = photo.x - tile["x"]  # the same gap on the left, above and below the photo
         assert inset == photo.y - (tile["y"] + 36) == tile["y"] + tile["h"] - (photo.y + photo.h) == 14
-        area = dict(tile, x=photo.x + photo.w, w=tile["x"] + tile["w"] - photo.x - photo.w, y=tile["y"] + 36, h=148)
+        # C6: 6 px after the photo and 6 px before the tile's right edge
+        area = dict(tile, x=photo.x + photo.w + 6, w=tile["x"] + tile["w"] - photo.x - photo.w - 12, y=tile["y"] + 36,
+                    h=148)
+        assert area["w"] == 114
         texts = card_texts(window, area)
         top, bottom_ = min(t.y for t in texts), max(t.y + t.h for t in texts)
         assert abs((top + bottom_) / 2.0 - body_mid) <= 1, tile["name"]
@@ -1259,24 +1411,77 @@ def test_every_control_is_shown_only_under_this_panels_token(overlay):
     assert other.token != window.token and PROPERTIES["XRay.Panel"] == other.token
 
 
-def test_normal_close_removes_everything_and_clears_its_token(overlay):
+def test_the_panel_draws_in_its_own_dialog_opened_before_the_first_control(overlay, monkeypatch):
+    added_while = []
+    real_add = PanelDialog.addControls
+    monkeypatch.setattr(PanelDialog, "addControls", lambda self, c: (added_while.append(self.shown),
+                                                                     real_add(self, c)))
+    sizes = []
+    monkeypatch.setattr(overlay, "gui_size", lambda window=None: sizes.append(window) or (1920, 1080))
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    assert PanelDialog.OPENED == [window.window] and isinstance(window.window, overlay.PanelInput)
+    assert window.window.args == ("XRayPanel.xml", str(ADDON), "Default", "1080i")
+    assert added_while and all(added_while)  # Kodi may drop controls added before it opens
+    assert sizes == [window.window]  # drawn in the dialog's own coordinates
+    assert window.dialog_id == 13001 and window.input is None  # keys only once activated
+    window.hide_for_capture()  # one Home property still hides everything for a capture
+    assert window.window.shown and not visible_controls(window)
+    window.show_after_capture()
+    assert visible_controls(window)
+
+
+def test_keys_reach_the_panel_only_through_its_handler(overlay):
+    class Key:
+        def __init__(self, action_id):
+            self.action_id = action_id
+
+        def getId(self):
+            return self.action_id
+
+        def getButtonCode(self):
+            return 0
+
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    window.window.onAction(Key(92))  # Back while it is drawn but not activated: ignored
+    assert not window.closed and window.window.shown
+    closed = []
+    window.activate(None, closed.append)
+    assert window.input is window.window and PanelDialog.OPENED == [window.window]  # one dialog
+    moves = []
+    window._move = lambda *d: moves.append(d)
+    window.window.onAction(Key(window.ACTION_RIGHT))
+    assert moves == [(1, 0)]
+    window.window.onAction(Key(92))  # Back: our handler closes the panel
+    assert window.closed and not window.window.shown and closed == [window]
+
+
+def test_panel_dialog_xml_has_no_zorder_and_no_side_effects():
+    from xml.etree import ElementTree
+    root = ElementTree.parse(ADDON / "resources" / "skins" / "Default" / "1080i" / "XRayPanel.xml").getroot()
+    assert root.tag == "window" and root.get("type") == "dialog"
+    # No zorder: a plain dialog's render order, above the skin's paused strip (zorder 0).
+    assert [child.tag for child in root] == ["controls"] and not list(root.find("controls"))
+    assert "XRay.Active" not in (ADDON / "resources" / "skins" / "Default" / "1080i" / "XRayPanel.xml").read_text()
+
+
+def test_normal_close_closes_the_dialog_and_clears_its_token(overlay):
     window = bottom(overlay, C1_CAST, C1_CREW)
     assert window.activate(None, None) and window.dialog_id == 13001
     closed = []
     window.on_closed = closed.append
     window.close()
-    assert window.window.controls == [] and "XRay.Panel" not in PROPERTIES and closed == [window]
+    assert not window.window.shown and window.dynamic_controls == []
+    assert "XRay.Panel" not in PROPERTIES and closed == [window]
     assert BUILTINS == []
 
 
 def test_close_while_stopping_waits_on_nothing(overlay, monkeypatch):
     events = []
 
-    class Input:
+    class Watched(PanelDialog):
         def close(self):
             events.append("dialog.close")
 
-    class Watched(Window):
         def removeControls(self, controls):
             events.append("removeControls")
 
@@ -1285,7 +1490,6 @@ def test_close_while_stopping_waits_on_nothing(overlay, monkeypatch):
 
     window = bottom(overlay, C1_CAST, C1_CREW, window_class=Watched)
     assert window.activate(None, None)
-    window.input = Input()
     controls = list(window.window.controls)
     closed = []
     window.on_closed = closed.append
@@ -1295,14 +1499,14 @@ def test_close_while_stopping_waits_on_nothing(overlay, monkeypatch):
     assert BUILTINS == [("ClearProperty(XRay.Panel,home)", False), ("Dialog.Close(13001,true)", False)]
     assert window.closed and window.input is None and closed == []  # no GUI calls from the callback
     assert window.window.controls == controls  # left in place, hidden by the cleared property
-    assert any(isinstance(o, Input) for o in overlay._ABANDONED)  # never freed while open
+    assert any(o is window.window for o in overlay._ABANDONED)  # never freed while open
     window.close()
     assert len(BUILTINS) == 2
 
 
 def test_dialog_id_only_from_the_python_dialog_range(overlay, monkeypatch):
-    window = bottom(overlay, C1_CAST, C1_CREW)
     monkeypatch.setattr(sys.modules["xbmcgui"], "getCurrentWindowDialogId", lambda: 10138)
+    window = bottom(overlay, C1_CAST, C1_CREW)
     assert window.activate(None, None) and window.dialog_id is None
     monkeypatch.setattr(overlay, "stopping", lambda: True)
     window.close()
@@ -1431,6 +1635,93 @@ def test_middle_names_take_a_third_line_before_the_type_shrinks(overlay):
         assert all(card["y"] <= t.y and t.y + t.h <= card["y"] + card["h"] for t in texts)
 
 
+# -- C6 (owner, 2026-12-17): a person's name is always bold and sized on its own ---------------
+BOLD_NAMES = {"font25_title", "font20_title", "font_flag"}
+FOUR_LINES = "Jean-Christophe Castelli-Lambertini"  # even bold 18 needs a fourth line in a crew tile
+
+
+def crew_name_texts(window):
+    return {tile["name"]: card_texts(window, dict(tile, y=tile["y"] + 36, h=148))
+            for tile in window.selectables if tile.get("section") == "crew"}
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_person_names_are_never_regular(overlay, style):
+    crew = [crew_member(FOUR_LINES, "Director", 30), crew_member("Apichatpong Weerasethakul", "Writer", 31),
+            crew_member("Andy Weir", "Writer", 32)]
+    people = LONG if style == "bottom" else F2
+    window = bottom(overlay, people, crew) if style == "bottom" else faces(overlay, F2, crew=crew)
+    for texts in crew_name_texts(window).values():
+        assert texts and {t.font for t in texts} <= BOLD_NAMES
+    for card in cards(window):
+        if card.get("section", "cast") == "cast":
+            names = [t for t in card_texts(window, card) if t.color == window.BOTTOM["primary"]]
+            assert names and {t.font for t in names} <= BOLD_NAMES, card["name"]
+    window.cast_loader = lambda: LONG_CAST
+    window._open_cast()
+    assert window.view == "cast"
+    for tile in cards(window):
+        names = [t for t in card_texts(window, tile) if t.color == window.BOTTOM["primary"]]
+        assert names and {t.font for t in names} <= BOLD_NAMES | {"font30_title"}, tile["name"]
+        if tile["name"] == "Matt Damon":  # All Cast keeps its larger bold first size
+            assert {t.font for t in names} == {"font30_title"}
+
+
+def test_info_heading_keeps_bold_30_and_never_turns_regular(overlay):
+    for name, fonts in (("Chiwetel Ejiofor", {"font30_title"}),
+                        ("Maximilianvonundzuextraordinarilylongname Somebody", {"font_flag"})):
+        window, _ = info_panel(overlay, data=dict(INFO, name=name))
+        open_on(window, "Chiwetel Ejiofor")
+        heading = [t for t in labels(window) if t.x == window.I_TEXT_X and t.color == window.BOTTOM["primary"]
+                   and t.y < window.I_BUTTON[1] and t.text.replace(" ", "") in name.replace(" ", "")]
+        assert "".join(t.text for t in heading).replace(" ", "") == name.replace(" ", "")
+        assert {t.font for t in heading} == fonts
+        for t in heading:
+            assert window._text_width(t.text, t.font) <= t.w + 1
+        inside = labels(window)
+        for a, b in itertools.combinations(inside, 2):
+            assert not overlaps(a, b), (a.text, b.text)
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_one_long_crew_name_shrinks_only_itself(overlay, style):
+    crew = [crew_member("Destin Daniel Cretton", "Director", 30), crew_member("Andy Weir", "Writer", 31),
+            crew_member(FOUR_LINES, "Writer", 32)]
+    window = bottom(overlay, C1_CAST[:1], crew) if style == "bottom" else faces(overlay, F2, crew=crew)
+    names = crew_name_texts(window)
+    assert {t.font for t in names["Destin Daniel Cretton"]} == {"font25_title"}
+    assert {t.font for t in names["Andy Weir"]} == {"font25_title"}
+    assert {t.font for t in names[FOUR_LINES]} == {"font_flag"}
+
+
+def test_cast_and_crew_names_default_to_the_same_bold_25(overlay):
+    window = bottom(overlay, C1_CAST, [crew_member("Andy Weir", "Writer", 13)])
+    cast_card = next(e for e in cards(window) if e["name"] == "Jessica Chastain")
+    cast_names = [t for t in card_texts(window, cast_card) if t.text in ("Jessica Chastain", "Jessica", "Chastain")]
+    crew_names = crew_name_texts(window)["Andy Weir"]
+    assert cast_names and crew_names
+    assert {t.font for t in cast_names} == {t.font for t in crew_names} == {"font25_title"}
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_a_crew_name_on_a_fourth_line_stays_inside_the_tile(overlay, style):
+    crew = [crew_member(FOUR_LINES, "Writer", 30, "c.jpg"), crew_member("Andy Weir", "Writer", 31)]
+    window = bottom(overlay, C1_CAST[:1], crew) if style == "bottom" else faces(overlay, F2, crew=crew)
+    tile = next(e for e in window.selectables if e.get("section") == "crew" and e["name"] == FOUR_LINES)
+    photo = portrait_of(window, tile)
+    texts = crew_name_texts(window)[FOUR_LINES]
+    assert [t.text for t in texts] == ["Jean-", "Christophe", "Castelli-", "Lambertini"]
+    assert {t.font for t in texts} == {"font_flag"} and {t.h for t in texts} == {window.NAME_EXTRA_BOX}
+    assert window.NAME_EXTRA_BOX < 30  # a little tighter than the usual line box
+    body_mid = tile["y"] + 36 + (tile["h"] - 36) / 2.0
+    assert abs((texts[0].y + texts[-1].y + texts[-1].h) / 2.0 - body_mid) <= 1
+    for t in texts:
+        assert (t.x, t.w) == (photo.x + photo.w + 6, 114) and t.align & 2
+        assert window._text_width(t.text, t.font) <= t.w
+        assert tile["y"] + 36 <= t.y and t.y + t.h <= tile["y"] + tile["h"]
+        assert t.x + t.w <= tile["x"] + tile["w"] - 6 and not overlaps(t, photo)
+
+
 def _docked_up(overlay, people, unknown=()):
     window = overlay.OverlayWindow()
     settings = {"colours": "arctic", "panel_style": "bottom", "match_score": "percentage", "show_portrait": True,
@@ -1518,26 +1809,52 @@ def _episode_window(overlay, info, scope="episode"):
 
 
 @pytest.mark.parametrize("style, target", [("bottom", "faces"), ("faces", "bottom")])
-def test_style_holds_replaced_backdrop_even_when_face_outlines_are_kept(overlay, monkeypatch, style, target):
+def test_style_moves_the_backdrop_in_place_and_keeps_what_stays(overlay, monkeypatch, style, target):
+    """Style keeps the one backdrop and resizes it in place: what stays on it (face outlines, crew,
+    hints) is not drawn again, and no old text is held under a new backdrop."""
     window = render(overlay, style)
     backdrop = next(c for c in window.window.controls if isinstance(c, Image) and c.w == 1920)
+    old = (backdrop.y, backdrop.h)
     markers = frame_parts(window)
+    events, waits = [], []
+    monkeypatch.setattr(overlay.xbmc, "sleep", waits.append)
+    real_add, real_remove = window.window.addControls, window.window.removeControls
+    window.window.addControls = lambda c: (events.append("add"), real_add(c))
+    window.window.removeControls = lambda c: (events.append("remove"), real_remove(c))
+    cover = []
+    window.window.addControls = lambda c: (events.append("add"), cover.append((backdrop.y, backdrop.h)), real_add(c))
+    backdrop.setPosition = lambda x, y: (events.append("move"), setattr(backdrop, "y", y))
+    backdrop.setHeight = lambda h: (events.append("height"), setattr(backdrop, "h", h))
+    kept, removed, added = redraw(window, lambda: window._on_action(0, 61585))  # F2
+    assert window.style == target and window.selectables[window.selected]["kind"] == "style"
+    assert backdrop in kept and backdrop is window._backdrop and all(marker in kept for marker in markers)
+    new = (backdrop.y, backdrop.h)
+    assert new != old and window.STALE_HOLD_MS not in waits
+    # first over both places (nothing on the bare video), then the new place as the old draw goes
+    assert events.index("add") < events.index("remove")
+    # what goes is removed before the shrink (never left on the bare video), and the shrink
+    # moves before it gets shorter; the cover grew before it moved up
+    assert events[events.index("add") + 1:] in (["remove"], ["remove", "move", "height"],
+                                                ["remove", "move"], ["remove", "height"])
+    assert events[:events.index("add")] in ([], ["height", "move"], ["move"], ["height"])
+    assert cover[0][0] == min(old[0], new[0]) and sum(cover[0]) == max(sum(old), sum(new))
+    assert_drawn_once(removed, added)
+    assert_like_fresh(window)
+
+
+def test_backdrop_on_the_other_screen_edge_is_still_replaced_and_held(overlay, monkeypatch):
+    """A panel at the top opening All Cast at the bottom: one backdrop cannot cover both places
+    without covering the picture between them, so a new one comes, with the hold, as before."""
+    window = bottom(overlay, [face_person("Matt Damon", (800, 820, 200, 240))], C1_CREW, face_outlines=True)
+    window.cast_loader = lambda *_: {"cast": [{"id": "1", "name": "A", "roles": []}]}
+    backdrop = window._backdrop
+    assert (backdrop.y, backdrop.h) == (0, 300)
     held = []
-
-    def sleep(duration):
-        if duration == window.STALE_HOLD_MS:
-            held.extend(window.window.controls)
-
-    monkeypatch.setattr(overlay.xbmc, "sleep", sleep)
-    window._on_action(0, 61585)  # F2
-    assert window.style == target
-    current = window.window.controls
-    replacement = next(c for c in current if isinstance(c, Image) and c.w == 1920)
-    assert any(marker in current for marker in markers)
-    assert backdrop not in current
-    assert replacement.color == backdrop.color
-    assert backdrop in held and replacement in held
-    assert window.selectables[window.selected]["kind"] == "style"
+    monkeypatch.setattr(overlay.xbmc, "sleep", lambda ms: held.extend(window.window.controls))
+    window._open_cast()
+    assert backdrop not in window.window.controls and (backdrop.y, backdrop.h) == (0, 300)
+    assert backdrop in held and window._backdrop in held
+    assert (window._backdrop.y, window._backdrop.h) == (window.A_TOP, 1080 - window.A_TOP)
 
 
 @pytest.mark.parametrize("style", ["bottom", "faces"])
@@ -1552,15 +1869,169 @@ def test_incremental_draw_does_not_hold_superseded_text(overlay, monkeypatch, st
     assert backdrop in window.window.controls and window.selected == focus
     assert window.STALE_HOLD_MS not in waits
     window, _ = _episode_window(overlay, SERIES_INFO)
+    backdrop = window._backdrop
     window._open_cast()
-    assert window.STALE_HOLD_MS in waits  # replacement backdrop still gets its hold
-    backdrop = window.window.controls[0]
+    assert backdrop is window._backdrop and window.STALE_HOLD_MS not in waits  # moved in place
     waits.clear()
     window._move(0, -1)
     assert window._hint_mode == "tab" and window.STALE_HOLD_MS not in waits
     window._switch_cast("series")
     assert backdrop in window.window.controls and window.selectables[window.selected]["id"] == "series"
     assert window.STALE_HOLD_MS not in waits
+
+
+def test_the_backdrop_grows_before_it_moves_and_moves_before_it_shrinks(overlay):
+    """Each Kodi call can land on its own frame: an upward cover never uncovers the strip below
+    it, and the way back never leaves a gap (Neon gate, phase 6, #2)."""
+    calls = []
+
+    class Recorded:
+        def setPosition(self, x, y):
+            calls.append(("move", y))
+
+        def setWidth(self, w):
+            calls.append(("width", w))
+
+        def setHeight(self, h):
+            calls.append(("height", h))
+
+    window = overlay.OverlayWindow()
+    window._place(Recorded(), (0, 796, 1920, 284), (0, 484, 1920, 596))  # Cards to All Cast
+    assert calls == [("height", 596), ("move", 484)]
+    calls.clear()
+    window._place(Recorded(), (0, 484, 1920, 596), (0, 840, 1920, 240))  # All Cast back to Faces
+    assert calls == [("move", 840), ("height", 240)]
+    calls.clear()
+    window._place(Recorded(), (0, 0, 1920, 300), (0, 0, 1920, 244))  # top Cards to top Faces
+    assert calls == [("height", 244)]
+
+
+def test_back_from_all_cast_removes_its_rows_before_the_backdrop_shrinks(overlay):
+    window, _ = _episode_window(overlay, SERIES_INFO)
+    window._open_cast()
+    backdrop = window._backdrop
+    rows = [c for c in window.window.controls if c is not backdrop and c.y < window.B_TOP]
+    assert rows and (backdrop.y, backdrop.h) == (window.A_TOP, 1080 - window.A_TOP)
+    events = []
+    real_remove = window.window.removeControls
+    window.window.removeControls = lambda c: (events.append(("remove", all(r in c for r in rows))), real_remove(c))
+    backdrop.setPosition = lambda x, y: (events.append(("move", y)), setattr(backdrop, "y", y))
+    backdrop.setHeight = lambda h: (events.append(("height", h)), setattr(backdrop, "h", h))
+    window._on_action(window.ACTION_BACK[0])
+    assert window.view == "strip" and backdrop is window._backdrop
+    assert events == [("remove", True), ("move", window.B_TOP), ("height", 1080 - window.B_TOP)]
+
+
+def test_no_dialog_and_no_drawing_while_stopping_or_when_the_dialog_does_not_open(overlay, monkeypatch):
+    """Neon gate, phase 6, #3: nothing is drawn on a dialog that is not open."""
+    monkeypatch.setattr(overlay, "stopping", lambda: True)
+    window = bottom(overlay, C1_CAST, C1_CREW)
+    assert window.closed and window.window is None and PanelDialog.OPENED == []
+    assert "XRay.Panel" not in PROPERTIES and window.dynamic_controls == []
+    assert window.activate(None, None) is False and window.input is None
+    monkeypatch.setattr(overlay, "stopping", lambda: False)
+
+    class Refused(PanelDialog):
+        def show(self):
+            raise RuntimeError("not now")
+
+    window = bottom(overlay, C1_CAST, C1_CREW, window_class=Refused)
+    assert window.closed and not window._opened and window.window.controls == []
+    assert window.dynamic_controls == [] and window.selectables == []
+    assert "XRay.Panel" not in PROPERTIES
+    assert window.activate(None, None) is False and window.input is None
+    window.close()  # the caller's close_overlay: nothing more happens
+    assert window.window.controls == []
+
+
+def _held_draw(window):
+    """The strip drawn again, with something new and something old, committed as a draw that
+    holds the old one while its kept backdrop shrinks back from a taller place: the hold and
+    the move together, the case the commit guards against (Neon gate, phase 6, #4)."""
+    backdrop = window._backdrop
+    here = (backdrop.x, backdrop.y, backdrop.w, backdrop.h)
+    old = Label(0, 0, 10, 10, "old")
+    window.window.addControl(old)
+    window.dynamic_controls.append(old)
+    window._clear(retain=True)
+    window._draw_strip(window.selected, commit=False)
+    assert window._backdrop is backdrop and old in window._stale
+    window._add(Image(0, 0, 10, 10, "new.png"))
+    window._moved = (backdrop, (here[0], 600, here[2], 1080 - 600), here)
+    window._backdrop = None  # held, as for a new backdrop
+    return backdrop, old
+
+
+def test_a_redraw_during_the_hold_is_not_undone(overlay, monkeypatch):
+    window, _ = _episode_window(overlay, SERIES_INFO)
+    backdrop, old = _held_draw(window)
+    waits = []
+
+    def sleep(ms):
+        waits.append(ms)
+        if len(waits) == 1:
+            window._open_cast()  # F1 pressed during the hold
+
+    monkeypatch.setattr(overlay.xbmc, "sleep", sleep)
+    window._commit()
+    assert waits[0] == window.STALE_HOLD_MS and window.view == "cast" and backdrop is window._backdrop
+    assert (backdrop.y, backdrop.h) == (window.A_TOP, 1080 - window.A_TOP)  # not shrunk back
+    assert old not in window.window.controls  # what the held draw retired still goes
+
+
+def test_nothing_is_removed_or_placed_after_a_close_during_the_hold(overlay, monkeypatch):
+    window, _ = _episode_window(overlay, SERIES_INFO)
+    backdrop, _old = _held_draw(window)
+    events = []
+
+    def sleep(ms):
+        window.close()  # Back pressed during the hold
+        window.window.removeControls = lambda c: events.append("remove")
+        window.window.removeControl = lambda c: events.append("remove")
+        backdrop.setPosition = lambda *_: events.append("move")
+        backdrop.setHeight = lambda *_: events.append("height")
+
+    monkeypatch.setattr(overlay.xbmc, "sleep", sleep)
+    window._commit()
+    assert window.closed and events == []
+
+
+@pytest.mark.parametrize("style", ["bottom", "faces"])
+def test_late_crew_and_answer_on_a_kept_backdrop_retire_the_loading_text_at_once(overlay, monkeypatch, style):
+    """Neon gate, phase 6, #5: the dock adopted without retain (set_crew, show_result) keeps its
+    backdrop, so nothing old is held over the new draw."""
+    waits = []
+    monkeypatch.setattr(overlay.xbmc, "sleep", waits.append)
+    window = dock(overlay, style, crew=[])
+    window.set_status("Finding faces…")
+    window.set_progress(0.5)
+    events = []
+    real_add, real_remove = window.window.addControls, window.window.removeControls
+    window.window.addControls = lambda c: (events.append("add"), real_add(c))
+    window.window.removeControls = lambda c: (events.append(("remove", list(c))), real_remove(c))
+    people = C1_CAST if style == "bottom" else [
+        face_person(p["actor"]["name"], (300 + 500 * i, 200, 200, 250), pid=i + 1) for i, p in enumerate(C1_CAST)]
+    for step in (lambda: window.set_crew(C1_CREW[:2]), lambda: window.show_result(answer(people, crew=[]))):
+        backdrop = window._backdrop
+        events.clear()
+        before = list(window.window.controls)
+        assert step()
+        assert backdrop is window._backdrop and backdrop in window.window.controls
+        assert window.STALE_HOLD_MS not in waits
+        gone = [c for c in before if c not in window.window.controls]
+        assert gone and ("remove", gone) in events and events.index("add") < events.index(("remove", gone))
+    assert window.view == "strip"
+
+
+def test_a_notice_goes_when_the_backdrop_moves(overlay):
+    """Neon gate, phase 6, #6: the band against the old edge would sit inside the new view."""
+    window, _ = _episode_window(overlay, SERIES_INFO)
+    assert window.notice("Faces style doesn't fit this frame")
+    band = window._notice[0]
+    window._on_action(0, 61586)  # F3: the backdrop stays, so does the notice
+    assert window._notice is not None and all(c in window.window.controls for c in band)
+    window._open_cast()
+    assert window._notice is None and not any(c in window.window.controls for c in band)
 
 
 def test_episode_cast_button_and_tabs_switch_to_the_whole_series(overlay):
@@ -2025,19 +2496,13 @@ class Button(Control):
 
 
 class MouseDialog:
-    """What a Kodi add-on dialog adds: 1280x720 coordinates of its own, and controls."""
+    """A dialog whose coordinate space differs from the drawing's (1280x720): the buttons are scaled."""
 
     def getWidth(self):
         return 1280
 
     def getHeight(self):
         return 720
-
-    def addControls(self, controls):
-        self.buttons_on = getattr(self, "buttons_on", []) + list(controls)
-
-    def removeControls(self, controls):
-        self.buttons_on = [c for c in getattr(self, "buttons_on", []) if c not in controls]
 
 
 window_dialog_ready = True
@@ -2047,7 +2512,7 @@ window_dialog_ready = True
 def mouse(overlay, monkeypatch):
     xbmcgui = sys.modules["xbmcgui"]
     xbmcgui.ControlButton = Button
-    for name in ("getWidth", "getHeight", "addControls", "removeControls"):
+    for name in ("getWidth", "getHeight"):
         monkeypatch.setattr(overlay.PanelInput, name, getattr(MouseDialog, name), raising=False)
     return window_dialog_ready
 
@@ -2093,9 +2558,11 @@ def test_every_target_has_a_mouse_button_in_the_dialogs_coordinates(overlay, mou
     window = render(overlay, "bottom")
     window.activate(None, None)
     entries = [e for e in window.selectables if e.get("gui")]
-    assert entries and len(window.input.buttons_on) >= len(entries)
+    assert entries and len(window.input.buttons) >= len(entries)
+    assert window.input is window.window  # one dialog: the buttons lie over what it draws
+    assert window.window.controls[-len(window.input.buttons):] == window.input.buttons
     x, y, w, h = entries[0]["gui"]
-    first = window.input.buttons_on[0]
+    first = window.input.buttons[0]
     assert (first.x, first.y) == (round(x * 1280 / 1920), round(y * 720 / 1080))
     assert (first.w, first.h) == (max(1, round(w * 1280 / 1920)), max(1, round(h * 720 / 1080)))
 
@@ -2145,9 +2612,10 @@ def test_keyboard_ok_still_works_with_mouse_targets(overlay, mouse):
 def test_buttons_follow_every_redraw(overlay, mouse):
     window = render(overlay, "bottom")
     window.activate(None, None)
-    before = list(window.input.buttons_on)
+    before = list(window.input.buttons)
     window._cycle_style()
-    after = window.input.buttons_on
+    after = window.input.buttons
+    assert not set(map(id, before)) & set(map(id, window.window.controls))
     assert after and not set(map(id, before)) & set(map(id, after))
     assert len([t for t in window.input.targets.values() if t[0] == "entry"]) == \
         len([e for e in window.selectables if e.get("gui")])
@@ -2630,11 +3098,13 @@ def test_every_focus_move_is_one_kodi_call(overlay):
     calls = []
     for control in window.window.controls:
         for name in ("setPosition", "setWidth", "setHeight", "setColorDiffuse", "setVisibleCondition"):
-            setattr(control, name, (lambda n: lambda *a: calls.append(n))(name))
+            setattr(control, name, (lambda n, c: lambda *a: calls.append((n, type(c).__name__)))(name, control))
     for key in ("R", "R", "R", "R", "L", "R", "R"):  # along the cast, onto the crew and back
         before = dict(PROPERTIES)
         press(window, overlay, key)
-        assert calls == [], calls
+        # a page turn keeps what stays: only a kept counter or title changes its text and width
+        assert all(call == ("setWidth", "Label") for call in calls), calls
+        calls.clear()
         if before.get("XRay.Focus") == PROPERTIES.get("XRay.Focus"):
             continue
         frame = window.selectables[window.selected]["frame"]

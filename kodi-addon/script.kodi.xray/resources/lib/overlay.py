@@ -24,9 +24,10 @@ def _stopping():
         return False
 
 
+PANEL_XML = "XRayPanel.xml"     # the panel's own dialog (resources/skins/Default/1080i)
 PANEL_PROPERTY = "XRay.Panel"  # Home property: the token of the panel that may be seen
 FOCUS_PROPERTY = "XRay.Focus"  # Home property: which target's focus frame and fill show
-_ABANDONED = []                 # key dialogs Kodi could not close in time (see OverlayWindow.abort)
+_ABANDONED = []                 # panel dialogs Kodi could not close in time (see OverlayWindow.abort)
 _TOKENS = itertools.count(1)
 
 
@@ -36,7 +37,7 @@ def _new_token():
 
 
 def _keep_forever(obj):
-    """Never deallocate `obj`: freeing a still-open WindowDialog calls close(), which waits for
+    """Never deallocate `obj`: freeing a still-open dialog calls close(), which waits for
     Kodi's GUI thread while holding the Python lock (the add-on stop freeze)."""
     _ABANDONED.append(obj)
     try:
@@ -59,25 +60,28 @@ def plain_biography(text):
     text = re.sub(r"\s+", " ", text).strip()
     return re.sub(r"\s+([,.;])", r"\1", text)
 
-class PanelInput(xbmcgui.WindowDialog):
-    """Invisible dialog that receives the keys for the panel drawn on the fullscreen
-    video window (so coordinates stay in the skin's resolution), and the mouse:
-    Kodi sends an add-on dialog mouse actions only while it has controls of its own, so a
-    transparent button lies over every card and button of the panel; the click itself is
-    read from the mouse action's position (onControl also fires for a keyboard OK while
-    the pointer rests on a button, so it can't tell the two apart)."""
+class PanelInput(xbmcgui.WindowXMLDialog):
+    """The panel's own dialog (XRayPanel.xml): it draws the panel and receives its keys, in
+    one window, so the panel lies above the skin's paused strip and the keys have one order.
+    Kodi's own Back handling never closes it: only onAction below sees Back.
+    The mouse: a transparent button lies over every card and button of the panel; the click
+    itself is read from the mouse action's position (onControl also fires for a keyboard OK
+    while the pointer rests on a button, so it can't tell the two apart).
+    Keys and the mouse reach the panel once activate() has set handler and clicker."""
 
     MOUSE_MOVE, MOUSE_LEFT_CLICK = 107, 100
 
-    def __init__(self, handler, clicker=None):
-        super().__init__()
-        self.handler = handler
-        self.clicker = clicker
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.handler = None
+        self.clicker = None
         self.buttons = []
         self.targets = {}
         self._target_layout = None
 
     def onAction(self, action):
+        if self.handler is None:
+            return  # drawn, not yet activated: nothing to do, and Back must not close it
         action_id = action.getId()
         if action_id in (self.MOUSE_MOVE, self.MOUSE_LEFT_CLICK) and self.clicker:
             try:
@@ -92,8 +96,8 @@ class PanelInput(xbmcgui.WindowDialog):
         pass  # clicks come from onAction (see the class note)
 
     def set_targets(self, targets, gui_width, gui_height, texture):
-        """targets: [((x, y, w, h) in the video window's coordinates, target)]. This dialog has
-        its own coordinate space (getWidth/getHeight), so the rectangles are scaled to it."""
+        """targets: [((x, y, w, h) in the panel's drawing coordinates, target)], scaled to this
+        dialog's coordinate space (getWidth/getHeight) should the two ever differ."""
         try:
             sx, sy = self.getWidth() / float(gui_width), self.getHeight() / float(gui_height)
         except (AttributeError, RuntimeError, TypeError, ZeroDivisionError):
@@ -122,10 +126,11 @@ class PanelInput(xbmcgui.WindowDialog):
 
 
 class OverlayWindow:
-    """Non-focusable overlay surface attached to Kodi's fullscreen video window."""
+    """The panel, drawn in its own dialog over the fullscreen video (PanelInput)."""
 
     def __init__(self):
-        self.window = xbmcgui.Window(12005)
+        self.window = None   # the dialog, made by configure
+        self._opened = False  # the dialog is open
         self.dynamic_controls = []
         self._backdrop = None
         self.closed = False
@@ -156,11 +161,42 @@ class OverlayWindow:
         self.dark_texture = os.path.join(addon_path, "resources", "media", "dark.png")
         self.accent_texture = os.path.join(addon_path, "resources", "media", "accent.png")
         self.white_texture = os.path.join(addon_path, "resources", "media", "white.png")
+        if _stopping():
+            self.closed = True  # never a dialog or a GUI call while Kodi stops the service
+            return
+        if self.window is None:
+            self.window = PanelInput(PANEL_XML, addon_path, "Default", "1080i")
         try:
             xbmcgui.Window(10000).setProperty(PANEL_PROPERTY, self.token)  # before any control exists
         except Exception:
             pass
+        self._open_dialog()
+        if not self._opened:
+            # Nothing is drawn on a dialog that did not open: the panel is closed, as after Back.
+            self.closed = True
+            try:
+                if xbmcgui.Window(10000).getProperty(PANEL_PROPERTY) == self.token:
+                    xbmcgui.Window(10000).clearProperty(PANEL_PROPERTY)
+            except Exception:
+                pass
+            return
         self._render()
+
+    def _open_dialog(self):
+        """Open the dialog empty, before anything is drawn on it: Kodi loads a window's XML when it
+        opens it, and controls added before that may not be kept. XRayPanel.xml has no zorder, so
+        the panel draws above Kodi's paused strip and seek bar (zorder 0) and below notifications
+        and the volume bar. Nothing of Kodi's is closed. show() returns once the dialog is open."""
+        try:
+            self.window.show()
+        except (AttributeError, RuntimeError, TypeError):
+            return
+        self._opened = True
+        try:
+            dialog_id = int(xbmcgui.getCurrentWindowDialogId())
+            self.dialog_id = dialog_id if 13000 <= dialog_id < 13100 else None  # Python dialogs
+        except Exception:
+            self.dialog_id = None
 
     _recording = None
     _pending = None
@@ -169,47 +205,90 @@ class OverlayWindow:
     _conditions = None   # control -> its own visibility condition (focus frames and fills)
     _reveal = None       # (control, colour): hidden focus controls get their colour once hidden
 
-    def _focus_value(self, index):
-        return "{}-{}-{}".format(self.token, self._draw_no, index)
+    _focus_parts = None  # (control, target index, kept state) of this draw's focus controls
+    _focus_serial = 0
+    _value_of = None     # focus control -> the Home property value that shows it
 
-    def _focus_condition(self, index):
+    def _focus_condition(self, value):
         return "{} + String.IsEqual(Window(Home).Property({}),{})".format(
-            self._visible, FOCUS_PROPERTY, self._focus_value(index))
+            self._visible, FOCUS_PROPERTY, value)
 
     def _focus_control(self, x, y, w, h, color, index):
         """A focus edge or fill of target `index`, drawn with the rest and shown only while that
         target has the focus: a move is one Home property, every control of both targets changes
         in the same frame (owner, 2026-12-12: the frame broke up crossing to the crew, as the four
         edges moved and resized one Kodi call, one frame, at a time). Added transparent, coloured
-        once its condition hides it: never a flash of every frame at once."""
+        once its condition hides it: never a flash of every frame at once. The property value of
+        each target is chosen by _focus_values when the draw is committed."""
         bounds = (x, y, max(1, w), max(1, h))
         key = ("focus", *bounds)
-        condition = self._focus_condition(index)
         taken = self._take(key, bounds) if self._recording is None else None
+        if self._focus_parts is None:
+            self._focus_parts = []
         if taken is not None:
             # Kept from the loading dock with the tile it belongs to, so it stays under that tile's
             # photo and name: a new one would be added over the kept controls, and Kodi draws the
             # last added on top (owner, 2026-12-13: the crew tile went grey under the focus).
             control, state = taken
             try:
-                if state["condition"] != condition:
-                    control.setVisibleCondition(condition)
                 if state["color"] != color:
                     control.setColorDiffuse(color)
             except (AttributeError, RuntimeError, TypeError):
                 pass
-            self._keep(key, control, {"condition": condition, "color": color})
+            state = {"value": state.get("value"), "color": color}
+            self._keep(key, control, state)
+            self._focus_parts.append((control, index, state, bounds))
             return control
         control = xbmcgui.ControlImage(x, y, max(1, w), max(1, h), self.white_texture, colorDiffuse="00FFFFFF")
-        if self._conditions is None:
-            self._conditions = {}
         if self._reveal is None:
             self._reveal = []
-        self._conditions[control] = condition
         self._reveal.append((control, color))
+        state = {"value": None, "color": color}
         if self._recording is None:
-            self._keep(key, control, {"condition": condition, "color": color})
+            self._keep(key, control, state)
+        self._focus_parts.append((control, index, state, bounds))
         return self._add(control)
+
+    def _focus_values(self):
+        """One Home property value per focus target of this draw. A target whose kept focus
+        controls all carry one old value keeps it when every old control of that value that
+        goes sits where one of the target's own does: what is kept needs no new visibility
+        condition, so the focus never blinks on a redraw. Every other target gets a value never
+        used before (an old one could show a frame that is about to go somewhere else).
+        Returns the kept controls whose condition must still change."""
+        parts, self._focus_parts = self._focus_parts or [], []
+        if not parts:
+            return []
+        going = {}
+        for control in getattr(self, "_stale", None) or []:
+            value, bounds = (self._value_of or {}).get(control, (None, None))
+            going.setdefault(value, set()).add(bounds)
+        old, places = {}, {}
+        for _control, index, state, bounds in parts:
+            if state["value"] is not None:
+                old.setdefault(index, set()).add(state["value"])
+            places.setdefault(index, set()).add(bounds)
+        values, claimed = {}, set()
+        for index in sorted(places):
+            value = next(iter(old[index])) if len(old.get(index, ())) == 1 else None
+            if value is None or value in claimed or not going.get(value, set()) <= places[index]:
+                OverlayWindow._focus_serial += 1
+                value = "{}-{}".format(self.token, OverlayWindow._focus_serial)
+            claimed.add(value)
+            values[index] = value
+        changed, self._value_of = [], {}
+        for control, index, state, bounds in parts:
+            value = values[index]
+            if state["value"] is None:
+                self._conditions[control] = self._focus_condition(value)
+            elif state["value"] != value:
+                changed.append((control, self._focus_condition(value)))
+            state["value"] = value
+            self._value_of[control] = (value, bounds)
+        for index, entry in enumerate(self.selectables):
+            if index in values:
+                entry["focus_value"] = values[index]
+        return changed
 
     def _add(self, control):
         if self._recording is not None:
@@ -277,9 +356,19 @@ class OverlayWindow:
         self._keep(key, control, {"text": text, "font": font, "color": color, "w": w})
         return self._add(control)
 
-    def _image_control(self, x, y, w, h, source, color, aspect=0):
+    _moved = None  # (backdrop, old place, new place): resized in place by _commit
+
+    def _image_control(self, x, y, w, h, source, color, aspect=0, backdrop=False):
         bounds = (x, y, w, h)
         key = ("image", *bounds, source, aspect)
+        if backdrop:
+            # The panel's backdrop is one control under its own key: a new height (Style, All
+            # Cast and Back) moves it in place, so what stays on it is kept and nothing old shows
+            # under a new backdrop. Only a jump to the other screen edge takes a new one.
+            key = ("backdrop", source)
+            found = (self._adopt or {}).get(key)
+            if found and not self._same_band(found[0][1]["rect"], bounds):
+                found.pop(0)
         taken = self._take(key, bounds)
         if taken is not None:
             control, state = taken
@@ -288,14 +377,38 @@ class OverlayWindow:
                     control.setColorDiffuse(color)
                 except (AttributeError, RuntimeError):
                     pass
-            self._keep(key, control, {"color": color})
+            if backdrop and state["rect"] != bounds:
+                self._moved = (control, state["rect"], bounds)
+            self._keep(key, control, {"color": color, "rect": bounds})
             return control
         if aspect:
             control = xbmcgui.ControlImage(x, y, w, h, source, aspectRatio=aspect, colorDiffuse=color)
         else:
             control = xbmcgui.ControlImage(x, y, w, h, source, colorDiffuse=color)
-        self._keep(key, control, {"color": color})
+        self._keep(key, control, {"color": color, "rect": bounds})
         return self._add(control)
+
+    @staticmethod
+    def _same_band(a, b):
+        """Two full-width places that meet: one backdrop can cover both while it moves."""
+        return a[0] == b[0] and a[2] == b[2] and a[1] <= b[1] + b[3] and b[1] <= a[1] + a[3]
+
+    def _place(self, control, old, new):
+        # Each call can land on its own frame: grow first, then move, then shrink, so the
+        # control never uncovers on the way what it covers at both ends.
+        try:
+            if new[2] > old[2]:
+                control.setWidth(new[2])
+            if new[3] > old[3]:
+                control.setHeight(new[3])
+            if new[:2] != old[:2]:
+                control.setPosition(new[0], new[1])
+            if new[2] < old[2]:
+                control.setWidth(new[2])
+            if new[3] < old[3]:
+                control.setHeight(new[3])
+        except (AttributeError, RuntimeError, TypeError):
+            pass
 
     def _remove(self, controls):
         if not controls:
@@ -312,11 +425,14 @@ class OverlayWindow:
     def _commit(self, hints_only=False):
         """Attach every control of this draw in one call, then place the focus frame;
         the previous draw's controls go only after that."""
+        self._commit_serial = serial = self._commit_serial + 1  # a redraw during the hold below
         pending, self._pending = self._pending or [], []
         # 1.3.1 follow-up (Neon): keep the old draw through backdrop replacement even
         # when face outlines were adopted. With a shared backdrop, retire outgoing
-        # text immediately so it cannot show through underneath the new text.
-        retained = hints_only or (self._draw_layers is not None and self._backdrop in self.dynamic_controls)
+        # text immediately so it cannot show through underneath the new text. A kept
+        # backdrop is in dynamic_controls before this draw's new controls are added,
+        # also when the loading dock was adopted without retain (set_crew, show_result).
+        retained = hints_only or self._backdrop in self.dynamic_controls
         if self._old_layers:
             # Kept controls are collected in drawing order, but Kodi leaves them where
             # they were attached. Remember that order for the next incremental draw.
@@ -324,6 +440,19 @@ class OverlayWindow:
         self._old_layers = None
         if self._draw_layers is not None:
             self._draw_layers = self._adopt = None
+        if self._conditions is None:
+            self._conditions = {}
+        refocus = self._focus_values()
+        moved, self._moved = self._moved, None
+        if moved:
+            # A notice sits against the old edge: it would stay inside the new view.
+            self._drop_notice()
+            # The kept backdrop takes the new place in two steps: first over both places, so
+            # nothing old or new is ever on the bare video, then, as the old draw goes, the new one.
+            control, old, new = moved
+            top, bottom = min(old[1], new[1]), max(old[1] + old[3], new[1] + new[3])
+            self._place(control, old, (new[0], top, new[2], bottom - top))
+            old = (new[0], top, new[2], bottom - top)
         began = time.monotonic()
         if pending:
             start = len(self.dynamic_controls)
@@ -356,25 +485,37 @@ class OverlayWindow:
             xbmc.log("Kodi X-Ray: drew {} controls: add {:.0f} ms, visibility {:.0f} ms".format(
                 len(pending), (added - began) * 1000, (time.monotonic() - added) * 1000), xbmc.LOGDEBUG)
         self._conditions, self._reveal = {}, []
+        for control, condition in refocus:  # only where a kept target could not keep its value
+            try:
+                control.setVisibleCondition(condition)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
         focus, self._pending_focus = self._pending_focus, None
         if focus is not None:
             self._select(focus)
         stale, self._stale = getattr(self, "_stale", None) or [], []
-        if stale and pending and not retained and not _stopping():
+        held = bool(stale and pending and not retained and not _stopping())
+        if held:
             # The new controls take a frame or two to show under their visibility condition: the
             # old ones stay that long, so a page turn never shows the video without a backdrop
             # (owner, 2026-12-11: "the background goes and comes back").
             xbmc.sleep(self.STALE_HOLD_MS)
-        self._remove(stale)
+        # Keys are handled during the hold: the panel may be closed now, or a newer draw may
+        # have taken the backdrop (it is placed by that draw, never undone here).
+        if not held or not (self.closed or _stopping()):
+            self._remove(stale)  # first: what goes never stays on the bare video
+            if moved and serial == self._commit_serial:
+                self._place(moved[0], old, moved[2])
         self._update_click_targets()
         if self.motion.pending and not self.closed and not _stopping():
             self.motion.draw_pending(self)
 
     STALE_HOLD_MS = 80  # about two frames at 25 fps
+    _commit_serial = 0
 
     def show(self):
-        # Controls are visible as soon as they are attached. Keeping this method
-        # preserves the renderer interface without activating a focus-stealing dialog.
+        # The dialog opens in configure, before the first draw. Keeping this method
+        # preserves the renderer interface.
         return None
 
     def close(self):
@@ -384,16 +525,16 @@ class OverlayWindow:
             self.abort()
             return
         self.closed = True
-        dialog, self.input = self.input, None  # first, so nothing below can leave it set
-        if dialog is not None:
+        self.input = None
+        opened, self._opened = self._opened, False  # first, so nothing below can leave it set
+        if opened:
             try:
-                dialog.close()
+                self.window.close()
             except BaseException:
                 pass
-        try:
-            self._drop_notice()
-        except BaseException:
-            pass
+        # The closed dialog took every control off the screen in one frame and still owns them:
+        # nothing is removed from it (that would only be more waits on Kodi's GUI thread).
+        self._notice = None
         try:
             self._clear(now=True)
         except BaseException:
@@ -416,35 +557,35 @@ class OverlayWindow:
     def abort(self):
         """Close while Kodi stops the add-on. close() and removeControls wait for the GUI thread,
         and Kodi's stopper needs the Python lock first: that is the freeze. Here nothing waits on
-        the GUI thread: two posted builtins hide the controls and close the key dialog; the
-        controls stay on the video window, hidden for good (their token never comes back)."""
+        the GUI thread: two posted builtins hide the controls and close the panel's dialog; the
+        controls stay on it, hidden for good (their token never comes back)."""
         if self.closed:
             return
         self.closed = True
         self.motion = ResultMotion()
-        dialog, self.input = self.input, None
+        self.input = None
+        opened, self._opened = self._opened, False
         dialog_id, self.dialog_id = self.dialog_id, None
         try:
             xbmc.executebuiltin("ClearProperty({},home)".format(PANEL_PROPERTY), False)
         except Exception:
             pass
-        if dialog is not None:
-            if dialog_id is not None:
-                try:
-                    xbmc.executebuiltin("Dialog.Close({},true)".format(dialog_id), False)
-                except Exception:
-                    pass
+        if opened and dialog_id is not None:
+            try:
+                xbmc.executebuiltin("Dialog.Close({},true)".format(dialog_id), False)
+            except Exception:
+                pass
+        if self.window is not None:
             # Never waited for, never freed: even asking whether it is gone takes the GUI lock.
-            _keep_forever(dialog)
-        _keep_forever(self.window)  # its Python side is never torn down either
-        for control in self.dynamic_controls:  # the window owns them now; nothing is removed
+            _keep_forever(self.window)
+        for control in self.dynamic_controls:  # the dialog owns them now; nothing is removed
             _ABANDONED.append(control)
         self.dynamic_controls, self.selectables, self.frame = [], [], []
         self._pending, self._pending_focus = [], None
         self.on_closed = None  # its Home properties: _shutdown sets them once, at the end
 
     def _render(self):
-        width, height = gui_size()
+        width, height = gui_size(self.window)
         self._size = (width, height)
         self._view_mode = view_mode()
         people = self._screen_order(self.result.get("people", []))
@@ -782,7 +923,7 @@ class OverlayWindow:
             self.style = "faces" if self._face_cards is not None else "bottom"
         if self.view == "strip":
             focus = self._strip_focus()
-            self._clear()
+            self._clear(retain=True)  # cards, crew and header that stay in place are kept
             self._draw_strip(focus)
             if not self.closed and not _stopping():
                 self.motion.underline(self, arrivals)
@@ -1115,10 +1256,11 @@ class OverlayWindow:
                 font = smaller
             return self._label_control(X(x), Y(y), X(w), H(h), text, font, color, align | 0x00000004)
 
-        def block(x, y, w, h, color):
+        def block(x, y, w, h, color, backdrop=False):
             if self._recording is not None:
                 return None
-            return self._image_control(X(x), Y(y), max(1, X(w)), max(1, H(h)), self.white_texture, color)
+            return self._image_control(X(x), Y(y), max(1, X(w)), max(1, H(h)), self.white_texture, color,
+                                       backdrop=backdrop)
 
         def photo(x, y, w, h, source, dim=False):
             if self._recording is not None:
@@ -1178,7 +1320,7 @@ class OverlayWindow:
     def _clear(self, now=False, retain=False, keep_focus=False):
         """Start a new draw. The old controls stay on screen until _commit has put the new
         ones over them (no empty frame between the two: that was the flicker on Style);
-        now=True removes them at once (closing)."""
+        now=True (closing) only forgets them: the closed dialog took them off the screen."""
         self._partial_line = None
         self.motion.reset_draw()
         if now:
@@ -1189,11 +1331,7 @@ class OverlayWindow:
         self._adopt = self._keyed if retain else None
         if retain:
             self.kept = 0
-        self._stale = []
-        if now:
-            self._remove(stale)
-        else:
-            self._stale = stale
+        self._stale = [] if now else stale
         self.dynamic_controls = []
         self._backdrop = None
         self.selectables = []
@@ -1204,6 +1342,7 @@ class OverlayWindow:
         if not keep_focus:
             self._draw_no += 1  # old target indices may now refer to different people
         self._conditions, self._reveal = {}, []
+        self._focus_parts, self._moved = [], None
 
     # -- strip view ------------------------------------------------------
     # Key hints in Title Case (the owner's choice, 2026-12-11)
@@ -1294,8 +1433,8 @@ class OverlayWindow:
         return x
 
     def _draw_strip(self, focus, commit=True):
-        """Two passes: the first only collects texts so every text type gets one font size
-        (all names alike), the second draws."""
+        """Two passes: the first only collects texts so every grouped text type gets one font
+        size, the second draws. Person names are not grouped: each one fits on its own (C6)."""
         # Resolve a progressive update before committing, so focus never flashes
         # on a different person. Crew page size can change in crowded Faces.
         anchor = focus if isinstance(focus, dict) else None
@@ -1521,11 +1660,11 @@ class OverlayWindow:
         up = self._bottom_shift < 0
         if up:  # at the top (drawn 760 px higher): backdrop from the screen edge, OSD zone kept clear,
             top = -self.T_SHIFT  # buttons below the cards, a rule on the edge facing the picture
-            self._backdrop = block(0, top, 1920, self.T_CARDS_H, self._backdrop_colour())
+            self._backdrop = block(0, top, 1920, self.T_CARDS_H, self._backdrop_colour(), backdrop=True)
             block(0, top + self.T_CARDS_H - 2, 1920, 2, b["rule"])
             self._bottom_header(label, selectable, block, Y, None, top + self.T_ROW_Y, crew=len(crew))
         else:
-            self._backdrop = block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour())
+            self._backdrop = block(0, self.B_TOP, 1920, 1080 - self.B_TOP, self._backdrop_colour(), backdrop=True)
             rule_end = self._crew_left(len(crew)) - self.C_DOCK_PAD - 16 if crew else self.B_RIGHT
             self._bottom_header(label, selectable, block, Y, rule_end, crew=len(crew))
         if self._prelim:
@@ -1781,17 +1920,16 @@ class OverlayWindow:
                 "font30_title": 36, "font14": 40}
 
     def _stack(self, label, x, y, w, h, groups, gaps=None, align=None):
-        """Groups of lines [(lines, font, colour), ...] as one block centred in (x, y, w, h);
-        each line centred in its box; GAP_ROLE before the second group, GAP_SCORE after."""
+        """Groups of lines [(lines, font, colour[, line box]), ...] as one block centred in
+        (x, y, w, h); each line centred in its box; GAP_ROLE before the second group, GAP_SCORE after."""
         gaps = list(gaps or (self.GAP_ROLE, self.GAP_SCORE))
-        groups = [g for g in groups if g[0]]
-        height = sum(len(lines) * self.LINE_BOX.get(font, 30) for lines, font, _ in groups)
+        groups = [(g[0], g[1], g[2], g[3] if len(g) > 3 else self.LINE_BOX.get(g[1], 30)) for g in groups if g[0]]
+        height = sum(len(lines) * box for lines, _, _, box in groups)
         height += sum(gaps[min(i, len(gaps) - 1)] for i in range(len(groups) - 1))
         top = y + (h - height) // 2
-        for i, (lines, font, colour) in enumerate(groups):
+        for i, (lines, font, colour, box) in enumerate(groups):
             if i:
                 top += gaps[min(i - 1, len(gaps) - 1)]
-            box = self.LINE_BOX.get(font, 30)
             for line in lines:
                 label(x, top, w, box, line, font, colour, self.CENTER if align is None else align, exact=True)
                 top += box
@@ -1802,6 +1940,10 @@ class OverlayWindow:
     CAST_INSET, CAST_GAP = 12, 8
     CAST_PHOTO = (84, 126)
     CAST_ROLE, CAST_PERCENT = "font20_title", "font_flag"
+    # C6 (owner, 2026-12-17): a person's name is always bold, 25 by default. Only a name that
+    # does not fit shrinks, on its own, to bold 20 and then bold 18; other names never follow it.
+    NAME_FONTS = ("font25_title", "font20_title", "font_flag")
+    NAME_EXTRA_BOX = 26  # the extra line of a name even bold 18 cannot show in its lines: tighter rows
     # Name and role fonts, line heights, then role gap, group gap and detail height.
     # Preserve the name size when only the number of reasons changes.
     CAST_STEPS = (
@@ -1811,6 +1953,9 @@ class OverlayWindow:
         ("font20_title", CAST_ROLE, 23, 22, 3, 4, 20),
         ("font20_title", CAST_ROLE, 20, 20, 2, 3, 19),
         ("font20_title", CAST_ROLE, 19, 19, 2, 1, 18),
+        ("font_flag", CAST_ROLE, 23, 22, 3, 4, 20),
+        ("font_flag", CAST_ROLE, 20, 20, 2, 3, 19),
+        ("font_flag", CAST_ROLE, 19, 19, 2, 1, 18),
     )
 
     def _actor_column(self, width, portrait):
@@ -1958,8 +2103,8 @@ class OverlayWindow:
     C_W, C_H = 220, 184               # one crew tile for both styles (sol)
     C_BAND, C_INSET = 36, 14          # job band; the portrait's inset on the left, top and bottom
     C_PHOTO = (80, 120)               # (184 - 36 - 2 * 14) = 120 tall
-    C_TEXT = 220 - 14 - 80            # 126: the area right of the portrait, name centred in it
-    C_NAME = ("font25_title", "font12", "font10", "font20_title")
+    C_GAP = 6                         # C6: after the portrait and before the tile's right edge
+    C_TEXT = 220 - 14 - 80 - 2 * C_GAP  # 114: the area right of the portrait, name centred in it
 
     def _crew_tile(self, X, Y, label, block, x, y, member):
         """Crew tile, unlike a cast card: the job on a band across the top, the portrait on the
@@ -1971,15 +2116,12 @@ class OverlayWindow:
         pw, ph = self.C_PHOTO
         self._portrait(X, Y, block, x + self.C_INSET, y + self.C_BAND + self.C_INSET, pw, ph, member.get("image"))
         if self._recording is not None:
-            self._recording.setdefault("crew-name", []).append((member["name"], self.C_TEXT, self.C_NAME, 3))
             return
-        font = (self._group_font or {}).get("crew-name") or self.C_NAME[0]
-        lines = self._fit_lines(member["name"], self.C_TEXT, font, 3)
-        if lines is None:  # a giant word: smallest font, broken between letters, never cut
-            font = self.C_NAME[-1]
-            lines = self._wrap(member["name"], self.C_TEXT, font)
-        self._stack(label, x + self.C_INSET + pw, y + self.C_BAND, self.C_TEXT, self.C_H - self.C_BAND,
-                    [(lines[:4], font, b["primary"])])
+        font, lines = self._name_fit(member["name"], self.C_TEXT, self.NAME_FONTS)
+        area = self.C_H - self.C_BAND
+        box = self.LINE_BOX.get(font, 30) if len(lines) <= 3 else self.NAME_EXTRA_BOX
+        self._stack(label, x + self.C_INSET + pw + self.C_GAP, y + self.C_BAND, self.C_TEXT, area,
+                    [(lines, font, b["primary"], min(box, area // len(lines)))])
 
     def _crew_dock(self, X, Y, label, block, selectable, crew, page, pages, row, first_col, dy=0, tint=None):
         """Credits dock (sol V2), the same in both styles: crew flush with the right margin in
@@ -2604,7 +2746,7 @@ class OverlayWindow:
             top, end = self._faces_dock_top(), 1080
             area = top
         self._draw_frames(block, (top, end))
-        self._backdrop = block(0, top, 1920, end - top, self._backdrop_colour())
+        self._backdrop = block(0, top, 1920, end - top, self._backdrop_colour(), backdrop=True)
         if up:
             block(0, end - 2, 1920, 2, b["rule"])
         # X-RAY, the buttons and two hint lines centred in the space left of the crew dock
@@ -2682,17 +2824,18 @@ class OverlayWindow:
 
     # -- all cast view: design C1 (sol), 12 per page in a 6 x 2 grid ---------
     A_TOP, A_TILE_W, A_TILE_H, A_COL, A_ROW, A_GRID_Y = 484, 352, 240, 366, 252, 580  # 36..1852, bar at 1868
-    A_NAME = ("font30_title", "font25_title", "font12", "font10")  # bold first; regular only for a giant word
     A_ROLE = ("font12", "font10")
 
     def _name_fit(self, name, width, fonts):
         """(font, lines): the largest font that shows the name whole in up to three lines (a
-        middle name gets its own line before the type shrinks)."""
+        middle name gets its own line before the type shrinks). A name even the last font cannot
+        show so takes a fourth line; only a giant word is broken between letters."""
         for font in fonts:
             lines = self._fit_lines(name, width, font, 3)
             if lines:
                 return font, lines
-        return self._two_line_fit([name], width, fonts)
+        font = fonts[-1]
+        return font, self._fit_lines(name, width, font, 4) or self._wrap(name, width, font)
 
     def _two_line_fit(self, options, width, fonts):
         """(font, lines) of the first option that fits on one or two lines, largest font first;
@@ -2831,7 +2974,7 @@ class OverlayWindow:
         b = self.BOTTOM
         X, Y, label, block, photo, selectable, finish = self._helpers(0, self.B_FRAME, b["focus"])
         top = self.A_TOP
-        self._backdrop = block(0, top, 1920, 1080 - top, self._backdrop_colour())
+        self._backdrop = block(0, top, 1920, 1080 - top, self._backdrop_colour(), backdrop=True)
         cast = self.cast or []
         rows = self._cast_rows()
         page = max(0, min(page, rows - self.A_VISIBLE_ROWS))
@@ -2894,8 +3037,9 @@ class OverlayWindow:
             fit = column - 12  # bold text renders wider than measured: wrap before Kodi cuts it
             name_font, names = self._name_fit(person.get("name", ""), fit, self.A_NAME)
             role_font, roles = self._two_line_fit(self._cast_role_options(person), fit, self.A_ROLE)
+            name_box = self.LINE_BOX.get(name_font, 30) if len(names) <= 3 else self.NAME_EXTRA_BOX
             self._stack(label, x + 12, y + 12, column, 216,
-                        [(names[:3], name_font, b["primary"]), (roles[:3], role_font, b["secondary"])])
+                        [(names[:4], name_font, b["primary"], name_box), (roles[:3], role_font, b["secondary"])])
         self._draw_tabs(label, block, selectable, tab_boxes, top)
         focus_tab, self._focus_tab = self._focus_tab, None
         finish(len(shown) + focus_tab if focus_tab is not None and tab_boxes else min(focus, len(shown) - 1))
@@ -2917,6 +3061,10 @@ class OverlayWindow:
     I_PAD = 24
     I_PHOTO = (384, 320, 144, 216)
     I_TEXT_X, I_TEXT_W = 552, 368            # name, role, dates and the Open button
+    I_NAME = ("font30_title",) + NAME_FONTS  # the heading keeps its larger bold first size
+    # All Cast keeps its larger bold first size too (owner's C6 rule changes the fallback only:
+    # never a regular weight).
+    A_NAME = ("font30_title",) + NAME_FONTS
     I_BUTTON = (552, 488, 368, 48)          # bottom on the photo's bottom (sol)
     I_BIO_X, I_BIO_W, I_BIO_LINES = 944, 592, 5
     I_BIO_FOCUS = (936, 350, 608, 200)  # the focus frame round the text when it scrolls
@@ -2966,7 +3114,7 @@ class OverlayWindow:
         elif view == "cast" and self.cast is not None:
             self._show_view("cast", state.get("selected", 0), state.get("cast_page", 0))
         else:
-            self._clear()
+            self._clear(retain=True)  # the panel was just drawn for this result: keep what matches
             self.view = "strip"
             self._draw_strip(focus=state.get("selected", 0))
 
@@ -3068,12 +3216,16 @@ class OverlayWindow:
         px, py, pw, ph = self.I_PHOTO
         self._portrait(X, Y, block, px, py, pw, ph, item.get("image") or data.get("image"))
         tx, tw = self.I_TEXT_X, self.I_TEXT_W
-        name_font, names = self.fit_text(data.get("name") or item.get("name", ""), tw,
-                                         ("font30_title", "font25_title", "font12"))
+        name = data.get("name") or item.get("name", "")
+        name_font, names = self.fit_text(name, tw, self.I_NAME)
+        name_h = 40
+        if any(self._text_width(line, name_font) > tw for line in names):  # even bold 18 needs a third line
+            name_font, name_h = self.I_NAME[-1], 30
+            names = self._fit_lines(name, tw, name_font, 3) or self._wrap(name, tw, name_font)
         y = py - 4
-        for line in names[:2]:
-            label(tx, y, tw, 40, line, name_font, b["primary"], exact=True)
-            y += 40
+        for line in names[:3]:
+            label(tx, y, tw, name_h, line, name_font, b["primary"], exact=True)
+            y += name_h
         role = item.get("role") or ""
         title = self.settings.get("now_title") or ""
         joined = " \u00b7 ".join(part for part in (role, title) if part)
@@ -3190,7 +3342,9 @@ class OverlayWindow:
                 control.setLabel(line)
 
     def _show_view(self, view, focus=0, page=0):
-        self._clear()
+        # All Cast, its scrolling and the way back keep what stays in place (the backdrop moves
+        # in place); the X-Ray Info card shares nothing with the panel and is drawn whole.
+        self._clear(retain=view != "info")
         self.view = view
         if view == "cast":
             self._draw_cast(page, focus)
@@ -3286,7 +3440,7 @@ class OverlayWindow:
         # One Kodi call for every move, of any size: the old target's frame and fill hide and the
         # new one's show in the same frame (each Kodi call waits for the frame being drawn).
         try:
-            xbmcgui.Window(10000).setProperty(FOCUS_PROPERTY, self._focus_value(index))
+            xbmcgui.Window(10000).setProperty(FOCUS_PROPERTY, entry.get("focus_value") or "")
         except Exception:
             pass
         self.frame = entry.get("frame") or []
@@ -3350,7 +3504,7 @@ class OverlayWindow:
         else:
             return False
         self._pages[name] = page
-        self._clear()
+        self._clear(retain=True)  # the header, the other section and the backdrop stay
         self._draw_strip(None, commit=False)
         target = 0 if first else self._sections[name][0] - 1
         self._focus_after_draw(name, target)
@@ -3407,21 +3561,17 @@ class OverlayWindow:
     def activate(self, on_select, on_closed, cast_loader=None, info_loader=None, on_title=None):
         """Take key input while the panel is up, so a row can be chosen
         straight away without pressing the X-Ray key again."""
-        if self.closed or _stopping():
+        if self.closed or not self._opened or _stopping():
             return False
         self.info_loader = info_loader
         self.on_title = on_title
         self.on_select = on_select
         self.on_closed = on_closed
         self.cast_loader = cast_loader
-        self.input = PanelInput(self._on_action, self._on_click)
-        self.input.show()
+        # The dialog that draws the panel (open since configure) takes its keys from now on.
+        self.input = self.window
+        self.input.handler, self.input.clicker = self._on_action, self._on_click
         self._update_click_targets()
-        try:
-            dialog_id = int(xbmcgui.getCurrentWindowDialogId())
-            self.dialog_id = dialog_id if 13000 <= dialog_id < 13100 else None  # Python dialogs
-        except Exception:
-            self.dialog_id = None
         return True
 
     def _key_label(self, which, default):
@@ -3476,7 +3626,7 @@ class OverlayWindow:
             play_pause(True)
 
     def _update_click_targets(self):
-        """Put the mouse targets of this draw on the key dialog."""
+        """Put the mouse targets of this draw on the panel's dialog."""
         dialog = self.input
         if dialog is None or self.closed or not hasattr(dialog, "set_targets"):
             return
@@ -3533,7 +3683,7 @@ class OverlayWindow:
         if not 0 <= page < pages:
             return
         self._pages[section] = page
-        self._clear()
+        self._clear(retain=True)
         self._draw_strip(None, commit=False)
         self._focus_after_draw(section, 0)
 

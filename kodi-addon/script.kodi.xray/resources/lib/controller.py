@@ -3154,8 +3154,8 @@ def _shutdown(controller):
             except BaseException:
                 pass
 
-        # The panel's key dialog goes first: if Kodi kills the script before it is
-        # closed, the invisible dialog stays open and swallows every key.
+        # The panel's dialog goes first: if Kodi kills the script before it is
+        # closed, the dialog stays open and swallows every key.
         for name, step in (("panel", controller.close_overlay),
                            ("keys", lambda: set_panel_keys(False)),  # Kodi's colour buttons back
                            ("engine", ENGINE.terminate),  # also ends requests to the local engine at once

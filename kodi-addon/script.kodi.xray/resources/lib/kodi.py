@@ -190,10 +190,12 @@ def kodi_version():
     return match.group(1) if match else value
 
 
-def gui_size():
+def gui_size(window=None):
+    """The coordinate space controls are placed in: the given window's (the panel's dialog),
+    else the fullscreen video window's, else the screen's."""
     try:
-        fullscreen = xbmcgui.Window(12005)
-        width, height = int(fullscreen.getWidth()), int(fullscreen.getHeight())
+        window = xbmcgui.Window(12005) if window is None else window
+        width, height = int(window.getWidth()), int(window.getHeight())
         if width > 0 and height > 0:
             return width, height
     except (AttributeError, RuntimeError, TypeError):

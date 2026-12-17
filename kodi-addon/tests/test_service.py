@@ -65,7 +65,7 @@ def kodi(monkeypatch, tmp_path):
     xbmc.Monitor, xbmc.Player = Monitor, Player
     xbmcgui = ModuleType("xbmcgui")
     xbmcgui.Window = Window
-    xbmcgui.WindowDialog = object
+    xbmcgui.WindowDialog = xbmcgui.WindowXMLDialog = object
     xbmcgui.NOTIFICATION_WARNING, xbmcgui.NOTIFICATION_INFO = "warning", "info"
 
     class Dialog:

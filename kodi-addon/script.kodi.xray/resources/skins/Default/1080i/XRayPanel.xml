@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The X-Ray panel's own dialog. No zorder: a plain dialog draws above the skin's paused strip
+     and seek bar (zorder 0) and below notifications and the volume bar. No onload/onunload and
+     no animation. Every control is added by resources/lib/overlay.py. -->
+<window type="dialog">
+  <controls/>
+</window>
