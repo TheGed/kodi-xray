@@ -18,6 +18,7 @@ from xray import imageurls
 from xray.api.schemas import CastMember, MediaPayload
 from xray.config import Settings
 from xray.logsafe import redact
+from xray.metadata.tvdb import TvdbRoles
 
 
 @dataclass
@@ -26,6 +27,9 @@ class PersonMetadata:
     name: str
     roles: list[str] = field(default_factory=list)
     image_urls: list[str] = field(default_factory=list)
+    # The character as it looks in this title (make-up, a costume, a drawing). Never a photo of the
+    # actor: it is kept for this title only, and only says which actor to show (owner, 2026-12-20).
+    role_image_urls: list[str] = field(default_factory=list)
     external_aliases: list[str] = field(default_factory=list)
     name_aliases: list[str] = field(default_factory=list)
 
@@ -177,6 +181,7 @@ class KodiMetadataProvider(MetadataProvider):
 
     @staticmethod
     def _person(member: CastMember) -> PersonMetadata:
+        photos = [imageurls.unwrap(url) for url in member.image_urls if url and imageurls.shareable(url)]
         external_id = member.id or "kodi:" + hashlib.sha256(member.name.casefold().encode()).hexdigest()[:24]
         return PersonMetadata(
             external_id=external_id,
@@ -184,7 +189,8 @@ class KodiMetadataProvider(MetadataProvider):
             roles=list(dict.fromkeys(member.roles)),
             # Only public HTTPS photos: a thumbnail with a NAS password or a signed link is never
             # stored nor shown (review #5).
-            image_urls=[imageurls.unwrap(url) for url in member.image_urls if url and imageurls.shareable(url)],
+            image_urls=[url for url in photos if not imageurls.is_role_photo(url)],
+            role_image_urls=[url for url in photos if imageurls.is_role_photo(url)],
         )
 
     @staticmethod
@@ -643,19 +649,28 @@ class TvmazeMetadataProvider(MetadataProvider):
                 return show
         return None
 
+    @staticmethod
+    def _photos(source: dict[str, Any]) -> list[str]:
+        image = source.get("image") or {}
+        url = image.get("original") or image.get("medium")
+        return [url] if isinstance(url, str) and url.startswith("https://") else []
+
     def _people_from_cast(self, cast: list[dict[str, Any]]) -> list[PersonMetadata]:
         people: dict[int, PersonMetadata] = {}
+        # TVmaze has one photo per character: when several actors play the role, it shows only one of them.
+        players: dict[str, set[int]] = {}
+        for item in cast:
+            for photo in self._photos(item.get("character") or {}):
+                players.setdefault(photo, set()).add((item.get("person") or {}).get("id"))
         for item in cast:
             person = item.get("person") or {}
             character = item.get("character") or {}
+            if any(len(players[photo]) > 1 for photo in self._photos(character)):
+                character = {**character, "image": None}
             person_id = person.get("id")
             if not person_id or not person.get("name"):
                 continue
-            urls = []
-            for image in (person.get("image") or {}, character.get("image") or {}):
-                image_url = image.get("original") or image.get("medium")
-                if isinstance(image_url, str) and image_url.startswith("https://") and image_url not in urls:
-                    urls.append(image_url)
+            urls, role_urls = self._photos(person), self._photos(character)
             role = character.get("name")
             if person_id not in people:
                 people[person_id] = PersonMetadata(
@@ -663,12 +678,14 @@ class TvmazeMetadataProvider(MetadataProvider):
                     name=person["name"],
                     roles=[role] if role else [],
                     image_urls=urls,
+                    role_image_urls=role_urls,
                 )
             else:
                 current = people[person_id]
                 if role and role not in current.roles:
                     current.roles.append(role)
                 current.image_urls.extend(url for url in urls if url not in current.image_urls)
+                current.role_image_urls.extend(url for url in role_urls if url not in current.role_image_urls)
         return list(people.values())[: self.settings.metadata.max_cast]
 
     def get_person_images(self, person_id: str) -> list[str]:
@@ -706,6 +723,7 @@ class CompositeMetadataProvider(MetadataProvider):
         self.kodi = KodiMetadataProvider()
         self.tmdb = TmdbMetadataProvider(settings)
         self.tvmaze = TvmazeMetadataProvider(settings)
+        self.tvdb = TvdbRoles()
         self.max_cast = settings.metadata.max_cast
 
     def resolve_media(self, media: MediaPayload) -> dict[str, Any]:
@@ -798,6 +816,15 @@ class CompositeMetadataProvider(MetadataProvider):
     def get_person_images(self, person_id: str) -> list[str]:
         return self.tmdb.get_person_images(person_id)
 
+    def movie_roles(self, unique_ids: dict[str, str]) -> list[tuple[str, str]]:
+        """(actor, role photo) pairs of a movie; nothing without a key or an id to look it up by."""
+        if not self.tvdb.key:
+            return []
+        imdb = unique_ids.get("imdb")
+        if not imdb and unique_ids.get("tmdb") and self.tmdb.token:
+            imdb = self.tmdb._get(f"/movie/{int(unique_ids['tmdb'])}/external_ids").get("imdb_id")
+        return self.tvdb.movie(str(imdb)) if imdb else []
+
     def person_info(self, person_id: str | None, name: str | None = None,
                     exclude: set[str] | None = None) -> dict[str, Any] | None:
         try:
@@ -823,12 +850,14 @@ def _merge_cast(primary: list[PersonMetadata], secondary: list[PersonMetadata]) 
                 name=person.name,
                 roles=list(person.roles),
                 image_urls=list(person.image_urls),
+                role_image_urls=list(person.role_image_urls),
                 external_aliases=list(person.external_aliases),
                 name_aliases=list(person.name_aliases),
             )
         current = merged[key]
         current.roles.extend(role for role in person.roles if role not in current.roles)
         current.image_urls.extend(url for url in person.image_urls if url not in current.image_urls)
+        current.role_image_urls.extend(url for url in person.role_image_urls if url not in current.role_image_urls)
         current.external_aliases.extend(
             value for value in [person.external_id] + person.external_aliases
             if value != current.external_id and value not in current.external_aliases

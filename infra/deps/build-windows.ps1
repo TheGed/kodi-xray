@@ -46,9 +46,7 @@ tar -C "$Work\src" -xzf $cvSdist
 $cvDir = "$Work\src\opencv_python_headless-$($versions.OPENCV_VERSION)"
 $setup = Get-Content "$cvDir\setup.py" -Raw
 $fixed = $setup.Replace('["-DCMAKE_GENERATOR_PLATFORM=x64"] if is64', '[] if is64')
-# Nor is there a video reading DLL (opencv_videoio_ffmpeg) to package: no videoio.
-$fixed = $fixed.Replace('[r"bin/opencv_videoio_ffmpeg\d{4}%s\.dll" % ("_64" if is64 else "")]', '[]')
-if (-not $fixed.Contains("[] if is64") -or $fixed.Contains("opencv_videoio_ffmpeg")) { throw "setup.py changed: check the build" }
+if (-not $fixed.Contains("[] if is64")) { throw "setup.py changed: check the build" }
 [IO.File]::WriteAllText("$cvDir\setup.py", $fixed)
 python -m pip wheel --no-deps --no-build-isolation -w $Out $cvDir
 if ($LASTEXITCODE) { throw "opencv build failed" }

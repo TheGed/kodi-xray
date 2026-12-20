@@ -24,14 +24,14 @@ from xray.media import FrameExtractor, SecurePathResolver
 from xray.metadata import MetadataProvider
 from xray import progress
 from xray.privacy import media_identity_key
-from xray.recognition.backend import FaceObservation, FaceRecognitionBackend, frame_from_upload, load_bgr
+from xray.recognition.backend import FaceObservation, FaceRecognitionBackend, frame_from_upload, load_bgr, unpack_frame
 from xray.recognition.matching import MatchResult, match_embedding
 
 logger = logging.getLogger("xray.analyzer")
 
 # Part of the analysis cache key: a paused frame is analysed again after an
 # engine update instead of returning a result made with the old rules.
-ANALYZER_VERSION = "10"  # engine 29: Possible below 0.30 needs 0.27 and an 8-point lead (9: role names at commas)
+ANALYZER_VERSION = "11"  # engine 30: role photos, Possible needs a clear face (10: below 0.30 it needs 0.27 and an 8-point lead)
 # Size of the quick look at a turned frame (someone lying down) before its full-size detection.
 TURNED_PROBE_SCALE = 0.5
 # How long an unchanged title and cast (same request data) skips its database writes.
@@ -224,6 +224,9 @@ class SceneAnalyzer:
         normal acceptance threshold and margin. The frame already went through
         Kodi's own tone mapping, so HDR and Dolby Vision need no handling here.
         """
+        if request.packed:  # engine 30: the same pixels, so the same identity as an unpacked frame
+            image_bytes = unpack_frame(image_bytes, request.packed, request.width, request.height,
+                                       self.settings.screen.max_upload_bytes)
         # The same reported pause time can represent two different screenshots.
         # Compare the uploaded pixels and their interpretation, never save the image.
         identity = None
@@ -320,6 +323,8 @@ class SceneAnalyzer:
         gallery = self.database.gallery_for_media(
             media_id, self.recognizer.model_id, self.recognizer.model_version
         )
+        role_gallery = self.database.role_gallery(media_id, self.recognizer.model_id, self.recognizer.model_version) \
+            if hasattr(self.database, "role_gallery") else []
         rec = self.settings.recognition
         people = []
         unknown_boxes: list[dict[str, float]] = []
@@ -343,22 +348,36 @@ class SceneAnalyzer:
                 # an unsure one only as accepted) nor ask for a retry: no embedding (25-40 ms).
                 progress.report(pid, kind, "matching", index + 1, len(faces), **geometry)
                 continue
-            vector = self.recognizer.embed(self.recognizer.align(image, face))
+            aligned = self.recognizer.align(image, face)
+            measured = getattr(self.recognizer, "embed_measured", None)
+            vector, clearness = measured(aligned) if measured else (self.recognizer.embed(aligned), float("inf"))
             progress.report(pid, kind, "matching", index + 1, len(faces), **geometry)
             match = match_embedding(vector, gallery, rec.match_threshold, rec.match_margin)
-            logger.info(
-                "frame face best=%s similarity=%.3f margin=%.3f accepted=%s detector=%.2f%s",
-                match.candidate, match.best, match.margin, match.accepted, face.detector_confidence,
-                " rotated" if view is not face else "",
-            )
             small = min(view.bbox[2], view.bbox[3]) < rec.confident_face_pixels
+            clear = clearness >= rec.clear_face
+            as_role = False
+            if role_gallery and clear and not (weak or small or match.accepted):
+                # Engine 30: the actor as the character looks in this title. Only ever a sure match:
+                # otherwise the answer stays what the actors' own photos gave.
+                in_role = match_embedding(vector, gallery + role_gallery, rec.match_threshold, rec.match_margin)
+                if in_role.accepted and (
+                    in_role.best >= rec.role_alone
+                    or max((float(np.dot(vector, item["vector"])) for item in gallery
+                            if item["person_id"] == in_role.person["person_id"]), default=-1.0) >= rec.role_support
+                ):
+                    match, as_role = in_role, True
+            logger.info(
+                "frame face best=%s similarity=%.3f margin=%.3f accepted=%s detector=%.2f clear=%.1f%s%s",
+                match.candidate, match.best, match.margin, match.accepted, face.detector_confidence, clearness,
+                " role" if as_role else "", " rotated" if view is not face else "",
+            )
             if match.accepted and match.person is not None and not small:
                 people.append(self._person(view, match, frame.shape))
             elif weak:
                 # Only a future confident match could make this detection visible.
                 retry_with_gallery |= not small
                 continue  # an unsure detection is only worth showing as a sure match
-            elif match.candidate_person is not None and self._possible(match) \
+            elif match.candidate_person is not None and clear and self._possible(match) \
                     and not match.candidate_person.get("series"):
                 # (someone from elsewhere in the series is only shown as a sure match)
                 # Low score: show the closest cast member, flagged as possible.
@@ -625,6 +644,8 @@ class SceneAnalyzer:
                     continue
                 self.database.set_roles(media_id, person_id, person.roles, connection=connection)
                 self.database.enqueue_gallery(media_id, person_id, person.image_urls, connection=connection)
+                if person.role_image_urls:
+                    self.database.enqueue_role_photos(media_id, person_id, person.role_image_urls, connection=connection)
 
     def sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
         self._sync_metadata_cast(media_id, cast)
@@ -667,6 +688,9 @@ class SceneAnalyzer:
                 continue
             self.database.set_roles(media_id, person_id, person.roles)
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
+            if person.role_image_urls:
+                self.database.enqueue_role_photos(media_id, person_id, person.role_image_urls)
+        self.database.enqueue_role_title(media_id)
 
     def _embedded_faces(self, image: np.ndarray) -> list[tuple[FaceObservation, np.ndarray]]:
         result = []

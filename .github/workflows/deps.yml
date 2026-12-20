@@ -1,5 +1,5 @@
 # Builds the slim OpenCV and PyAV wheels the engine and the server image install, and puts
-# them with their sha256 files in the release deps-v1 (or the tag given). Run by hand, once
+# them with their sha256 files in the release deps-v2 (or the tag given). Run by hand, once
 # per new OpenCV or PyAV version (infra/deps/versions.txt), then pin the new files in
 # infra/deps/wheels.txt.
 #
@@ -12,7 +12,7 @@ on:
     inputs:
       tag:
         description: Release to upload to
-        default: deps-v1
+        default: deps-v2
       from_run:
         description: Reuse the wheels of an earlier run (its id) instead of building them again
         default: ""
@@ -20,7 +20,7 @@ permissions:
   contents: write
   actions: read
 env:
-  TAG: ${{ inputs.tag || 'deps-v1' }}
+  TAG: ${{ inputs.tag || 'deps-v2' }}
 jobs:
   linux:
     if: inputs.from_run == ''
@@ -34,12 +34,12 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Build in manylinux_2_28
         run: |
           docker run --rm -v "$PWD:/io" -w /io quay.io/pypa/manylinux_2_28_${{ matrix.arch }} \
             bash infra/deps/build-linux.sh /io/wheelhouse
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-${{ matrix.arch }}
           path: wheelhouse/*.whl
@@ -48,8 +48,8 @@ jobs:
     if: inputs.from_run == ''
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - uses: msys2/setup-msys2@v2
@@ -71,7 +71,7 @@ jobs:
       - name: Wheels (MSVC)
         shell: pwsh
         run: ./infra/deps/build-windows.ps1 -FFmpeg C:\deps\ffmpeg -Out wheelhouse
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-windows-x86_64
           path: wheelhouse/*.whl
@@ -93,11 +93,11 @@ jobs:
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: wheels-${{ matrix.name }}
           path: wheelhouse
@@ -113,7 +113,7 @@ jobs:
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: wheels-*
           path: wheelhouse

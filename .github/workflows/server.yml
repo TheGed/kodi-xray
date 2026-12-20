@@ -1,5 +1,6 @@
 # Builds KodiXRayServerSetup.exe, the Windows server installer, around the Windows engine of
-# the newest engine-vN release (no engine build). Run it by pushing a tag such as server-v1.
+# the newest engine-vN release (no engine build). Run it by pushing a tag with that
+# engine's number, such as server-v30 (server-v30.1 for a later fix in the server only).
 # This release is GitHub's "latest", so the docs link to
 # https://github.com/TheGed/kodi-xray/releases/latest/download/KodiXRayServerSetup.exe
 name: Server setup
@@ -12,13 +13,17 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: choco install innosetup --no-progress -y
         shell: pwsh
       - run: |
           # The tag is data, never PowerShell source: read it from the environment and check it.
           if ($env:TAG -notmatch '^server-v(\d+(\.\d+)*)$') { throw "Unexpected tag: $env:TAG" }
-          ./infra/engine/build-windows-setup.ps1 -Version $Matches[1]
+          $version = $Matches[1]
+          ./infra/engine/build-windows-setup.ps1 -Version $version
+          # From 30 on the server has the number of the engine inside it (a server-only fix: 30.1).
+          $engine = $version.Split('.')[0]
+          if (-not (Test-Path "out/windows-engine-v$engine.txt")) { throw "server-v$version does not hold engine $engine" }
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

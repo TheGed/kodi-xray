@@ -334,10 +334,33 @@ def test_tvmaze_combines_main_and_episode_guest_cast_and_both_portraits(tmp_path
         ("Emilia Clarke", ["Daenerys Targaryen"]),
         ("Guest Actor", ["Guest Role"]),
     ]
-    assert people[0].image_urls == [
-        "https://images.example/emilia-actor.jpg",
-        "https://images.example/emilia-character.jpg",
-    ]
+    assert people[0].image_urls == ["https://images.example/emilia-actor.jpg"]
+    assert people[0].role_image_urls == ["https://images.example/emilia-character.jpg"]  # never the actor's photo
+
+
+def test_tvmaze_photo_of_a_role_with_several_actors_is_nobodys_photo(tmp_path):
+    # The Crown: Claire Foy, Olivia Colman and Imelda Staunton play one character, with Foy's photo.
+    def credit(person_id, role, photo):
+        return {"person": {"id": person_id, "name": f"Actor {person_id}",
+                           "image": {"original": f"https://images.example/{person_id}.jpg"}},
+                "character": {"name": role, "image": {"original": photo} if photo else None}}
+
+    queen, anne = "https://images.example/queen.jpg", "https://images.example/anne.jpg"
+    people = TvmazeMetadataProvider(settings(tmp_path))._people_from_cast([
+        credit(1, "Queen", queen), credit(2, "Queen", queen), credit(3, "Anne", anne),
+        credit(3, "Anne", anne), credit(4, "Page", None), credit(5, "Guard", None),
+    ])
+
+    assert [person.image_urls for person in people] == [[f"https://images.example/{n}.jpg"] for n in range(1, 6)]
+    assert [person.role_image_urls for person in people] == [[], [], [anne], [], []]
+    assert [person.roles for person in people] == [["Queen"], ["Queen"], ["Anne"], ["Page"], ["Guard"]]
+
+    def medium(person_id, photo):
+        return {"person": {"id": person_id, "name": f"Actor {person_id}"}, "character": {"name": "Role", "image": {"medium": photo}}}
+
+    people = TvmazeMetadataProvider(settings(tmp_path))._people_from_cast([
+        medium(1, queen), medium(2, queen), medium(3, anne), credit(4, "Page", None), credit(5, "Guard", None)])
+    assert [person.role_image_urls for person in people] == [[], [], [anne], [], []]
 
 
 def test_tvmaze_prefers_original_when_exact_titles_are_duplicated(tmp_path, monkeypatch):

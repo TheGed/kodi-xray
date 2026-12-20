@@ -21,7 +21,10 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+      - run: python infra/tvdb_key.py
+        env:
+          XRAY_TVDB_KEY: ${{ secrets.XRAY_TVDB_KEY }}
       - run: docker build -f infra/engine/Dockerfile --output type=local,dest=out .
       - name: Smoke test
         run: |
@@ -38,10 +41,13 @@ jobs:
   windows-x86_64:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - run: python infra/tvdb_key.py
+        env:
+          XRAY_TVDB_KEY: ${{ secrets.XRAY_TVDB_KEY }}
       - run: ./infra/engine/build-windows.ps1
         shell: pwsh
       - name: Smoke test

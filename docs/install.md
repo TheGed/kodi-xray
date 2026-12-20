@@ -24,7 +24,7 @@ or **Automatic**. See [Android capture options](troubleshooting.md#add-on-messag
 The **Internal engine (this device)** runs inside the Kodi device. It needs
 Linux or Windows 10/11 on x86-64 (LibreELEC, a Linux desktop or a
 Windows PC), about 400 MB of free RAM and about 650 MB of free space while the
-engine installs (about 227 MB once installed). The engine only listens on the device
+engine installs (about 212 MB once installed). The engine only listens on the device
 itself, so there is nothing to open in a firewall.
 
 **64-bit ARM (should work, testing welcome).** LibreELEC 12 or newer on a Raspberry Pi 4 or 5 and

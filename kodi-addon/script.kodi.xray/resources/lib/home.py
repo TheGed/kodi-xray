@@ -80,7 +80,7 @@ def check(addon, server=None):
         if not addon.getSetting("tmdb_token"):
             return "key", INTERNAL_SETUP
         if not os.path.isfile(path):
-            return ("engine", "Download the Internal engine (about 110 MB).") if engine_asset() else (
+            return ("engine", "Download the Internal engine (about 100 MB).") if engine_asset() else (
                 "server", EXTERNAL_SETUP)
         if home.getProperty("XRay.RestartEngine") == "true":
             return "starting", STARTING
@@ -184,7 +184,7 @@ def finish_setup(addon, step):
     if step == "key":
         ask_key(addon)
     elif step == "engine":
-        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the Internal engine (about 110 MB).",
+        if xbmcgui.Dialog().yesno("Kodi X-Ray", "Download the Internal engine (about 100 MB).",
                                   nolabel="Later", yeslabel="Download"):
             from .controller import install_engine
 

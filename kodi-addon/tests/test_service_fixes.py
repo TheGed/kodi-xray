@@ -8,7 +8,9 @@ import runpy
 import time
 import sys
 import tarfile
+import types
 import urllib.parse
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -1331,7 +1333,7 @@ def test_debug_timing_follows_press_through_workers_and_panel(progressive, kodi,
         c.clock[0] += 0.125
         return b"\0" * 16, 2, 2
 
-    def prepare(_image):
+    def prepare(_image, _pack=None):
         c.clock[0] += 0.125
         return object()
 
@@ -4691,3 +4693,89 @@ def test_a_refused_raw_frame_is_sent_once_as_json(kodi, monkeypatch):
     image = api.FrameImage(b"\x01\x02\x03\x04")
     assert client.post(api.RAW_FRAME, {"image": image, "width": 1, "height": 1}) == {"people": []}
     assert sent == [(api.RAW_FRAME, "application/octet-stream"), ("/api/v1/xray/frame", "application/json")]
+
+
+# -- engine 30: the frame as PNG strips from an Android TV ---------------------------------------
+
+@pytest.mark.parametrize("mode,version,android,packed", [
+    ("external", 30, True, True), ("external", 29, True, False), ("external", None, True, False),
+    ("external", 30, False, False), ("internal", 30, True, False),
+])
+def test_only_an_android_device_packs_the_frame_for_an_external_engine(service, kodi, controller, panels, monkeypatch,
+                                                                       mode, version, android, packed):
+    c, workers, sent = service, {}, []
+    real_settings = c.settings
+    monkeypatch.setattr(c, "settings", lambda: dict(real_settings(), api_token="t"))
+    monkeypatch.setattr(c, "engine_mode", lambda: mode)
+    monkeypatch.setattr(c, "_can_send", lambda: True)
+    monkeypatch.setattr(controller.ENGINE, "version", version or 0, raising=False)
+    monkeypatch.setattr(controller.external_engine, "snapshot", lambda _url: {"version": version})
+    monkeypatch.setattr(c, "_thread", lambda target, name: workers.update({name: target}))
+    if android:
+        kodi.true.add("System.Platform.Android")
+
+    class Api:
+        def post(self, path, payload, **options):
+            sent.append(options)
+            return {"people": []}
+
+    monkeypatch.setattr(controller, "XRayApi", lambda *_: Api())
+    monkeypatch.setattr(c, "_add_portraits", lambda *_a, **_k: None)
+    _press(c, kodi, controller, monkeypatch, spawn=c._spawn)
+    workers.pop("kodi-xray-xray")()
+    assert sent == [{"packed": True} if packed else {}]
+
+
+def _sending(api, monkeypatch, answer):
+    client, sent = api.XRayApi("http://127.0.0.1:8787", "token"), []
+
+    def request(method, path, body, headers):
+        sent.append((path, body, dict(headers)))
+        return answer(path, body)
+
+    monkeypatch.setattr(client, "_request", request)
+    return client, sent
+
+
+def test_a_packed_frame_is_made_once_and_described_in_the_metadata(kodi, monkeypatch):
+    api, made = importlib.import_module("resources.lib.api"), []
+    client, sent = _sending(api, monkeypatch, lambda *_: (200, "application/json", b"{}"))
+    image = api.FrameImage(bytes(16), lambda pixels, width, height: made.append((len(pixels), width, height)) or [b"one", b"four"])
+    for _ in range(2):  # a second look at the same picture, after the cast photos
+        client.post(api.RAW_FRAME, {"image": image, "width": 2, "height": 2}, packed=True)
+    assert made == [(16, 2, 2)]
+    path, (metadata, *strips), headers = sent[-1]
+    assert json.loads(metadata) == {"width": 2, "height": 2, "packed": [3, 4]} and strips == [b"one", b"four"]
+    assert headers["X-Metadata-Length"] == str(len(metadata)) and headers["Content-Length"] == str(len(metadata) + 7)
+
+
+@pytest.mark.parametrize("case", ["cannot pack", "older engine"])
+def test_a_frame_that_cannot_go_packed_goes_as_its_own_bytes(kodi, monkeypatch, case):
+    api = importlib.import_module("resources.lib.api")
+    client, sent = _sending(api, monkeypatch, lambda _path, body: (
+        (422, "application/json", b'{"detail": "raw frame size does not match width and height"}')
+        if b"packed" in body[0] else (200, "application/json", b"{}")))
+    image = api.FrameImage(bytes(16), lambda *_: None if case == "cannot pack" else [b"strip"])
+    assert client.post(api.RAW_FRAME, {"image": image, "width": 2, "height": 2}, packed=True) == {}
+    assert [b"packed" in body[0] for _path, body, _headers in sent] == ([False] if case == "cannot pack" else [True, False])
+    assert sent[-1][1][1] == bytes(16) and sent[-1][2]["Content-Length"] == str(sum(map(len, sent[-1][1])))
+
+
+def test_packing_gives_up_quietly_without_pillow_or_with_a_wrong_size(kodi, monkeypatch):
+    frame_pack = importlib.import_module("resources.lib.frame_pack")
+    monkeypatch.setitem(sys.modules, "PIL", None)  # an import error, as on a Kodi without it
+    assert frame_pack.warm() is False and frame_pack.pack(bytes(64 * 64 * 4), 64, 64) is None
+    monkeypatch.undo()
+    assert frame_pack.pack(bytes(10), 64, 64) is None
+
+
+@pytest.mark.parametrize("error", [KeyError("PNG"), ImportError("_imaging"), zlib.error("broken")])
+def test_a_pillow_that_fails_at_the_save_costs_neither_the_press_nor_the_session(kodi, monkeypatch, error):
+    frame_pack = importlib.import_module("resources.lib.frame_pack")
+
+    def save(*_args, **_kwargs):
+        raise error
+
+    broken = types.SimpleNamespace(frombuffer=lambda *_: types.SimpleNamespace(save=save))
+    monkeypatch.setattr(frame_pack, "_image", lambda: broken)
+    assert frame_pack.warm() is False and frame_pack.pack(bytes(64 * 64 * 4), 64, 64) is None

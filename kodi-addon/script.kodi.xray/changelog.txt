@@ -1,8 +1,45 @@
 # Changelog
 
-Add-on versions are the Kodi add-on (installed from the X-Ray repository). The face engine
-(`engine-vN`, also the Docker image `ghcr.io/theged/kodi-xray`) and the Windows server
-(`server-vN`, KodiXRayServerSetup.exe) have their own numbers.
+The Kodi add-on, installed from the X-Ray repository, has its own version number. The face
+recognition engine is versioned as `engine-vN` and is also available as the
+`ghcr.io/theged/kodi-xray` Docker image. Starting with version 30, the Windows server
+(`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
+includes. Server-only fixes add a second version number, as in `30.1`.
+
+## Add-on 1.5.0, engine 30, Windows server 30
+
+When you press X-Ray during a paused movie or TV show, engine 30 can recognise more actors in makeup, masks or costumes.
+
+- Engine 30 downloads character photos from TheTVDB for movies and TVmaze for TV shows. These
+  include looks such as the Joker, Batman's cowl, Gollum and Gimli. The photos download in the
+  background after the normal cast photos, so a press never waits for them.
+- The engine checks the actor's normal photos first and keeps the sure matches it finds there.
+  If it finds no sure match, it tries character photos and shows a name only if the match is sure.
+- Each character photo is used only for the movie or TV show it belongs to. The panel still shows
+  the actor's normal photo.
+- On our labelled test pictures from The Dark Knight and Spider-Man 3, correct sure matches rose
+  from 44 to 54, with no new wrong names. The engine still often misses heavy masks like Batman's.
+- Drawings and photos of another actor in the same role from TVmaze are now excluded from the
+  actor's own photos. Engine 30 removes the old ones once after the update and gets fresh photos
+  the next time you open that movie or TV show.
+- A Possible card now needs a clear face. You'll see fewer wrong names for blurred faces and
+  objects.
+- On Android with a home server running engine 30, the add-on packs the screenshot without losing
+  quality. It sends about 1.8 MB, down from 8.3 MB. On our Android TV, the screenshot reached the
+  server about 0.1 second sooner. With an older server, it is sent as before.
+- Engine 30 upgrades OpenCV from 4.14 to 5.1. It finds and recognises faces faster and returned the
+  same names on our test pictures. On LibreELEC/Linux, the engine takes 212 MB once installed, down
+  from 231 MB, and is about 10 MB smaller to download. On our Windows PC, the engine answered a
+  press in about 75 ms, down from about 127 ms. On our 2-core Debian server, finding faces took 28
+  ms, down from 36 ms. Recognising each face took 13 ms, down from 22 ms.
+- With Picture source set to Video file, engine 30 rewinds further in .ts videos with keyframes 5 or
+  10 seconds apart. It still shows the exact paused frame. In our test clip, all 48 pause positions
+  now show a picture, up from 40.
+- On Linux and Docker, the engine keeps less memory after preparing cast photos. On our Debian
+  server, it kept about 240 MB, down from about 880 MB.
+- Some TVmaze photos that failed to download now arrive.
+- The Windows server now uses the same version number as the engine it includes. Windows server 30
+  includes engine 30. Server-only fixes will be numbered 30.1 and so on.
 
 ## Add-on 1.4.6, engine 29, Windows server 20
 

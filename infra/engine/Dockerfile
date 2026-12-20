@@ -1,6 +1,6 @@
 # Builds the self-contained "Internal" engine for the Kodi add-on:
 # Python + OpenCV + PyAV + the two face models in one folder (no Docker needed to run).
-# OpenCV and PyAV are the slim wheels of the deps-v1 release (infra/deps): the stock ones each
+# OpenCV and PyAV are the slim wheels of the deps-v2 release (infra/deps): the stock ones each
 # carry a full FFmpeg.
 # Built on Debian bookworm (glibc 2.36), so it runs on newer glibc systems
 # such as LibreELEC 12/13 and current desktop Linux.

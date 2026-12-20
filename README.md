@@ -6,6 +6,14 @@ Press the X-Ray button while watching a movie or a TV show: it pauses and shows 
 
 ![Kodi X-Ray putting names to the faces in The Martian](docs/images/panel-faces.jpg)
 
+## New: control X-Ray from your phone
+
+Turn on Kodi’s web server under **Settings → Services → Control**. Then scan the QR code on the X-Ray start page to open the Web UI in your phone’s browser. There’s nothing to install.
+
+Run First Setup, switch between the internal engine and your servers, and change how X-Ray looks and works, all from your phone.
+
+![The Web UI on a phone, showing engine selection, server switching and panel settings](docs/images/web-ui.jpg)
+
 > **Android TV · Keep MediaCodec (Surface) on**
 >
 > ~~Turn Surface off to use Screen capture.~~ On supported Android devices, **Screen capture** now takes a screenshot of the paused video without reopening it. Leave Kodi’s hardware acceleration on.
@@ -23,6 +31,7 @@ Kodi X-Ray is a passion project. I had long wanted X-Ray in Kodi, and looking fo
 - **No server needed** on LibreELEC, Linux and Windows PCs.
 - **A smaller, faster engine that uses no RAM while nothing plays.**
 - **A complete panel.** Two styles, four colour themes, crew, All Cast, and X-Ray Info with biography and Known For.
+- **Set it up from your phone.** Scan the QR code to open the Web UI in your browser. Run First Setup, switch engines, and change settings there.
 - **Installs and updates from a Kodi repository.**
 
 For the details, see [Why it's built this way](#why-its-built-this-way).
@@ -56,7 +65,7 @@ We tested Screen capture with **MediaCodec (Surface)** on in Kodi 22 on a Sony A
 
 *Kodi devices*
 - LibreELEC 13 (Kodi 22) on 2 cores of an Intel i5-7200U: internal engine and both home servers
-- Sony Android TV (Kodi 22): both home servers
+- Sony Android TV (Android 12, Kodi 22): both home servers
 
 Every release is checked with a movie and a TV show, each from a local file and from a web stream.
 
@@ -64,19 +73,25 @@ Every release is checked with a movie and a TV show, each from a local file and 
 
 | Setup | Time |
 |---|---|
-| LibreELEC, internal engine, Screen capture | 2–3 s |
-| LibreELEC, internal engine, Video file (4K web stream) | about 4 s (3–6 s) |
-| Sony Android TV, Debian server, Video file (4K web stream) | 3–5 s |
-| Sony Android TV, Windows server, Video file (4K web stream) | 3–4 s |
+| LibreELEC 13 (Kodi 22), internal engine, Screen capture | 1–3 s |
+| LibreELEC 13 (Kodi 22), internal engine, Video file (4K web stream) | about 4 s (3–6 s) |
+| Android TV (Kodi 22), Debian 13 server, Screen capture | about 2 s |
+| Android TV (Kodi 22), Windows 11 server, Screen capture | about 1.6 s |
+| Android TV (Kodi 22), Debian 13 server, Video file (4K web stream) | 3–5 s |
+| Android TV (Kodi 22), Windows 11 server, Video file (4K web stream) | 3–4 s |
 
 With **Video file** selected, the engine starts opening the video during playback. The first result can take longer if you press X-Ray early. Times vary with disk speed, network traffic and server load.
 
 ## Limits we've lifted
 
-- **Screen capture** works with streams as well as local files. On supported Android devices it can capture the video with MediaCodec (Surface) on.
-- **Internal engine** runs on Windows and Linux, including 64-bit ARM Linux.
-- **Video file** uses PyAV to read the paused frame. The engine can open the video ahead of your first press.
-- **The engine** takes about 110 MB to download and 227 MB on disk. The Internal engine stops after playback. Home servers keep a small listener running.
+| Then | Now |
+|---|---|
+| Only video files on your own server, over NFS | **Local files, network shares and streams** |
+| You needed a home server | **LibreELEC, Linux and Windows PCs run it on their own,** including 64-bit ARM Linux |
+| Screen capture failed on Android TV with Surface on | **Screen capture works with Surface on,** on supported devices |
+| About 17 s for X-Ray on a 4K web stream with Video file | **About 4 s,** with the exact same frame |
+| The engine stayed in RAM as long as Kodi ran, about 170 MB on LibreELEC | **No RAM while nothing plays** |
+| The engine took 295 MB on disk | **212 MB,** and about 100 MB to download |
 
 ## Help us test
 
@@ -92,7 +107,16 @@ We can't test every device and stream. If you have one of these, please tell us 
 
 ## Install
 
-**You need** Kodi 22 and a free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api). The internal engine needs about 650 MB of free disk space while it installs, takes 227 MB once installed, and uses no RAM while stopped: it starts with a video and stops 90 s after it. While a video plays it uses about 300 MB with Screen capture (up to about 385 MB while it checks a frame), and about 630 MB with Video file, which keeps the video open for a fast X-Ray. X-Ray caches cast photos and face data. The device and server each have a 100 MB limit by default. The range is **20–200 MB on the Kodi device** and **10–200 MB on the server**. X-Ray removes the least recently used titles first.
+**You need**
+
+- Kodi 22
+- A free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api)
+- About 650 MB of free disk space to install the internal engine. It takes 212 MB once installed.
+
+**What it uses**
+
+- **RAM:** none while nothing plays. The internal engine starts when a video starts and stops 90 s after it ends. During playback, it uses about 300 MB with Screen capture and up to about 385 MB while checking a frame. It uses about 630 MB with Video file, which keeps the video open so X-Ray is fast.
+- **Disk:** up to 100 MB for cast photos and face data on the device, and the same on a server. X-Ray removes the least recently used titles first. You can change both limits in **Settings → Setup**.
 
 **1. Add the repository and install X-Ray**
 
@@ -145,7 +169,7 @@ The panel opens at the bottom and moves to the top when that covers fewer faces.
 
 | Tab | What you can change |
 |---|---|
-| **Setup** | Where faces are checked (internal or external engine), TMDb key, saved servers, engine updates, cache size, clear saved data |
+| **Setup** | Where faces are checked (internal or external engine), TMDb key, saved servers, Test connection, engine updates, Web UI on or off, cache size, clear saved data, Diagnostics (versions, connection, cache and analysis times) |
 | **Playback** | Picture source, X-Ray button, Show X-Ray when I pause, panel style and match score buttons, shortcut labels, what OK opens on a person (X-Ray Info or a person page) |
 | **Panel** | Style, opacity, colours, character names, photos, director and writers, match score, face outlines |
 
@@ -156,8 +180,8 @@ A few more (connection timeout, custom engine file, engine port) show at Kodi's 
 ## How well it recognises people
 
 - **Recent movies and TV shows:** correct matches usually score 50–80%.
-- **Older movies:** cast photos show actors as they look today, so a face from the 1970s may reach only 20–35% and show as *Possible*.
-- **When it says *Possible*:** a score under 36%, or a small face. Faces are measured in the 1920-pixel-wide picture X-Ray checks: they are found from about 28 pixels wide, and under 42 pixels they show only as *Possible*, whatever the score. So a small face at 55% can be *Possible* while a larger one at 39% isn't.
+- **Older movies:** cast photos show actors as they look today, so a face from the 1970s may score under 36%. It can still show as *Possible* from about 27%. Below that, X-Ray shows no card.
+- **When it says *Possible*:** the score is under 36%, another cast member scores almost as high, or the face is small. X-Ray detects faces from about 28 pixels wide in the 1920-pixel-wide picture it checks. Faces under 42 pixels wide only show as *Possible*, regardless of score. So a small face at 55% can be *Possible* while a larger one at 39% isn't.
 - **TV shows:** X-Ray also knows the rest of the show's cast, so it can spot people in recaps and flashbacks, but only as confident matches.
 
 The score is how similar the face on screen is to the actor's photos, not a probability.
@@ -166,19 +190,19 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.4.6** | Through the Kodi X-Ray Repository |
-| Engine and Docker image | **29** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **20** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
+| Kodi add-on | **1.5.0** | Through the Kodi X-Ray Repository |
+| Engine and Docker image | **30** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **30** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.4.6** · With engine 29, the panel opens sooner after a press, especially on small servers. You’ll see fewer wrong Possible cards. **1.4.5** · The panel stays on top of Kodi’s playback bar and no longer blinks. **1.4.4** · The first press after a seek finds the faces, and Android TV pictures keep their real shape. **1.4.3.2** · Buttons in Settings open on top of Settings, and Back returns to where you were. **1.4.3** · In the Web UI, Back and your phone’s back gesture return to the page you came from. Change a saved server’s TMDb key with that server’s password, and switch to a ready engine without repeating First Setup.
+**1.5.0** · With engine 30, X-Ray can recognise more actors in makeup, masks or costumes when you press X-Ray during a paused movie or TV show. A Possible card now needs a clear face. On Android, screenshots are smaller when sent to a home server running engine 30, with no loss of quality. [Full changelog](CHANGELOG.md).
 
-If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place. [Full changelog](CHANGELOG.md).
+If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place.
 
 ## Privacy
 
-Faces are matched on your Kodi device or on your own home server. With **Screen capture**, Kodi sends the paused picture to the engine; with **Video file**, the engine reads the frame through a temporary private address from Kodi. Stream links, tokens and share passwords stay in Kodi, and frames and face data stay on your device or server. The engine asks TMDb (and TVmaze for gaps) for credits and cast photos, by title ID or by title, and keeps your TMDb key out of its logs. Repository checks and downloads also use the internet.
+Faces are matched on your Kodi device or on your own home server. With **Screen capture**, Kodi sends the paused picture to the engine; with **Video file**, the engine reads the frame through a temporary private address from Kodi. Stream links, tokens and share passwords stay in Kodi, and frames and face data stay on your device or server. The engine requests credits and photos from TMDb, TVmaze and TheTVDB by title ID or title and keeps your TMDb key out of its logs. Repository checks and downloads also use the internet.
 
 ## Why it's built this way
 
@@ -186,11 +210,12 @@ Faces are matched on your Kodi device or on your own home server. With **Screen 
 - **Video file opens the file where it is.** The original add-on could only read files on a server over NFS. **Video file** opens the video directly at its source and reads the paused frame from it. It works with every source Kodi plays from (local disks, SMB, NFS, WebDAV, HTTP and FTP) and with add-on streams that play from a web link, up to 4K Dolby Vision. Share passwords and stream links never leave Kodi.
 - **Screen capture on Android.** With MediaCodec (Surface) on, Kodi sends video straight to a separate surface. X-Ray uses Android’s PixelCopy to get the paused picture from that surface. It sends the picture to your External engine for recognition.
 - **PyAV reads the paused frame.** It jumps to the keyframe before the paused moment and decodes only from there. It gets the exact same frame about three times faster than OpenCV's video reader.
-- **Smaller builds save space.** Stock OpenCV and PyAV each include a full copy of FFmpeg. We rebuilt OpenCV with just what's needed to detect and recognise faces and read pictures, and rebuilt PyAV with an FFmpeg that only decodes. The engine takes 227 MB installed instead of 295 MB.
+- **Smaller builds save space.** Stock OpenCV and PyAV each include a full copy of FFmpeg. We rebuilt OpenCV with just what's needed to detect and recognise faces and read pictures, and rebuilt PyAV with an FFmpeg that only decodes. The engine takes 212 MB installed instead of 295 MB.
 - **YuNet and SFace handle faces.** These small models come from the original engine and run on an ordinary CPU without a graphics card.
 - **The engine runs alongside Kodi where it can.** Most people don't have a home server, so the engine runs alongside Kodi on LibreELEC, Linux and Windows PCs. Android doesn't let apps run downloaded programs, so Android devices use a home server. The one-click installer turns a Windows PC into one.
 - **The add-on is pure Python.** Kodi has no portable way to bring packages like OpenCV to every device, so the add-on only talks to the engine, a separate program with its own Python. The add-on is the same on every Kodi device.
 - **TMDb supplies the cast.** It has the cast, characters and photos for a movie or a TV show, using the IDs Kodi's library usually has. TVmaze fills in the gaps.
+- **Characters have their own photos.** TheTVDB supplies in-character photos for movies, and TVmaze supplies them for TV shows. These photos help X-Ray recognise actors in makeup or costume. X-Ray uses each photo only for the movie or show it comes from.
 - **The engine runs only while it's needed.** Kodi boxes have little RAM, so the internal engine starts with a video and stops 90 seconds after it; at Kodi start it runs once to check its face models. A home server keeps only a small listener (about 30 MB) on its port and starts the engine at the first request, in under a second on a PC; a playing video keeps it awake. With Video file, the engine keeps the video open during playback so it can go straight to the paused frame.
 - **Everything it saves is cached.** Small Kodi boxes have little storage, so there's a size limit for cast photos and face data. The oldest titles go first.
 
@@ -204,5 +229,5 @@ MIT licence: [LICENSE](LICENSE).
 
 - The original add-on and first face engine: [Zewkin/kodi-xray](https://github.com/Zewkin/kodi-xray).
 - Face detection and recognition: YuNet and SFace from [OpenCV Zoo](https://github.com/opencv/opencv_zoo).
-- Metadata and images: [TMDb](https://www.themoviedb.org/) and [TVmaze](https://www.tvmaze.com/). This product uses the TMDb API but is not endorsed or certified by TMDb.
+- Metadata and images: [TMDb](https://www.themoviedb.org/), [TVmaze](https://www.tvmaze.com/) and [TheTVDB](https://thetvdb.com/). This product uses the TMDb API but is not endorsed or certified by TMDb. Metadata provided by TheTVDB. Please consider adding missing information or subscribing.
 - Developed with [Claude Code](https://claude.com/claude-code), with help from OpenAI Codex on parts of the panel design. The maintainer directed the work and tests every release on real hardware.

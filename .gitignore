@@ -28,3 +28,6 @@ fable-review-*.md
 # Windows engine build (infra/engine/build-windows.ps1)
 build-windows/
 out/
+
+# The TheTVDB key a release is built with (infra/tvdb_key.py)
+backend/src/xray/metadata/tvdb_key.py

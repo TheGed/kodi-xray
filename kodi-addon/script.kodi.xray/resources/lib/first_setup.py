@@ -367,7 +367,7 @@ class Wizard:
         repair = installed and state == "models" and not custom and bool(engine.engine_asset())
         download = not installed or repair
         label = ("Download again" if repair else "Install and check") if download else "Check engine"
-        detail = "Download the Internal engine (about 110 MB)." if download else "Check the face models."
+        detail = "Download the Internal engine (about 100 MB)." if download else "Check the face models."
         choice = self.choose(INTERNAL, (label, detail), (PREVIOUS, "Connect to TMDb"))
         if choice < 0:
             return None

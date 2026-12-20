@@ -73,7 +73,21 @@ def load_env_file(path: Path) -> None:
             os.environ.setdefault(name.strip(), value.strip())
 
 
+def share_memory_pools() -> None:
+    """glibc gives every thread a memory pool of its own, and what the photo threads free stays in
+    theirs: 855 MB after three shows and two films, 242 MB with two pools (engine 30)."""
+    if sys.platform != "linux":
+        return
+    import ctypes
+
+    try:
+        ctypes.CDLL(None).mallopt(-8, 2)  # M_ARENA_MAX
+    except (AttributeError, OSError):  # not glibc
+        pass
+
+
 def main() -> None:
+    share_memory_pools()
     parser = argparse.ArgumentParser(prog="xray-engine")
     parser.add_argument("--data-dir", required=True)
     parser.add_argument("--port", type=int, default=8787)

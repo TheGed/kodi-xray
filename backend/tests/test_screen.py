@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -563,6 +564,91 @@ def test_raw_frame_keeps_the_checks_of_the_json_frame(client):
     svc.settings.screen.enabled = False
     assert http.post(path, headers=sent, content=body).status_code == 422
     assert svc.metrics["requests"] == 1  # only the frame with the wrong size reached the analyser
+
+
+def packed_request(strips, sizes=None, **changes):
+    """(headers, body) of an engine-30 frame: PNG strips after the JSON part."""
+    payload = {k: v for k, v in dict(raw_payload(), **changes).items() if k != "image"}
+    payload["packed"] = sizes or [len(strip) for strip in strips]
+    metadata = json.dumps(payload).encode()
+    return {**AUTH, "Content-Type": "application/octet-stream", "X-Metadata-Length": str(len(metadata))}, \
+        metadata + b"".join(strips)
+
+
+def png_strips(pixels, rows=(90, 90, 90, 90)):
+    frame, strips, top = np.frombuffer(pixels, np.uint8).reshape(360, 640, 4), [], 0
+    for count in rows:
+        strips.append(cv2.imencode(".png", frame[top:top + count, :, :3])[1].tobytes())
+        top += count
+    return strips
+
+
+def opaque(pixels):
+    frame = np.frombuffer(pixels, np.uint8).copy()
+    frame[3::4] = 255
+    return frame.tobytes()
+
+
+def test_a_packed_frame_is_the_same_picture_as_its_own_bytes(client, monkeypatch):
+    from xray.recognition import analyzer
+
+    http, _svc = client
+    raw = opaque(raw_payload()["image"])  # Kodi's frames are opaque
+    seen = []
+    real = analyzer.frame_from_upload
+    monkeypatch.setattr(analyzer, "frame_from_upload", lambda data, *rest: seen.append(bytes(data)) or real(data, *rest))
+    headers, body = packed_request(png_strips(raw))
+    first = http.post("/api/v1/xray/frame/raw", headers=headers, content=body)
+    assert first.status_code == 200, first.text
+    assert seen == [raw] and first.json()["cache_hit"] is False
+    path, sent, plain = addon_request("/api/v1/xray/frame/raw", dict(raw_payload(), image=raw))
+    again = http.post(path, headers={**AUTH, "X-Metadata-Length": sent["X-Metadata-Length"]}, content=plain)
+    assert again.json()["cache_hit"] is True and again.json()["people"] == first.json()["people"]
+
+
+def test_the_add_on_packs_what_the_engine_unpacks():
+    pytest.importorskip("PIL")
+    from xray.recognition.backend import unpack_frame
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[2] / "kodi-addon/script.kodi.xray/resources/lib/frame_pack.py"
+    spec = importlib.util.spec_from_file_location("kodi_xray_frame_pack", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for width, height in ((640, 360), (33, 7), (16, 4)):
+        raw = opaque(np.random.default_rng(1).integers(0, 256, width * height * 4, np.uint8).tobytes())
+        strips = module.pack(raw, width, height)
+        assert unpack_frame(b"".join(strips), [len(s) for s in strips], width, height, len(raw)) == raw
+
+
+def test_a_bad_packed_frame_is_refused(client, monkeypatch):
+    http, _svc = client
+    good = png_strips(raw_payload()["image"])
+    huge = bytearray(good[0])
+    huge[16:24] = (60000).to_bytes(4, "big") * 2  # claims 60000x60000
+    decoded = []
+    real = cv2.imdecode
+    monkeypatch.setattr(cv2, "imdecode", lambda *a: decoded.append(1) or real(*a))
+    for strips, sizes in (([bytes(huge)], None), (good[:3], None), (good + good[:1], None), ([b"x" * 64], None),
+                          (good, [len(good[0])]), (good, [0, *map(len, good)]), ([good[0][:40]], None)):
+        headers, body = packed_request(strips, sizes)
+        assert http.post("/api/v1/xray/frame/raw", headers=headers, content=body).status_code == 422
+        if strips[0] == bytes(huge):
+            assert not decoded  # refused from its header
+
+
+def test_a_packed_frame_has_the_size_limit_of_its_own_bytes(client, monkeypatch):
+    from xray.recognition import backend
+
+    http, svc = client
+    svc.settings.screen.max_upload_bytes = 640 * 360 * 4
+    headers, body = packed_request(png_strips(raw_payload()["image"]))
+    assert http.post("/api/v1/xray/frame/raw", headers=headers, content=body).status_code == 200
+    svc.settings.screen.max_upload_bytes -= 1
+    assert http.post("/api/v1/xray/frame/raw", headers=headers, content=body).status_code == 422
+    monkeypatch.setattr(backend.np, "empty", lambda *a, **k: pytest.fail("allocated"))
+    with pytest.raises(ValueError, match="too large"):
+        backend.unpack_frame(b"x" * 64, [64], 7680, 4320, 16 * 1024**2)
 
 
 @pytest.mark.parametrize("queued", [0, 3])

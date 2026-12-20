@@ -79,11 +79,13 @@ class FrameImage:
     """Keep one capture for all attempts at matching it, in one form at a time: its own bytes
     for engines from 29, Base64 ASCII for older ones (made on the first send, not before)."""
 
-    __slots__ = ("_pixels", "_encoded", "_lock")
+    __slots__ = ("_pixels", "_encoded", "_packed", "_pack", "_lock")
 
-    def __init__(self, pixels):
+    def __init__(self, pixels, pack=None):
         self._pixels = bytes(pixels)  # a snapshot: the capture buffer is not ours
         self._encoded = None
+        self._pack = pack  # frame_pack.pack where the frame is worth packing
+        self._packed = None  # engine 30: PNG strips, kept for a second look at the same capture
         self._lock = threading.Lock()  # a retry can send the same capture from another thread
 
     def body(self, payload):
@@ -109,6 +111,19 @@ class FrameImage:
         del metadata["image"]
         prefix = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
         return (prefix, pixels), len(prefix)
+
+    def packed_body(self, payload):
+        """raw_body with the pixels as PNG strips (engine 30, frame_pack); None when they can't be packed."""
+        with self._lock:
+            if self._packed is None and self._pack is not None and self._pixels is not None:
+                self._packed = self._pack(self._pixels, payload.get("width") or 0, payload.get("height") or 0) or ()
+            strips = self._packed
+        if not strips:
+            return None
+        metadata = dict(payload, packed=[len(strip) for strip in strips])
+        del metadata["image"]
+        prefix = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+        return (prefix, *strips), len(prefix)
 
 
 class _PairedHTTPS(http.client.HTTPSConnection):
@@ -209,24 +224,35 @@ class XRayApi:
                 _OPEN.discard(connection)
             connection.close()
 
+    @staticmethod
+    def _frame_body(headers, parts):
+        body, length = parts
+        headers.update({"Content-Type": "application/octet-stream", "X-Metadata-Length": str(length),
+                        "Content-Length": str(sum(len(part) for part in body))})
+        return body
+
     def put(self, path, payload):
         return self.post(path, payload, method="PUT")
 
-    def post(self, path, payload, method=None):
+    def post(self, path, payload, method=None, packed=False):
         image = payload.get("image") if isinstance(payload, dict) else None
         headers = {"Authorization": "Bearer " + self.token, "Content-Type": "application/json",
                    "User-Agent": "Kodi-XRay/0.1"}
         if path == RAW_FRAME and not isinstance(image, FrameImage):
             path = "/api/v1/xray/frame"  # only a kept capture goes as raw bytes
         if path == RAW_FRAME:
-            body, length = image.raw_body(payload)
-            headers.update({"Content-Type": "application/octet-stream", "X-Metadata-Length": str(length),
-                            "Content-Length": str(sum(len(part) for part in body))})
+            parts = image.packed_body(payload) if packed else None
+            packed = parts is not None
+            body = self._frame_body(headers, parts or image.raw_body(payload))
         elif path == "/api/v1/xray/frame" and isinstance(image, FrameImage):
             body = image.body(payload)
         else:
             body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         status, _type, data = self._request(method or ("GET" if payload is None else "POST"), path, body, headers)
+        if path == RAW_FRAME and packed and status == 422:
+            # An engine older than it said takes only the frame's own bytes.
+            body = self._frame_body(headers, image.raw_body(payload))
+            status, _type, data = self._request(method or "POST", path, body, headers)
         if path == RAW_FRAME and status in (404, 405):
             # An engine older than it said (a server swapped back mid-session): the JSON frame once.
             headers.update({"Content-Type": "application/json"})

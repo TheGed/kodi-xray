@@ -42,6 +42,8 @@ def run_loop(should_stop, recognizer=None, database=None) -> None:
                     if not job:
                         break
                     running.add(pool.submit(builder.process, job))
+                if not running and database.role_work():  # after the actors' own photos, one at a time
+                    running.add(pool.submit(builder.role_step))
             except Exception:  # a database error while claiming must not end the worker for good
                 logging.exception("gallery worker step failed")
                 time.sleep(5)

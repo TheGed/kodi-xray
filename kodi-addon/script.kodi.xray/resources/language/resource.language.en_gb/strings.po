@@ -119,8 +119,8 @@ msgid "Download or update Internal engine"
 msgstr "Download or update Internal engine"
 
 msgctxt "#32070"
-msgid "Installs the Internal engine (about 110 MB) or updates it when a newer one is published."
-msgstr "Installs the Internal engine (about 110 MB) or updates it when a newer one is published."
+msgid "Installs the Internal engine (about 100 MB) or updates it when a newer one is published."
+msgstr "Installs the Internal engine (about 100 MB) or updates it when a newer one is published."
 
 msgctxt "#32071"
 msgid "Person page"

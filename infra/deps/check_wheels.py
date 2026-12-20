@@ -27,7 +27,7 @@ print("PyAV", av.__version__, "FFmpeg", av.ffmpeg_version_info, "-", len(availab
 # OpenCV: only the modules the engine uses, and the two face models load and run.
 info = cv2.getBuildInformation()
 built = next(line for line in info.splitlines() if "To be built:" in line).split(":", 1)[1].split()
-for unwanted in ("videoio", "highgui", "gapi", "video", "photo", "ml", "stitching"):
+for unwanted in ("videoio", "highgui", "gapi", "video", "photo", "ml", "stitching", "calib", "stereo", "ptcloud"):
     assert unwanted not in built, unwanted
 models = {
     "face_detection_yunet_2023mar.onnx": (

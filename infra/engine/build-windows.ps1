@@ -1,5 +1,5 @@
 # Builds the Windows engine (Python + OpenCV + PyAV + the two face models in one folder).
-# OpenCV and PyAV are the slim wheels of the deps-v1 release (infra/deps).
+# OpenCV and PyAV are the slim wheels of the deps-v2 release (infra/deps).
 # build-windows-setup.ps1 wraps it in the Windows server installer. Run from the
 # repository root with Python 3.12 on PATH as `python`; the GitHub "Engine" workflow runs it on windows-latest.
 #

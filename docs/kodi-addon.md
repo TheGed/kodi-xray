@@ -68,7 +68,7 @@ timeout*, *Custom engine file* and *Local engine port*.
   Approve this device and use *Test connection* to check the server.
   *Connection timeout (seconds)* controls how long X-Ray waits for a reply.
 - Internal engine: *TMDb API key or token* (your free TMDb API key or Read Access Token),
-  *Download or update Internal engine* (about 110 MB; it installs only when there is room for
+  *Download or update Internal engine* (about 100 MB; it installs only when there is room for
   it and 300 MB left over), *Update Internal engine automatically* (once a day and after add-on
   updates, only while nothing plays), *Remove Internal engine*, *Custom engine file* (advanced:
   leave blank to use the downloaded engine) and *Local engine port* (advanced: change only
@@ -79,7 +79,7 @@ timeout*, *Custom engine file* and *Local engine port*.
 - *Clear saved data*: the same as on the start page.
 - *Cache size on this device (MB)* (engine on this device) or *Cache size on the server (MB)*
   (engine on a server): how much X-Ray keeps there (cast photos, face data, results), 100 MB by
-  default, from 10 to 200 MB (about 150 movies and TV shows fit in 100 MB). When it is full the oldest titles go first, the one on screen
+  default, from 20 to 200 MB on this device and 10 to 200 MB on a server (about 150 movies and TV shows fit in 100 MB). When it is full the oldest titles go first, the one on screen
   stays. It can never be more than the free space: the engine answers what it set and the
   setting shows that. A server's limit is shared by every Kodi device that uses it; each one
   shows the server's value when it starts. Needs engine 16 (an older server keeps no
@@ -154,7 +154,7 @@ timeout*, *Custom engine file* and *Local engine port*.
 
 ## Storage
 
-X-Ray keeps the Internal engine (about 227 MB), up to 100 small actor photos for the
+X-Ray keeps the Internal engine (about 212 MB), up to 100 small actor photos for the
 panel, and the engine's database (a few MB: face vectors and portraits). The engine
 deletes analyses after 30 days and titles not opened for 180 days. When less than
 300 MB is free, X-Ray treats all of it as the cache it is: the oldest is deleted first

@@ -98,6 +98,26 @@ CREATE TABLE IF NOT EXISTS gallery_jobs (
   updated_at REAL NOT NULL,
   UNIQUE(media_id, person_id)
 );
+-- Engine 30: the actor as the character looks in one movie or one whole show. Kept apart from
+-- `embeddings`, the actor's own photos: never used for another title, never a portrait.
+CREATE TABLE IF NOT EXISTS role_photos (
+  title TEXT NOT NULL,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued',
+  model TEXT,
+  vector BLOB,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY(title, person_id, source)
+);
+CREATE INDEX IF NOT EXISTS idx_role_photos_state ON role_photos(state);
+CREATE INDEX IF NOT EXISTS idx_role_photos_person ON role_photos(person_id);
+CREATE TABLE IF NOT EXISTS role_titles (
+  title TEXT PRIMARY KEY,
+  media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  state TEXT NOT NULL DEFAULT 'queued',
+  updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS engine_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -111,6 +131,22 @@ CREATE TABLE IF NOT EXISTS engine_settings (
 LOW_SPACE = 300 << 20
 MIN_CACHE = 10 << 20  # the smallest cache limit (the title on screen is kept even above it)
 CACHE_TARGET = 0.9    # over the limit, clear down to 90 % of it: not one deletion per new photo
+
+
+def role_title(metadata: dict[str, Any], media_key: str) -> str:
+    """What a role photo belongs to: the movie, or the whole show for an episode."""
+    show = metadata.get("media_type") == "episode" or bool(metadata.get("show_unique_ids"))
+    ids = metadata.get("show_unique_ids" if show else "unique_ids") or {}
+    # An IMDb id names one title of any kind. The other sites number movies and shows apart, so their
+    # ids are a movie's only when Kodi says it is one.
+    if show:
+        names = ("imdb", "tmdb", "tvdb", "tvmaze")
+    else:
+        names = ("imdb", "tmdb", "tvdb") if metadata.get("media_type") == "movie" else ("imdb",)
+    for name in names:
+        if ids.get(name):
+            return f"{'show' if show else 'movie'}:{name}:{ids[name]}"
+    return f"file:{media_key}"
 
 
 class Database:
@@ -284,6 +320,11 @@ class Database:
         for row in orphans:
             connection.execute("DELETE FROM person_aliases WHERE person_id=?", (row["id"],))
             connection.execute("DELETE FROM people WHERE id=?", (row["id"],))
+        connection.execute(
+            "DELETE FROM role_photos WHERE title NOT IN "
+            "(SELECT json_extract(metadata_json,'$.role_title') FROM media WHERE metadata_json LIKE '%\"role_title\"%' "
+            "AND json_extract(metadata_json,'$.role_title') IS NOT NULL)"  # one NULL would keep every photo
+        )
         return [row["portrait_path"] for row in orphans]
 
     def remove_orphan_portraits(self, paths: list[str | None]) -> None:
@@ -338,6 +379,29 @@ class Database:
             if "claim_id" not in {row[1] for row in connection.execute("PRAGMA table_info(gallery_jobs)")}:
                 connection.execute("ALTER TABLE gallery_jobs ADD COLUMN claim_id TEXT")
             self._drop_unshareable_urls(connection)
+            # Before engine 30 a character's picture (TVmaze, TheTVDB; a drawing in a cartoon) was kept
+            # as a photo of the actor, for every title. Which ones cannot be told afterwards: all from
+            # those sites go once, and come back where they belong when the title is opened.
+            if not connection.execute("SELECT 1 FROM engine_settings WHERE key='role_photos'").fetchone():
+                sites = " OR ".join(f"source LIKE 'https://{host}/%'" for host in imageurls.ROLE_PHOTO_HOSTS)
+                # Their finished jobs go too, or nobody would fetch a photo for them again; so does a
+                # portrait that can only have been made from such a picture.
+                connection.execute(
+                    f"""DELETE FROM gallery_jobs WHERE state='done' AND person_id IN
+                        (SELECT person_id FROM embeddings WHERE {sites})""")
+                connection.execute(
+                    f"""UPDATE people SET portrait_path=NULL WHERE id IN (SELECT person_id FROM embeddings WHERE {sites})
+                        AND id NOT IN (SELECT person_id FROM embeddings WHERE NOT ({sites}))""")
+                connection.execute(f"DELETE FROM embeddings WHERE {sites}")
+                connection.execute("DELETE FROM analyses")
+                for row in connection.execute("SELECT id,urls_json FROM gallery_jobs WHERE state!='done'").fetchall():
+                    urls = json.loads(row["urls_json"] or "[]")
+                    kept = [url for url in urls if not imageurls.is_role_photo(url)]
+                    if urls and not kept:  # nothing left to fetch: queued again when the title is opened
+                        connection.execute("DELETE FROM gallery_jobs WHERE id=?", (row["id"],))
+                    elif kept != urls:
+                        connection.execute("UPDATE gallery_jobs SET urls_json=? WHERE id=?", (json.dumps(kept), row["id"]))
+                connection.execute("INSERT INTO engine_settings(key,value) VALUES('role_photos','1')")
 
     @staticmethod
     def _drop_unshareable_urls(connection: sqlite3.Connection) -> None:
@@ -369,6 +433,7 @@ class Database:
         else:
             size, mtime_ns = 0, 0
         now = time.time()
+        metadata = {**metadata, "role_title": role_title(metadata, media_key)}
         with self.connect() as connection:
             connection.execute(
                 """INSERT INTO media(media_key,path,size,mtime_ns,duration,metadata_json,created_at,updated_at)
@@ -668,6 +733,124 @@ class Database:
             for row in rows
         ]
 
+    # -- role photos (engine 30) ---------------------------------------------------------------
+    ROLE_RECHECK = 30 * 86400.0  # a movie looked up this long ago is asked about again
+    ROLE_RETRY = 3600.0          # after a failure, at the earliest
+    ROLE_PHOTOS = 5              # per person and title
+    # The titles with a photo to read. One pass over the titles: joined photo by photo, 16,000
+    # waiting photos of 400 titles took 13 s.
+    ROLE_WAITING = ("SELECT id,json_extract(metadata_json,'$.role_title') title FROM media "
+                    "WHERE title IN (SELECT title FROM role_photos WHERE state='queued')")
+
+    @staticmethod
+    def _media_role_title(connection: sqlite3.Connection, media_id: int) -> str | None:
+        row = connection.execute(
+            "SELECT json_extract(metadata_json,'$.role_title') FROM media WHERE id=?", (media_id,)).fetchone()
+        return row[0] if row else None
+
+    def enqueue_role_photos(
+        self, media_id: int, person_id: int, urls: list[str], *, connection: sqlite3.Connection | None = None,
+    ) -> None:
+        now = time.time()
+        with (self.connect() if connection is None else connection) as connection:
+            title = self._media_role_title(connection, media_id)
+            if title:
+                connection.executemany(
+                    """INSERT INTO role_photos(title,person_id,source,updated_at) VALUES(?,?,?,?)
+                       ON CONFLICT(title,person_id,source) DO UPDATE SET state='queued',updated_at=excluded.updated_at
+                       WHERE state='failed' AND updated_at < ?""",
+                    [(title, person_id, url, now, now - self.ROLE_RETRY) for url in urls[: self.ROLE_PHOTOS]],
+                )
+
+    def enqueue_role_title(self, media_id: int) -> None:
+        """A title was opened and its cast is known (a look-up before that would find nobody): look the
+        movie up when it is time to, and try the photos again that failed long enough ago."""
+        now = time.time()
+        with self.connect() as connection:
+            title = self._media_role_title(connection, media_id)
+            if not title or not connection.execute("SELECT 1 FROM roles WHERE media_id=? LIMIT 1", (media_id,)).fetchone():
+                return
+            if title.startswith("movie:"):  # TVmaze names a show's characters with its cast
+                connection.execute(
+                    """INSERT INTO role_titles(title,media_id,updated_at) VALUES(?,?,?)
+                       ON CONFLICT(title) DO UPDATE SET media_id=excluded.media_id,state='queued',updated_at=excluded.updated_at
+                       WHERE state!='queued' AND updated_at < ? - CASE state WHEN 'done' THEN ? ELSE ? END""",
+                    (title, media_id, now, now, self.ROLE_RECHECK, self.ROLE_RETRY),
+                )
+            connection.execute(
+                "UPDATE role_photos SET state='queued',updated_at=? WHERE title=? AND state='failed' AND updated_at < ?",
+                (now, title, now - self.ROLE_RETRY))
+
+    def role_work(self) -> bool:
+        with self.connect() as connection:
+            return connection.execute(
+                f"""SELECT EXISTS (SELECT 1 FROM role_titles WHERE state='queued')
+                       OR (EXISTS (SELECT 1 FROM role_photos WHERE state='queued') AND EXISTS ({self.ROLE_WAITING}))"""
+            ).fetchone()[0] == 1
+
+    def claim_role_title(self) -> dict[str, Any] | None:
+        """A movie to look up: marked failed until `finish_role_title`, so a crash is never a loop."""
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT t.title,t.media_id,json_extract(m.metadata_json,'$.unique_ids') ids FROM role_titles t
+                   JOIN media m ON m.id=t.media_id WHERE t.state='queued' ORDER BY m.updated_at DESC LIMIT 1""").fetchone()
+            if not row:
+                return None
+            connection.execute("UPDATE role_titles SET state='failed',updated_at=? WHERE title=?", (time.time(), row["title"]))
+            return {"title": row["title"], "media_id": row["media_id"], "unique_ids": json.loads(row["ids"] or "{}")}
+
+    def finish_role_title(self, title: str) -> None:
+        with self.connect() as connection:
+            connection.execute("UPDATE role_titles SET state='done',updated_at=? WHERE title=?", (time.time(), title))
+
+    def claim_role_photo(self) -> dict[str, Any] | None:
+        """The next photo to read, the title opened last first; marked failed until it is stored."""
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                f"""SELECT rp.title,rp.person_id,rp.source,m.id media_id
+                   FROM ({self.ROLE_WAITING} ORDER BY updated_at DESC LIMIT 1) m JOIN role_photos rp ON rp.title=m.title
+                   WHERE rp.state='queued' ORDER BY rp.rowid LIMIT 1""").fetchone()
+            if not row:
+                return None
+            connection.execute(
+                "UPDATE role_photos SET state='failed',updated_at=? WHERE title=? AND person_id=? AND source=?",
+                (time.time(), row["title"], row["person_id"], row["source"]))
+            return dict(row)
+
+    def finish_role_photo(self, photo: dict[str, Any], vector: np.ndarray | None, model: str) -> None:
+        """Store the face, or (None) that this picture has none to use. Answers of the title are made again."""
+        data = None if vector is None else np.asarray(vector, dtype=np.float32).reshape(-1).tobytes()
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE role_photos SET state='done',vector=?,model=?,updated_at=? WHERE title=? AND person_id=? AND source=?",
+                (data, model, time.time(), photo["title"], photo["person_id"], photo["source"]))
+            if data:
+                self.answers_changed += 1
+                connection.execute(
+                    """DELETE FROM analyses WHERE media_id IN
+                       (SELECT id FROM media WHERE json_extract(metadata_json,'$.role_title')=?)""", (photo["title"],))
+
+    def role_gallery(self, media_id: int, model_id: str, model_version: str) -> list[dict[str, Any]]:
+        """The faces of this title's characters, as `gallery_for_media` gives the actors' own."""
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT p.id person_id,p.external_id,p.name,p.portrait_path,rp.vector,
+                          json_group_array(DISTINCT r.role) roles,MIN(r.series) series
+                   FROM role_photos rp JOIN people p ON p.id=rp.person_id
+                   JOIN roles r ON r.person_id=p.id AND r.media_id=?
+                   WHERE rp.title=? AND rp.vector IS NOT NULL AND rp.model=?
+                   GROUP BY rp.person_id,rp.source""",
+                (media_id, self._media_role_title(connection, media_id), f"{model_id}:{model_version}"),
+            ).fetchall()
+        return [
+            {"person_id": row["person_id"], "external_id": row["external_id"], "name": row["name"],
+             "portrait_path": row["portrait_path"], "roles": [role for role in json.loads(row["roles"]) if role],
+             "series": bool(row["series"]), "vector": np.frombuffer(row["vector"], dtype=np.float32).copy()}
+            for row in rows
+        ]
+
     def get_cached(self, media_id: int, bucket: int, model_id: str) -> dict[str, Any] | None:
         with self.connect() as connection:
             row = connection.execute(
@@ -814,6 +997,11 @@ class Database:
             connection.execute(
                 f"""DELETE FROM gallery_jobs WHERE media_id=? AND state!='done' AND person_id IN
                     (SELECT id FROM people WHERE external_id IN ({marks}))""", [media_id, *external_ids])
+
+    def media_people(self, media_id: int) -> list[tuple[int, str]]:
+        with self.connect() as connection:
+            return [(int(row[0]), row[1]) for row in connection.execute(
+                "SELECT DISTINCT p.id,p.name FROM roles r JOIN people p ON p.id=r.person_id WHERE r.media_id=?", (media_id,))]
 
     def media_cast_by_id(self, media_id: int) -> list[dict[str, Any]]:
         """External ids and names of this title's own (non-series) cast."""

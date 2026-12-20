@@ -26,6 +26,14 @@ def shareable(value: str) -> bool:
             and parsed.password is None and not parsed.query and not parsed.fragment)
 
 
+ROLE_PHOTO_HOSTS = ("static.tvmaze.com", "artworks.thetvdb.com")
+
+
+def is_role_photo(value: str) -> bool:
+    """Kodi's TVmaze and TheTVDB scrapers give an actor the picture of the character they play."""
+    return urlsplit(unwrap(str(value))).hostname in ROLE_PHOTO_HOSTS
+
+
 def photo_key(value: str) -> str:
     """One key for every size of one TMDb photo. A TMDb image address is base + size + file_path
     (TMDb "Images" guide), so .../original/x.jpg and .../w300/x.jpg are the same photo (phase 5/7

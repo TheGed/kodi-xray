@@ -774,6 +774,10 @@ def test_pyav_a_seek_landing_after_the_position_is_tried_further_back(monkeypatc
     image = stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 12.0)
     assert image.shape == (24, 32, 3)
     assert container.seeks[:4] == [12.0, 11.0, 10.0, 8.0]
+    container = LandsLate(reach=4.0, late=130)  # a keyframe every 10 s
+    monkeypatch.setattr(av, "open", lambda *_a, **_k: container)
+    assert stream_module._frame_with_pyav("http://127.0.0.1:1/token/video", 14.0).shape == (24, 32, 3)
+    assert container.seeks == [14.0, 13.0, 12.0, 10.0, 6.0, 2.0]
     container = LandsLate(reach=-100.0, late=200)
     monkeypatch.setattr(av, "open", lambda *_a, **_k: container)
     with pytest.raises(VideoReadError):

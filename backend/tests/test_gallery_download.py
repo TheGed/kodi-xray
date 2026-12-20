@@ -52,12 +52,25 @@ def test_a_redirect_into_the_home_network_is_never_requested(gallery):
     assert "https://intranet.example/admin" not in requested
 
 
-def test_a_redirect_to_plain_http_is_never_requested(gallery):
+def test_a_redirect_to_plain_http_is_asked_for_over_https(gallery):
+    """TVmaze sometimes sends a photo's first request to the same address over http."""
     builder, routes, requested = gallery
-    routes["https://img.example/a.jpg"] = lambda r: httpx.Response(302, headers={"location": "http://img.example/a.jpg"})
-    with pytest.raises(RuntimeError, match="HTTPS"):
+    photo = httpx.Response(200, content=jpeg(40, 30), headers={"content-type": "image/jpeg"})
+    answers = [httpx.Response(302, headers={"location": "http://img.example/a.jpg"}), photo]
+    routes["https://img.example/a.jpg"] = lambda r: answers.pop(0)
+    assert builder._download("https://img.example/a.jpg").shape == (30, 40, 3)
+    assert requested == ["https://img.example/a.jpg"] * 2
+
+
+def test_plain_http_into_the_home_network_or_in_circles_gives_up(gallery):
+    builder, routes, requested = gallery
+    routes["https://img.example/a.jpg"] = lambda r: httpx.Response(302, headers={"location": "http://intranet.example/admin"})
+    with pytest.raises(RuntimeError, match="private"):
         builder._download("https://img.example/a.jpg")
-    assert requested == ["https://img.example/a.jpg"]
+    routes["https://img.example/c.jpg"] = lambda r: httpx.Response(302, headers={"location": "http://img.example/c.jpg"})
+    with pytest.raises(RuntimeError, match="too many"):
+        builder._download("https://img.example/c.jpg")
+    assert all(url.startswith("https://img.example/") for url in requested)
 
 
 def test_public_redirects_are_followed(gallery):

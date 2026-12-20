@@ -22,7 +22,9 @@ from xray.db import Database
 from xray.imageurls import better_size, photo_key
 from xray.metadata import MetadataProvider
 from xray.recognition import FaceRecognitionBackend
+from xray.metadata.tvdb import fold
 from xray.recognition.backend import load_bgr
+from xray.recognition.matching import match_embedding
 
 
 class GalleryBuilder:
@@ -236,6 +238,46 @@ class GalleryBuilder:
         except Exception as exc:
             self.database.finish_gallery_job(int(job["id"]), str(exc), claim=job)
 
+    def role_step(self) -> None:
+        """One piece of work on role photos (engine 30), done only while no actor's photo waits: look a
+        movie up, or read one picture."""
+        title = self.database.claim_role_title()
+        if title:
+            photos = self.metadata.movie_roles(title["unique_ids"])
+            actors: dict[str, set[str]] = {}
+            for actor, url in photos:
+                actors.setdefault(url, set()).add(fold(actor))
+            people: dict[str, list[int]] = {}
+            for person_id, name in self.database.media_people(title["media_id"]):
+                people.setdefault(fold(name), []).append(person_id)
+            wanted: dict[int, list[str]] = {}
+            for actor, url in photos:
+                # One picture of two actors, or two people of one name: whose face it is stays open.
+                if len(actors[url]) == 1 and len(people.get(fold(actor), ())) == 1:
+                    wanted.setdefault(people[fold(actor)][0], []).append(url)
+            for person_id, urls in wanted.items():
+                self.database.enqueue_role_photos(title["media_id"], person_id, list(dict.fromkeys(urls)))
+            if wanted or not photos:  # photos but nobody of the cast (only part of it known yet): asked again later
+                self.database.finish_role_title(title["title"])
+            return
+        photo = self.database.claim_role_photo()
+        if not photo:
+            return
+        model = f"{self.recognizer.model_id}:{self.recognizer.model_version}"
+        image = self._download_limited(photo["source"])
+        with self._cpu:
+            face, _quality, view = self._select_reference_face(image)
+            vector = self.recognizer.embed(self.recognizer.align(view, face)) if face is not None else None
+        if vector is not None:
+            rec = self.settings.recognition
+            other = match_embedding(
+                vector,
+                self.database.gallery_for_media(photo["media_id"], self.recognizer.model_id, self.recognizer.model_version),
+                rec.fast_match_threshold, rec.match_margin)
+            if other.accepted and other.person["person_id"] != photo["person_id"]:
+                vector = None  # plainly another actor of this title: filed under the wrong name
+        self.database.finish_role_photo(photo, vector, model)
+
     def _download_batches(self, urls, remaining, failures):
         """Yield (url, image) in order, downloading as many images at once as
         faces are still needed. Downloads wait on the network, so running
@@ -288,6 +330,8 @@ class GalleryBuilder:
                         if not location:
                             raise RuntimeError("reference image redirect has no location")
                         url = str(response.url.join(location))
+                        if url.startswith("http://"):  # TVmaze's own, now and then: the same photo
+                            url = "https://" + url.removeprefix("http://")  # is there over HTTPS
                         continue
                     response.raise_for_status()
                     if not response.headers.get("content-type", "").startswith("image/"):

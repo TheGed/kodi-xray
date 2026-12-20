@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -95,6 +95,9 @@ class FrameMetadata(XRayRequest):
     # engine-v28: the video's display aspect, for a 1920x1080 frame from the Android Surface
     # helper, whose PixelCopy stretches the picture to fill it. A value out of range is ignored.
     display_aspect: float | None = None
+    # engine-v30: the "bgra" picture came as PNG strips, top to bottom, of these sizes in bytes
+    # (a TV on Wi-Fi sends 1.8 MB instead of 8.3). Same pixels, no loss.
+    packed: list[Annotated[int, Field(ge=1)]] | None = Field(default=None, min_length=1, max_length=16)
 
     @field_validator("display_aspect", mode="before")
     @classmethod

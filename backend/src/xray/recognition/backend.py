@@ -39,6 +39,10 @@ class FaceRecognitionBackend(ABC):
     @abstractmethod
     def embed(self, aligned_face: np.ndarray) -> np.ndarray: ...
 
+    def embed_measured(self, aligned_face: np.ndarray) -> tuple[np.ndarray, float]:
+        """The vector, and how clear a face the model saw (its length before normalising)."""
+        return self.embed(aligned_face), float("inf")
+
     def background(self):
         """Face work nobody waits for; a backend may run it with less CPU."""
         return nullcontext()
@@ -163,6 +167,8 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
             import cv2
 
             self._cv2 = cv2
+            # OpenCV 5.1 warns about its own default target each time a face model is loaded.
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
             self._set_threads()  # the press threads from the start, for every OpenCV call
             self._detector = cv2.FaceDetectorYN.create(
                 str(detector_path),
@@ -226,6 +232,9 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
             return self._recognizer.alignCrop(image, face.raw)
 
     def embed(self, aligned_face: np.ndarray) -> np.ndarray:
+        return self.embed_measured(aligned_face)[0]
+
+    def embed_measured(self, aligned_face: np.ndarray) -> tuple[np.ndarray, float]:
         if not self.ready:
             raise RuntimeError("recognition model unavailable")
         with self._lock:
@@ -235,7 +244,7 @@ class OpenCvSFaceBackend(FaceRecognitionBackend):
         norm = float(np.linalg.norm(vector))
         if norm <= 1e-12:
             raise RuntimeError("recognizer produced a zero embedding")
-        return vector / norm
+        return vector / norm, norm
 
 
 def load_bgr(path: Path) -> np.ndarray:
@@ -255,6 +264,37 @@ def decode_bgr(data: bytes) -> np.ndarray:
     if image is None or image.size == 0:
         raise ValueError("uploaded frame is not a decodable PNG or JPEG image")
     return image
+
+
+def unpack_frame(data: bytes | memoryview, sizes: list[int], width: int | None, height: int | None,
+                 max_bytes: int) -> bytes:
+    """engine-v30: the BGRA frame a TV sent as PNG strips, pixel for pixel. Each strip's own
+    header is checked before it is decoded, so a small upload can never claim a huge picture;
+    the whole frame has the limit an unpacked one has."""
+    import cv2
+
+    if not width or not height or sum(sizes) != len(data):
+        raise ValueError("packed frame size does not match its strips")
+    if width * height * 4 > max_bytes:
+        raise ValueError("packed frame is too large")
+    view, start, top = memoryview(data), 0, 0
+    frame = np.empty((height, width, 4), dtype=np.uint8)
+    for size in sizes:
+        strip = view[start:start + size]
+        start += size
+        if size < 33 or bytes(strip[:8]) != b"\x89PNG\r\n\x1a\n" or bytes(strip[12:16]) != b"IHDR":
+            raise ValueError("packed frame is not made of PNG strips")
+        strip_width, rows = int.from_bytes(strip[16:20], "big"), int.from_bytes(strip[20:24], "big")
+        if strip_width != width or not 0 < rows <= height - top:
+            raise ValueError("packed frame strips do not match width and height")
+        image = cv2.imdecode(np.frombuffer(strip, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None or image.shape != (rows, width, 3):
+            raise ValueError("packed frame strip is not a decodable PNG image")
+        cv2.cvtColor(image, cv2.COLOR_BGR2BGRA, dst=frame[top:top + rows])
+        top += rows
+    if top != height:
+        raise ValueError("packed frame strips do not match width and height")
+    return frame.tobytes()
 
 
 SURFACE_SIZE = (1920, 1080)

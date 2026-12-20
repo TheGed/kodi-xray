@@ -1,11 +1,14 @@
 # CMake options of the slim OpenCV wheel, one per line (deps.yml joins them into CMAKE_ARGS).
 # Modules: core, imgproc, imgcodecs, dnn and objdetect (FaceDetectorYN, FaceRecognizerSF),
-# with calib3d, features2d and flann that objdetect needs. Everything else is off.
+# with geometry, features and flann that objdetect needs. Everything else is off.
 -DPYTHON3_LIMITED_API=ON
+-DBUILD_opencv_calib=OFF
 -DBUILD_opencv_gapi=OFF
 -DBUILD_opencv_highgui=OFF
 -DBUILD_opencv_ml=OFF
 -DBUILD_opencv_photo=OFF
+-DBUILD_opencv_ptcloud=OFF
+-DBUILD_opencv_stereo=OFF
 -DBUILD_opencv_stitching=OFF
 -DBUILD_opencv_video=OFF
 -DBUILD_opencv_videoio=OFF
@@ -32,9 +35,10 @@
 -DBUILD_PNG=ON
 -DBUILD_WEBP=ON
 -DBUILD_ZLIB=ON
-# No LAPACK/OpenBLAS, OpenCL, Eigen or tracing. IPP keeps its default (on for x86, as in the
-# stock wheels): OpenCV
-# uses it for resizing and colour conversion, so results stay the same.
+# No LAPACK/OpenBLAS, OpenCL, Eigen or tracing. No Intel IPP either: with OpenCV 5.1 every
+# operation the engine uses gives the same pixels in the same time without it (measured on
+# Windows and Debian, 20 December 2026), and it is about 20 MB of the installed engine.
+-DWITH_IPP=OFF
 -DWITH_LAPACK=OFF
 -DWITH_OPENCL=OFF
 -DWITH_EIGEN=OFF
@@ -45,6 +49,9 @@
 -DWITH_VA=OFF
 -DWITH_VA_INTEL=OFF
 -DWITH_1394=OFF
+# The models are ONNX: no TFLite reader (FlatBuffers); and X-Ray draws no text (HarfBuzz).
+-DWITH_FLATBUFFERS=OFF
+-DWITH_HARFBUZZ=OFF
 -DWITH_PROTOBUF=ON
 -DBUILD_PROTOBUF=ON
 -DOPENCV_GENERATE_PKGCONFIG=OFF

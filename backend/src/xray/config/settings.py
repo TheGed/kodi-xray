@@ -75,6 +75,15 @@ class RecognitionSettings(BaseModel):
     # card in 0.24-0.30; the four known wrong ones (Eman Esfandi, a hand) sat there.
     possible_floor: float = Field(0.27, ge=-1, le=1)
     possible_margin: float = Field(0.08, ge=0, le=2)
+    # Engine 30: the length of SFace's vector before normalising tells a clear face from a hand, a
+    # microphone or a back of a head. Below this no "possible" name is offered and no role photo is
+    # compared. Measured for this model only: of 122 boxes with no face 110 were below, of 201 faces 11.
+    clear_face: float = Field(6.5, ge=0)
+    # Engine 30: a name that only a role photo gives needs a little of the actor in it (their own
+    # photos), or a role photo that fits this well by itself (a mask, Gollum). On 1,469 frames of
+    # eight films: 104 right names and no wrong one, against 109 and 39 with one pool of photos.
+    role_support: float = Field(0.15, ge=-1, le=1)
+    role_alone: float = Field(0.475, ge=-1, le=1)
     # Screen mode: faces the detector is less sure of (rotated, lying down) are
     # kept from this score, but only shown when the match is accepted.
     weak_detector_threshold: float = Field(0.30, ge=0, le=1)

@@ -10,7 +10,7 @@ WORKDIR /opt/xray
 COPY pyproject.toml README.md LICENSE ./
 COPY infra/docker/xray.yaml /etc/xray/xray.yaml
 COPY backend/src/xray ./backend/src/xray
-# OpenCV and PyAV: the engine's slim wheels (deps-v1 release, infra/deps), pinned by sha256.
+# OpenCV and PyAV: the engine's slim wheels (deps-v2 release, infra/deps), pinned by sha256.
 COPY infra/deps/install_wheels.py infra/deps/wheels.txt ./infra/deps/
 RUN python -I infra/deps/install_wheels.py && pip install . && rm -rf infra && useradd --system --uid 10001 --home /var/lib/xray xray \
     && install -d -o xray -g xray -m 0750 /var/lib/xray

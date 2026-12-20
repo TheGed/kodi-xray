@@ -16,7 +16,7 @@ import xbmcgui
 import xbmcvfs
 
 from . import server_profiles
-from . import diagnostics, external_engine, space, surface
+from . import diagnostics, external_engine, frame_pack, space, surface
 from .automatic import Preference
 from .connection import Checks
 from .api import RAW_FRAME, ApiError, FrameImage, XRayApi, close_all
@@ -49,6 +49,7 @@ HOME = xbmcgui.Window(10000)
 ENGINE = Engine()
 FILES = FileServer()  # Video file, including on demand for Automatic
 VIDEO_FILE_ENGINE = 13  # the first engine that reads the frame from the video file (/api/v1/xray/video)
+PACKED_FRAME_ENGINE = 30  # the first engine that takes the frame as PNG strips (frame_pack)
 RAW_FRAME_ENGINE = 29  # the first engine that takes the frame's own bytes (api.RAW_FRAME)
 CAST_TIMEOUT = 3.0  # All cast loads in the panel's key callback: a slow server must not hold it long
 INFO_TIMEOUT = 6.0  # the Info screen waits for TMDb (first look at a person) in the same callback
@@ -2102,7 +2103,10 @@ class Controller:
         if not xbmc.getCondVisibility("Player.Paused"):
             self._suppress_pause = True
             play_pause(False)
-            MONITOR.waitForAbort(0.15)  # let the paused frame settle
+            # Let the paused frame settle. Measured on CB1 (20 Dec 2026): 0.15 s after the request the
+            # picture was still the frame before in 3 of 6 pauses. _capture_clean's one more frame (the
+            # seekbar that opens with the pause) makes it exact: don't merge the two waits.
+            MONITOR.waitForAbort(0.15)
         if self.generation != generation or stopping():
             return  # Back, seek or shutdown can arrive while the pause settles
         if not screen:
@@ -2438,7 +2442,7 @@ class Controller:
             "client_id": self.client_id,
             "media": media,
             "playback": {"position": position or 0.0},
-            "image": FrameImage(image),
+            "image": FrameImage(image, frame_pack.pack),
             "pixel_format": "bgra",
             "width": width,
             "height": height,
@@ -2599,6 +2603,15 @@ class Controller:
             version = external_engine.snapshot(self.addon.getSetting("backend_url")).get("version")
         return (version or 0) >= RAW_FRAME_ENGINE
 
+    def _long_way(self):
+        """An External engine from a TV or box, usually on Wi-Fi (Android). Elsewhere the way is
+        short (Internal engine) or fast (wired), and packing the frame would cost more."""
+        return self.engine_mode() != "internal" and xbmc.getCondVisibility("System.Platform.Android")
+
+    def _packed_frames(self):
+        return (self._long_way() and (external_engine.snapshot(self.addon.getSetting("backend_url")).get("version") or 0)
+                >= PACKED_FRAME_ENGINE)
+
     def _spawn(self, kind, generation, path, payload):
         settings = self.settings()
         owner = self._request_owner()
@@ -2631,6 +2644,7 @@ class Controller:
         attempt = self._attempt_for_send(generation, path, payload) if kind == "xray" else None
         # Engines before 29 take the frame only as Base64 in JSON: they keep that path.
         sent_to = RAW_FRAME if path == "/api/v1/xray/frame" and self._raw_frames() else path
+        options = {"packed": True} if sent_to == RAW_FRAME and self._packed_frames() else {}
 
         request_times = {"roundtrip": 0.0, "portraits": 0.0} if kind == "xray" and self._current_timing() else None
         stages = (request_times,) if request_times is not None else ()
@@ -2652,7 +2666,7 @@ class Controller:
                 api = XRayApi(settings["backend_url"], settings["api_token"], timeout)
                 request_started = time.monotonic()
                 try:
-                    result = api.get(path) if payload is None else api.post(sent_to, payload)
+                    result = api.get(path) if payload is None else api.post(sent_to, payload, **options)
                 finally:
                     if request_times is not None:
                         request_times["roundtrip"] = time.monotonic() - request_started
@@ -2690,6 +2704,8 @@ class Controller:
                         if state is not None and state.get("id") == payload["progress_id"]:
                             state.pop("portrait_faces", None)
                 self.results.put((kind, generation, result, None, owner, *stages))
+                if kind == "session" and self._long_way():
+                    frame_pack.warm()  # loading Pillow is not left to the first press
             except Exception as exc:
                 if attempt is not None:
                     self._log_attempt(attempt, None, exc)

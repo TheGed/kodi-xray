@@ -78,7 +78,8 @@ SKIP_NONREF_BEFORE_SEC = 0.25
 # MPEG-TS has no index: FFmpeg's seek there finds a packet stamped before the position, but the
 # picture decodable from it can come after the position (2026-12-17 desk test: most TS positions
 # failed). Each retry still decodes forward to the exact frame; after the last one it is refused.
-SEEK_BACK_OFF_SEC = (1.0, 2.0, 4.0)  # bounded: each retry decodes forward again (CB1: 4K HEVC in software)
+# Engine 30: 8 and 12 s more, for videos with a keyframe only every 5 or 10 s.
+SEEK_BACK_OFF_SEC = (1.0, 2.0, 4.0, 8.0, 12.0)  # bounded: each retry decodes forward again (CB1: 4K HEVC in software)
 # Engine 28: a container start further than this from the video's own start is not trusted as
 # Kodi's time origin (see `_origin`).
 ORIGIN_MAX_SHIFT_SEC = 10.0
