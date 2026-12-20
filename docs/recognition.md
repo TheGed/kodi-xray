@@ -47,5 +47,14 @@ The engine can supplement TMDb credits with TVmaze and Kodi cast data. TVmaze
 can provide the show's main cast and episode guests. Its data is used under the
 [TVmaze CC BY-SA terms](https://www.tvmaze.com/api).
 
+Engine 30 adds photos of characters as they appear in the movie or show. It gets
+movie photos from TheTVDB and TV show photos from TVmaze. Each character photo
+is used only for that movie or show and never becomes a general reference photo
+for the actor. The engine compares the actors' own photos first. A character
+photo can produce only a sure match, never a "Possible" match. The engine asks
+TheTVDB only about the movie you're playing, using its IMDb or TMDb ID. It
+caches the response on your own device or server. Metadata provided by
+[TheTVDB](https://thetvdb.com/).
+
 Engine 15 fetches reference photos for up to four people at once. The gallery
 worker processes faces one at a time and rests between pieces of face work.
