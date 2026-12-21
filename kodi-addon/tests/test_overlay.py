@@ -49,11 +49,7 @@ class Control:
         self.visible = condition
 
     def setLabel(self, text, font=None, textColor=None, *_):
-        self.text = text
-        self.font = font or self.font
-        if textColor:
-            self.color = textColor
-            self.colors.append(textColor)
+        self.text = text  # Kodi's ControlLabel ignores the font and the colour here
 
 
 class Label(Control):
@@ -3012,9 +3008,13 @@ def test_style_key_puts_the_panel_where_it_hides_least(overlay):
 
 def test_a_problem_keeps_the_header_and_crew(overlay):
     window = dock(overlay)
-    before = list(window.window.controls)
+    status = window._status
+    before = [c for c in window.window.controls if c is not status]
     window.show_problem(*SURFACE)
     assert all(c in window.window.controls for c in before)
+    # Kodi cannot recolour a label: the status line is a new one in the warning colour, once.
+    assert status not in window.window.controls and window.window.controls.count(window._status) == 1
+    assert window._status.color == window.BOTTOM["possible"]
 
 
 def test_late_updates_after_close_do_nothing(overlay):
@@ -3270,3 +3270,172 @@ def test_late_episode_cast_reloads_only_after_back(overlay):
         w._open_cast()
         assert len(w.cast) == 4 and w.cast_info["scope"] == "episode"
     assert len(calls) == 2
+
+
+# -- the Photos tab of X-Ray Info (engine 31) ------------------------------------
+
+def _photo(kind, n, title=None, used=True, site="TMDb"):
+    return {"kind": kind, "url": "https://photos.example/{}{}.jpg".format(kind, n), "site": site, "title": title,
+            "roles": ["Joker"] if title else [], "used": used}
+
+
+def _photos_window(overlay, photos, **settings):
+    w = overlay.OverlayWindow()
+    w.configure(RESULT, None, dict({"panel_style": "bottom", "show_portrait": True, "info_first": True, "key_name": "F4",
+                                    "info_open": ("Open in POV", True)}, **settings))
+    data = {"id": "tmdb:1", "name": "Heath Ledger", "known_for": []}
+    if photos is not None:
+        data["photos"] = photos
+    w.info_loader = lambda *_: data
+    w._open_info({"id": "tmdb:1", "item": {"name": "Heath Ledger", "role": "Joker", "image": None}})
+    return w
+
+
+def _texts(w):
+    return [c.text for c in visible_controls(w) if c.text]
+
+
+def _pictures(w):
+    return [c.source for c in visible_controls(w) if c.source and c.source.startswith("https://photos")]
+
+
+def test_info_opens_on_info_and_the_key_or_the_tab_shows_the_photos(overlay):
+    photos = [_photo("character", 0, "The Dark Knight", site="TheTVDB"), _photo("actor", 0), _photo("actor", 1)]
+    w = _photos_window(overlay, photos)
+    assert "Known For" in _texts(w) and not _pictures(w)  # never the photos first
+    assert w.selectables[w.selected]["kind"] == "open"
+    w._move(0, -1)
+    assert w.selectables[w.selected]["kind"] == "tab"
+    w._move(1, 0)
+    w._activate()
+    texts = _texts(w)
+    assert "Known For" not in texts and {"Actor Photos", "Character Photos", "TheTVDB", "Knight"} <= set(texts)
+    assert _pictures(w) == [p["url"] for p in photos[1:] + photos[:1]]  # the actor's own row first
+    assert w.selectables[w.selected]["item"] == ("actor", 0)
+    colours = {c.text: c.color for c in visible_controls(w) if c.text in ("Info", "Photos")}
+    assert colours == {"Info": w.BOTTOM["secondary"], "Photos": w.BOTTOM["primary"]}
+    w._tab_key(0)
+    assert "Known For" in _texts(w) and w._tab_key(1) and "Actor Photos" in _texts(w)
+    w._on_action(10)
+    assert w.view == "strip"
+
+
+@pytest.mark.parametrize("photos,settings", [(None, {}), ([], {"show_portrait": False})])
+def test_no_photos_tab_for_an_older_engine_or_with_photos_off(overlay, photos, settings):
+    w = _photos_window(overlay, photos, **settings)
+    assert not any(e["kind"] == "tab" for e in w.selectables) and w._tab_key(1) is False
+    assert "Info" in _texts(w) and "Photos" not in _texts(w)
+
+
+def test_a_person_without_photos_says_so(overlay):
+    w = _photos_window(overlay, [])
+    w._tab_key(1)
+    assert "No Photos Saved for Heath Ledger" in _texts(w) and "Actor Photos" not in _texts(w)
+    assert w.selectables[w.selected]["id"] == "photos"
+    for step in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        w._move(*step)
+
+
+def test_a_long_row_scrolls_and_an_enlarged_photo_goes_through_them_all(overlay):
+    photos = [_photo("actor", n) for n in range(8)] + [_photo("character", 0, "The Dark Knight", used=False)]
+    w = _photos_window(overlay, photos)
+    w._tab_key(1)
+    for _ in range(9):
+        w._move(1, 0)
+    assert w.selectables[w.selected]["item"] == ("actor", 7) and len(_pictures(w)) == 7
+    assert any(text.strip() == "\u2039 3\u20138 of 8" for text in _texts(w))
+    w._activate()
+    assert _pictures(w) == [photos[7]["url"]] and "Actor Photo \u00b7 TMDb" in _texts(w)
+    w._move(1, 0)
+    assert _pictures(w) == [photos[8]["url"]] and "Character Photo \u00b7 TMDb" in _texts(w)
+    assert any("no clear face of" in text for text in _texts(w))
+    w._move(1, 0)  # the last one: stays
+    assert _pictures(w) == [photos[8]["url"]]
+    w._on_action(10)  # Back: the rows, on the photo that was large
+    assert w.view == "info" and w.selectables[w.selected]["item"] == ("character", 0)
+    w._move(0, -1)
+    assert w.selectables[w.selected]["item"] == ("actor", 2)  # right above it
+    for _ in range(4):
+        w._move(-1, 0)
+    assert w.selectables[w.selected]["item"] == ("actor", 0) and w._info["starts"]["actor"] == 0
+
+
+@pytest.mark.parametrize("title", ["Law & Order: Special Victims Unit", "It", "The Lord of the Rings: The Fellowship of the Ring"])
+def test_photo_tiles_keep_their_texts_inside(overlay, title):
+    w = _photos_window(overlay, [_photo("character", n, title, used=n % 2 == 0, site="TheTVDB") for n in range(4)])
+    w._tab_key(1)
+    tiles = [e for e in w.selectables if e["kind"] == "photo"]
+    labels = [c for c in visible_controls(w) if c.text and c.y >= 596]
+    assert len(tiles) == 4 and labels
+    for c in labels:
+        tile = next(e for e in tiles if e["x"] <= c.x and c.x + c.w <= e["x"] + e["w"])
+        assert tile["y"] <= c.y and c.y + c.h <= tile["y"] + tile["h"]
+        assert w._text_width(c.text, c.font) <= c.w
+
+
+def _long_bio(w):
+    w._info["data"]["biography"] = "He played many parts in many films and series. " * 40
+    w._redraw_info()
+    return [e["kind"] for e in w.selectables]
+
+
+def test_arrows_reach_the_tabs_past_a_long_biography_and_come_back(overlay):
+    """Neon, 21 Dec 2026: Up from Open went sideways to the biography, which kept Up for itself."""
+    w = _photos_window(overlay, [_photo("actor", 0), _photo("character", 0, "The Dark Knight")])
+    assert "bio" in _long_bio(w)
+    kind = lambda: (w.selectables[w.selected]["kind"], w.selectables[w.selected]["id"])
+    w._select(next(i for i, e in enumerate(w.selectables) if e["kind"] == "open"))
+    w._move(0, -1)
+    assert kind() == ("tab", "info")
+    w._move(0, 1)
+    assert kind()[0] == "open"
+    w._move(1, 0)
+    assert kind()[0] == "bio"
+    w._move(0, 1)
+    assert w._info["bio_pos"] and kind()[0] == "bio"
+    w._move(0, -1)
+    assert not w._info["bio_pos"] and kind()[0] == "bio"  # reads back first
+    w._move(0, -1)
+    assert kind() == ("tab", "info")
+    w._move(1, 0)
+    w._activate()
+    assert w._bio_hint is None and w._bio_labels == []  # gone with the biography
+    w._select(next(i for i, e in enumerate(w.selectables) if e["kind"] == "photo"))
+    w._move(0, -1)
+    assert kind() == ("tab", "photos")  # the open tab, not the nearest
+
+
+def test_the_focused_photo_is_kept_over_a_tab_change(overlay):
+    w = _photos_window(overlay, [_photo("actor", n) for n in range(4)])
+    w._tab_key(1)
+    w._move(1, 0)
+    w._move(1, 0)
+    w._tab_key(0)
+    w._tab_key(1)
+    assert w.selectables[w.selected]["item"] == ("actor", 2)
+
+
+def test_photos_that_changed_or_were_turned_off_never_break_the_card(overlay):
+    w = _photos_window(overlay, [_photo("actor", n) for n in range(4)])
+    w._info.update(tab="photos", zoom=("actor", 3), starts={})
+    w._redraw_info()
+    w._move(-1, 0)
+    assert w._info["zoom"] == ("actor", 2)
+    del w._info["data"]["photos"][1:]
+    w._redraw_info()
+    assert w._info["zoom"] is None and w.selectables[w.selected]["item"] == ("actor", 0)
+    w._activate()
+    w.settings["show_portrait"] = False
+    w._redraw_info()
+    assert w._info["zoom"] is None and "Known For" in _texts(w) and not _pictures(w)
+    w._on_action(10)
+    assert w.view == "strip"
+
+
+def test_a_very_long_name_leaves_room_for_the_count_and_the_note(overlay):
+    w = _photos_window(overlay, [_photo("actor", n) for n in range(9)])
+    w._info["data"]["name"] = "Maximiliana Alexandrina Featherstonehaugh Montgomery-Cholmondeley of Somewhere"
+    w._tab_key(1)
+    row = sorted((c for c in visible_controls(w) if c.text and c.y == 308), key=lambda c: c.x)
+    assert [c.text.strip()[:12] for c in row][::3] == ["Actor Photos", "Used in Ever"]
+    assert all(a.x + a.w <= b.x for a, b in zip(row, row[1:]))

@@ -58,19 +58,15 @@ def changelog_sections(text):
 
 def _kodi_text(lines):
     """Markdown to Kodi's text viewer: bullets joined into one line each, bold and italic tags."""
-    items, out = [], []
+    items = []
     for line in lines:
         if line.startswith("- "):
-            items.append(line[2:].strip())
-        elif line.strip() and items:
+            items.append(u"\u2022 " + line[2:].strip())
+        elif line.strip() and items:  # the rest of a bullet or of the opening paragraph
             items[-1] += " " + line.strip()
         elif line.strip():
-            items.append(None)
-            out.append(line.strip())
-    text, plain = [], iter(out)
-    for item in items:
-        text.append(u"\u2022 " + item if item is not None else next(plain))
-    joined = "\n".join(text)
+            items.append(line.strip())
+    joined = "\n".join(items)
     joined = re.sub(r"\*\*(.+?)\*\*", r"[B]\1[/B]", joined)
     joined = re.sub(r"(?<![\w*])\*(?!\s)(.+?)\*(?!\w)", r"[I]\1[/I]", joined)
     return joined.replace("`", "")

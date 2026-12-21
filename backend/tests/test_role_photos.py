@@ -324,6 +324,8 @@ def test_a_picture_of_another_actor_of_the_title_is_not_kept(db):
     db.enqueue_role_title(movie)
     assert run(worker(db, [("Mark Ivanir", STILL)])) == 2
     assert db.role_gallery(movie, "m", "1") == []
+    # Nor listed among this person's photos, nor read again.
+    assert [photo["kind"] for photo in db.person_photos("tmdb:2", "Mark Ivanir")] == ["actor"] and not db.role_work()
 
 
 def test_a_failed_picture_or_lookup_waits_before_it_is_tried_again(db, monkeypatch):
@@ -486,3 +488,45 @@ def test_possible_needs_a_clear_face_and_a_sure_match_does_not(db, tmp_path):
     assert press(db, tmp_path, Press(look(0.33, 0.0))) == [("Heath Ledger", False)]
     assert press(db, tmp_path, Press(look(0.33, 0.0), clearness=6.4)) == []
     assert press(db, tmp_path, Press(look(0.9, 0.0), clearness=4.0)) == [("Heath Ledger", True)]
+
+
+# --- the photos of one person, as the add-on lists them (engine 31) -----------
+
+
+def test_a_persons_photos_are_listed_with_their_site_kind_and_title(db):
+    movie = db.upsert_media("a", "x", 0.0, MOVIE)
+    show = {"media_type": "episode", "title": "Pilot", "show": "Roar", "show_unique_ids": {"tvmaze": "7"}}
+    ledger = actor(db, movie, 1810, "Heath Ledger", OWN, OWN, role="Joker")
+    role_photo(db, movie, ledger)
+    episode = db.upsert_media("b", "x", 0.0, show)
+    db.set_roles(episode, ledger, ["Conor"])
+    role_photo(db, episode, ledger, vector=None, url="https://static.tvmaze.com/conor.jpg")  # no face in it
+    db.enqueue_role_photos(movie, ledger, ["https://artworks.thetvdb.com/waiting.jpg"])  # not read yet
+
+    photos = db.person_photos("tmdb:1810")
+    assert [(p["kind"], p["site"], p.get("title"), p.get("roles"), p["used"]) for p in photos] == [
+        ("actor", "TMDb", None, None, True), ("actor", "TMDb", None, None, True),
+        ("character", "TVmaze", "Roar", ["Conor"], False),  # the title opened last first
+        ("character", "TheTVDB", "The Dark Knight", ["Joker"], True)]
+    assert photos[0]["url"] == "https://image.tmdb.org/t/p/w300/1810-0.jpg" and photos[3]["url"] == STILL
+
+
+def test_a_photo_on_the_owners_network_is_never_listed(db):
+    movie = db.upsert_media("a", "x", 0.0, MOVIE)
+    person = actor(db, movie, 1, "Actor", OWN)
+    for source in ("smb://user:pass@nas/actor.jpg", "https://cdn.example/a.jpg?key=secret",
+                   "image://https%3a%2f%2fwww.fanart.example%2fa.jpg/"):
+        db.add_embedding(person, OWN, "m", "1", source, 1.0)
+    assert [(p["url"], p["site"]) for p in db.person_photos("tmdb:1")][1:] == [
+        ("https://www.fanart.example/a.jpg", "fanart.example")]
+
+
+def test_photos_belong_to_one_person_by_id_and_by_an_unshared_name(db):
+    movie = db.upsert_media("a", "x", 0.0, MOVIE)
+    actor(db, movie, 1, "Chris Evans", OWN)
+    assert len(db.person_photos(None, "chris evans")) == 1
+    assert db.person_photos("tmdb:99", "Chris Evans") is None  # another person's id: never by name
+    actor(db, movie, 2, "Chris Evans")
+    assert db.person_photos(None, "Chris Evans") is None
+    assert db.person_photos("tmdb:2") == []  # in the cast, nothing saved
+    assert db.person_photos(None, None) is None

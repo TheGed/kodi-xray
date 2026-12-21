@@ -339,21 +339,22 @@ class OverlayWindow:
         return control, state
 
     def _label_control(self, x, y, w, h, text, font, color, align):
-        key = ("label", x, y, h, align)
+        # Kodi's ControlLabel.setLabel changes the text only (it ignores the font and the colour).
+        key = ("label", x, y, h, align, font, color)
         taken = self._take(key, (x, y, w, h))
         if taken is not None:
             control, state = taken
             try:
-                if (state["text"], state["font"], state["color"]) != (text, font, color):
-                    control.setLabel(text, font, color)
+                if state["text"] != text:
+                    control.setLabel(text)
                 if state["w"] != w:
                     control.setWidth(w)
             except (AttributeError, RuntimeError, TypeError):
                 pass
-            self._keep(key, control, {"text": text, "font": font, "color": color, "w": w})
+            self._keep(key, control, {"text": text, "w": w})
             return control
         control = xbmcgui.ControlLabel(x, y, w, h, text, font=font, textColor=color, alignment=align)
-        self._keep(key, control, {"text": text, "font": font, "color": color, "w": w})
+        self._keep(key, control, {"text": text, "w": w})
         return self._add(control)
 
     _moved = None  # (backdrop, old place, new place): resized in place by _commit
@@ -699,9 +700,9 @@ class OverlayWindow:
         if control is None or getattr(self, attr, None) == (text, font, color):
             return
         setattr(self, attr, (text, font, color))
-        self._restate(control, text=text, font=font, color=color)
+        self._restate(control, text=text)
         try:
-            control.setLabel(text, font, color)
+            control.setLabel(text)
         except (AttributeError, RuntimeError, TypeError):
             pass
 
@@ -774,8 +775,12 @@ class OverlayWindow:
         state["error"] = message
         b = self.BOTTOM
         head, font, lines, advice_font = self._problem_layout(message, advice)
-        self._set_label(self._status, head, font, b["possible"], "_status_state")
-        body = self._body
+        body, label = self._body, self._helpers(0)[2]
+        old = self._status  # another font and colour: a new label, the old one goes once it is there
+        for entries in (self._keyed or {}).values():
+            entries[:] = [entry for entry in entries if entry[0] is not old]
+        self._status = label(body["x"], body["y"], body["w"], 36, head, font, b["possible"], exact=True)
+        self._status_state = (head, font, b["possible"])
         if lines and body["advice"] < 36:  # the advice right below: the status line a little shorter
             try:
                 self._status.setHeight(max(1, int(round(body["advice"] * self._size[1] / 1080.0))))
@@ -799,13 +804,15 @@ class OverlayWindow:
                 back.setWidth(width)
             except (AttributeError, RuntimeError):
                 pass
-        label = self._helpers(0)[2]
         top = body["y"] + body["advice"]
         step = self._advice_step(len(lines))
         for i, line in enumerate(lines):
             self._advice.append(label(body["x"], top + i * step, body["w"], step, line, advice_font,
                                       b["secondary"], exact=True))
         self._commit()
+        if old in self.dynamic_controls:
+            self.dynamic_controls.remove(old)
+            self._remove([old])
         return True
 
     ADVICE_STEPS = (26,)               # the tightest advice line (font10 needs 23 px)
@@ -3219,13 +3226,35 @@ class OverlayWindow:
         # Header: the All Cast pattern, Play on the right
         top = y0 + 20
         label(left, top, 108, 36, "X-RAY", "font30_title", b["primary"], exact=True)
-        tab_x = self._key_hints(label, block, [(self._back_key(), "Return to X-Ray", False)], left + 112, top) + 24
-        w = max(96, int(self._text_width("Info", self.B_SCORE)) + 32)
-        block(tab_x, top, w, 36, b["crew"])
-        label(tab_x, top, w, 36, "Info", self.B_SCORE, b["primary"], self.CENTER, exact=True)
+        self._bio_labels, self._bio_hint = [], None
+        tabs = self._info_tabs()
+        on_photos = bool(tabs) and info.get("tab") == "photos"
+        info.setdefault("starts", {})
+        zoom = info.get("zoom")
+        if zoom and not (on_photos and zoom[1] < len(self._photos(zoom[0]))):
+            info["zoom"] = None
+        back = "All Photos" if on_photos and info.get("zoom") else "Return to X-Ray"
+        tab_x, tab_boxes = self._key_hints(label, block, [(self._back_key(), back, False)], left + 112, top) + 24, []
+        for which, text in tabs:  # as All Cast's two lists
+            w = self._box_width(len(tab_boxes), text)
+            tab_boxes.append((which, tab_x, w, which == ("photos" if on_photos else "info"), text))
+            tab_x += w + 8
+        if not tabs:
+            w = max(96, int(self._text_width("Info", self.B_SCORE)) + 32)
+            block(tab_x, top, w, 36, b["crew"])
+            label(tab_x, top, w, 36, "Info", self.B_SCORE, b["primary"], self.CENTER, exact=True)
         play = [(self._play_key() or "Play", "Play", True)]
+        if on_photos and self._photos():
+            play.insert(0, ("Left/Right", "Browse", False) if info.get("zoom") else ("OK", "Enlarge", False))
         self._key_hints(label, block, play, right - self._pairs_width(play), top)
         block(left, y0 + 68, right - left, 1, b["rule"])
+        if on_photos:
+            self._draw_photos(X, Y, label, block, selectable)
+            self._draw_tabs(label, block, selectable, tab_boxes, top - 12)
+            at = info.get("zoom") or info.get("at")  # nowhere yet: the first photo, without any this tab
+            finish(next((i for i, e in enumerate(self.selectables) if at and e.get("item") == at),
+                        0 if self._photos() else 1))
+            return
         # Identity: photo, name, role in this title, dates
         px, py, pw, ph = self.I_PHOTO
         self._portrait(X, Y, block, px, py, pw, ph, item.get("image") or data.get("image"))
@@ -3323,8 +3352,155 @@ class OverlayWindow:
             label(text_x, y + 4, text_w, 30, sub, "font10", b["secondary"], self.CENTER, exact=True)
         if scrolls:  # after Open and the titles, so it is never the first focus
             selectable("bio", 0, 1, *self.I_BIO_FOCUS, base=False)
+        self._draw_tabs(label, block, selectable, tab_boxes, top - 12)
         if len(self.selectables) > selectables_before:
             finish(min(focus, len(self.selectables) - 1))
+
+    # -- the Photos tab: every photo saved for this person (engine 31; owner, 2026-12-21). It is never
+    # what opens first. The actor's own photos and the characters' stay in two rows: a character's
+    # photo is not a photo of the actor, and counts only in the title it belongs to.
+    P_BIG = (304, 456)
+    P_KINDS = (("actor", "Actor Photos", "Used in Every Title", "No Actor Photos Saved"),
+               ("character", "Character Photos", "Used Only in the Title Shown", "No Character Photos Saved"))
+    # tiles in a row, their step and size, the heading's top; a character's tile is Known For's
+    P_ROWS = {"actor": (6, 194, 182, 200, 308), "character": (4, I_TILE_STEP, I_TILE_W, I_TILE_H, 560)}
+
+    def _info_tabs(self):
+        """Two tabs when the engine tells the person's photos (nobody's photos: in no cast)."""
+        known = ((self._info or {}).get("data") or {}).get("photos") is not None
+        return [("info", "Info"), ("photos", "Photos")] if known and self.settings.get("show_portrait") else []
+
+    def _photos(self, kind=None):
+        photos = ((self._info or {}).get("data") or {}).get("photos") or []
+        return [photo for wanted, *_ in self.P_KINDS if kind in (None, wanted)
+                for photo in photos if photo.get("kind") == wanted]
+
+    def _draw_photos(self, X, Y, label, block, selectable):
+        info, b = self._info, self.BOTTOM
+        left, right = self.I_X + self.I_PAD, self.I_X + self.I_W - self.I_PAD
+        if info.get("zoom"):
+            self._draw_photo(X, Y, label, selectable, left, right)
+            return
+        starts = info["starts"]
+        name = (info.get("data") or {}).get("name") or (info.get("item") or {}).get("name") or ""
+        if not self._photos():
+            label(left, 494, right - left, 32, "No Photos Saved for {}".format(name) if name else "No Photos Saved",
+                  "font12", b["secondary"], self.CENTER, exact=True)
+            return
+        for row, (kind, heading, note, none) in enumerate(self.P_KINDS):
+            cols, step, w, h, top = self.P_ROWS[kind]
+            photos = self._photos(kind)
+            first = starts[kind] = max(0, min(starts.get(kind, 0), len(photos) - cols))
+            count = "   {}{}\u2013{} of {}{}".format(  # an arrow on the side that has more
+                "\u2039 " if first else "", first + 1, first + cols, len(photos),
+                " \u203a" if first + cols < len(photos) else "") if len(photos) > cols else ""
+            line = [(heading, "font25_title", b["primary"])]
+            if kind == "actor" and name:  # whose they are: the name is not on this tab otherwise
+                room = right - left - 32 - self._text_width(heading, "font25_title") \
+                    - self._text_width(count, self.B_SMALL) - self._text_width(note, "font12")
+                whose = " \u00b7 " + name
+                while self._text_width(whose, "font12") > room and " " in whose[3:]:
+                    whose = whose.rsplit(" ", 1)[0]  # a very long name: its first words
+                line.append((whose, "font12", b["primary"]))
+            if count:
+                line.append((count, self.B_SMALL, b["secondary"]))
+            x = left
+            for text, text_font, colour in line:
+                text_w = int(self._text_width(text, text_font)) + 2
+                label(x, top, text_w, 32, text, text_font, colour, exact=True)
+                x += text_w
+            if photos:
+                note_w = int(self._text_width(note, "font12")) + 2
+                label(right - note_w, top, note_w, 32, note, "font12", b["secondary"], self.RIGHT, exact=True)
+            else:
+                label(left, top + 36, right - left, 36, none, "font12", b["secondary"], exact=True)
+            shown = photos[first:first + cols]
+            ox, oy, ow, oh = self.I_POSTER if kind == "character" else ((w - 100) // 2, 8, 100, 150)
+            text_x, text_w = ox + ow + 8, w - (ox + ow + 8) - 8
+            font = self._tiles_font([p.get("title") or "" for p in shown], text_w) if kind == "character" else None
+            for i, photo in enumerate(shown):
+                x, y, used = left + i * step, top + 36, photo.get("used", True)
+                selectable("photo", row, first + i, x, y, w, h, fill=b["card"], focus_fill=b["card_focus"],
+                           item=(kind, first + i))
+                self._image_control(X(x + ox), Y(y + oy), X(ow), Y(oh) - Y(0), photo["url"],
+                                    "FFFFFFFF" if used else self.B_DIM, 1)
+                site = photo.get("site") or ""
+                if kind == "actor":
+                    label(x, y + 162, w, 34, site, self.B_SMALL, b["secondary"], self.CENTER, exact=True)
+                    continue
+                names = self._tile_lines(photo.get("title") or "", text_w, font)
+                notes = [site] if used else [site, "Not Used"]
+                line_y = y + (h - 32 * len(names) - 4 - 26 * len(notes)) // 2
+                for line in names:
+                    label(x + text_x, line_y, text_w, 32, line, font, b["primary"], self.CENTER, exact=True)
+                    line_y += 32
+                for line in notes:
+                    label(x + text_x, line_y + 4, text_w, 26, line, self.B_SMALL, b["secondary"], self.CENTER, exact=True)
+                    line_y += 26
+
+    def _draw_photo(self, X, Y, label, selectable, left, right):
+        """One photo, whole and large, with where it came from and what it counts for."""
+        b = self.BOTTOM
+        kind, index = self._info["zoom"]
+        photos, (w, h) = self._photos(), self.P_BIG
+        photo = self._photos(kind)[index]
+        y = self.P_ROWS["actor"][-1] + 8
+        selectable("zoom", 0, 0, left, y, w, h, fill=b["card"], focus_fill=b["card"], item=(kind, index))
+        self._image_control(X(left + 4), Y(y + 4), X(w - 8), Y(h - 8) - Y(0), photo["url"], "FFFFFFFF", 2)
+        x, width, y = left + w + 56, right - left - w - 56, 390
+        name = (self._info.get("data") or {}).get("name") or (self._info.get("item") or {}).get("name") or ""
+        title, roles = photo.get("title") or "", " / ".join(photo.get("roles") or [])
+        origin = " \u00b7 ".join(filter(None, ("Actor Photo" if kind == "actor" else "Character Photo", photo.get("site"))))
+        if not photo.get("used", True):
+            use = "Not used: X-Ray found no clear face of {} in this photo.".format(name or "this person")
+        elif kind == "actor":
+            use = "X-Ray uses this photo to recognise {} in every title.".format(name or "this person")
+        else:
+            use = "X-Ray uses this photo only in {}.".format(title or "the title it belongs to")
+        heading, second = (name, "") if kind == "actor" else (roles or title, title if roles else "")
+        for text, font, colour in ((heading, "font30_title", b["primary"]), (second, "font12", b["primary"]),
+                                   (origin, "font12", b["secondary"]), (use, "font12", b["secondary"]),
+                                   ("{} of {}".format(photos.index(photo) + 1, len(photos)), self.B_SMALL, b["secondary"])):
+            lines = self._wrap(text, width, font)[:2] if text else []
+            for line in lines:
+                label(x, y, width, 36, line, font, colour, exact=True)
+                y += 36
+            y += 12 if lines else 0
+
+    def _redraw_info(self):
+        """Another tab, photo or row position of the open card: what stays in place is kept."""
+        self._clear(retain=True)
+        self._draw_info(0)
+        self._commit()
+
+    def _switch_info(self, tab):
+        info = self._info
+        if tab == (info.get("tab") or "info") and not info.get("zoom"):
+            return
+        info.update(tab=tab, zoom=None)
+        self._redraw_info()
+
+    def _photo_move(self, entry, step):
+        """Left/Right: the neighbour in the row, which scrolls at its end; enlarged, through them all."""
+        info, (kind, index) = self._info, entry["item"]
+        if entry["kind"] == "zoom":
+            every = [(k, i) for k, *_ in self.P_KINDS for i in range(len(self._photos(k)))]
+            target = every.index((kind, index)) + step
+            if 0 <= target < len(every):
+                info["zoom"] = info["at"] = every[target]
+                kind, index = info["at"]
+                info["starts"][kind] = max(index - self.P_ROWS[kind][0] + 1, min(info["starts"].get(kind, 0), index))
+                self._redraw_info()
+            return
+        index += step
+        if not 0 <= index < len(self._photos(kind)):
+            return
+        shown = next((i for i, e in enumerate(self.selectables) if e.get("item") == (kind, index)), None)
+        if shown is not None:
+            self._select(shown)
+            return
+        info["at"], info["starts"][kind] = (kind, index), info["starts"][kind] + step
+        self._redraw_info()
 
     def _bio_hint_for(self, entry):
         """The line under a long biography says how to read it from where the focus is."""
@@ -3466,6 +3642,8 @@ class OverlayWindow:
         xbmc.log("Kodi X-Ray: focus moved in {:.0f} ms".format((time.monotonic() - began) * 1000), xbmc.LOGDEBUG)
         if self.view == "info":
             self._bio_hint_for(entry)
+            if entry["kind"] == "photo":
+                self._info["at"] = entry["item"]  # where another tab, or the panel drawn again, comes back to
         if self.view == "cast":
             mode = "tab" if entry["kind"] == "tab" else "grid"
             if mode != self._hint_mode:
@@ -3478,8 +3656,13 @@ class OverlayWindow:
         if not self.selectables:
             return
         current = self.selectables[self.selected]
+        if self.view == "info" and d_row and self._info_tab_move(current, d_row):
+            return
         if self.view == "info" and current["kind"] == "bio" and d_row:
             self._scroll_bio(d_row)
+            return
+        if current["kind"] in ("photo", "zoom") and d_col:
+            self._photo_move(current, d_col)
             return
         if self.view == "strip" and current.get("section") and d_col:
             if self._section_move(current, d_col):
@@ -3494,6 +3677,23 @@ class OverlayWindow:
             target = self._nearest(current, d_row)
         if target:
             self._select(target[0])
+
+    def _info_tab_move(self, current, d_row):
+        """Up from the card's first row (a biography at its start) to the open tab, Down back to it."""
+        tabs = [i for i, e in enumerate(self.selectables) if e["kind"] == "tab"]
+        if not tabs:
+            return False
+        if d_row > 0:
+            to = [i for i, e in enumerate(self.selectables) if e["kind"] == "open"] if current["kind"] == "tab" else []
+        elif current["kind"] == "bio" and self._info.get("bio_pos"):
+            to = []  # reads back first
+        elif current["kind"] in ("open", "bio") or self._nearest(current, d_row)[:1] in [[i] for i in tabs]:
+            to = [i for i in tabs if self.selectables[i]["fill"] == self.BOTTOM["crew"]]
+        else:
+            to = []
+        if to:
+            self._select(to[0])
+        return bool(to)
 
     def _nearest(self, current, direction):
         """Up/Down by what is on screen: the closest card above or below, then the closest column."""
@@ -3622,6 +3822,9 @@ class OverlayWindow:
             else:
                 self._cycle_score()
             return True
+        if self.view == "info" and index < len(self._info_tabs()):
+            self._switch_info(self._info_tabs()[index][0])
+            return True
         if self.view == "cast":
             tabs = self._cast_tabs()
             if index < len(tabs):
@@ -3717,6 +3920,14 @@ class OverlayWindow:
         if not self.selectables:
             return
         entry = self.selectables[self.selected]
+        if entry["kind"] == "tab" and self.view == "info":
+            self._switch_info(entry["id"])
+            return
+        if entry["kind"] in ("photo", "zoom"):  # OK: larger, and back to the rows
+            self._info["at"] = entry["item"]
+            self._info["zoom"] = entry["item"] if entry["kind"] == "photo" else None
+            self._redraw_info()
+            return
         if entry["kind"] == "tab":
             if entry["id"] != self.cast_list:
                 self._switch_cast(entry["id"])
@@ -3774,7 +3985,10 @@ class OverlayWindow:
                 return  # Kodi's OK on the button under the mouse already did it (_on_click)
             self._activate()
         elif action_id in self.ACTION_BACK:
-            if self.view == "info":
+            if self.view == "info" and (self._info or {}).get("zoom"):
+                self._info["zoom"] = None  # back to the rows of photos
+                self._redraw_info()
+            elif self.view == "info":
                 self._close_info()
             elif self.view == "cast":
                 self._show_view("strip", 0)  # back to X-Ray, All cast focused

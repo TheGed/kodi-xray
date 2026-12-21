@@ -103,6 +103,9 @@ class Controller:
         self.setup_required = False
         self.generation = 0
         self._finished_generation = None
+        self._press = None            # the generation of the last X-Ray press
+        self._press_again = False     # a seek ended during that press: ask again (see seek)
+        self._seeked = False          # no picture taken since the last seek (see CAPTURE_SEEK_WAIT)
         self._analysing = None
         self._analysis_requested = None
         self._analysis_timing = None
@@ -750,6 +753,7 @@ class Controller:
 
     def resume(self):
         self._pause_wait = None
+        self._press_again = False
         self._suppress_pause = False
         self.generation += 1
         self.due_at = None
@@ -761,8 +765,17 @@ class Controller:
         self._set_state("idle", active=False, count=0)
 
     def seek(self):
+        # Kodi tells about a seek late: after its key delay, or when the player has done it. An
+        # X-Ray press can already be waiting by then. The seek only moved its picture: ask again
+        # there, in the next service step (this callback runs inside the press's own waits).
+        state = self._analysing or {}
+        waiting = self._press_again or (  # a second seek before that step: still asked
+            self._press == self.generation != self._finished_generation and not state.get("visible"))
         self.resume()
-        if xbmc.getCondVisibility("Player.Paused"):
+        self._seeked = True
+        if waiting:
+            self._press_again = True
+        elif xbmc.getCondVisibility("Player.Paused"):
             self.pause()
 
     def _end_playback(self):
@@ -1269,10 +1282,12 @@ class Controller:
         if not self.setup_required:
             self._cache_sync_tick()
         self.connection.tick(self)
+        again, self._press_again = self._press_again, False
         if HOME.getProperty("XRay.Manual") == "true":
             HOME.clearProperty("XRay.Manual")
-            if not self._just_resumed():
-                self.manual_trigger()
+            again = again or not self._just_resumed()
+        if again:
+            self.manual_trigger()
         self._ping_engine()
         if self.overlay:
             if self._adapter is None:
@@ -1891,6 +1906,7 @@ class Controller:
 
     def _problem(self, message, advice=None):
         """What went wrong, in the dock the user is looking at; otherwise said at the next press."""
+        self._press = None  # answered: a later seek does not ask again
         overlay = self._analysing_overlay()
         if overlay and hasattr(overlay, "motion") and not stopping():
             overlay.motion.replace(overlay, None)
@@ -2087,7 +2103,7 @@ class Controller:
         closing = self._close_osd("videoosd") or closing
         screen = self.screen_mode()
         self.generation += 1
-        generation = self.generation
+        generation = self._press = self.generation
         # What this press closed can still be on screen when the picture is taken (_capture_clean).
         self._capture_settle = generation if closing else None
         self._new_attempt(generation)
@@ -2146,6 +2162,8 @@ class Controller:
                 "VideoPlayer.IsFullscreen"):
             self._pause_wait = None
             self._suppress_pause = False
+            if self._press == generation:
+                self._press = None  # given up: a later seek does not ask again
             return False
         if not xbmc.getCondVisibility("Player.Paused"):
             self.due_at = now + 0.05
@@ -2269,6 +2287,10 @@ class Controller:
 
     CAPTURE_HIDE_WAIT = 0.1  # s: an open dock, hidden, is gone from the screen (a few frames)
     CAPTURE_TICK = 0.05  # s: one rendered frame, even at 24 Hz
+    # s: after a seek, from closing Kodi's seek bar (or OSD) to the picture. Measured on CB1 (21 Dec 2026,
+    # paused): for up to 0.13 s RenderCapture still gave the picture from before the seek, 12 of 12
+    # times; from 0.15 s on, and with nothing to close, always the new one.
+    CAPTURE_SEEK_WAIT = 0.25
     CAPTURE_SETTLE_MAX = 1.0  # s: the longest wait for a closing dock or Kodi OSD
     CAPTURE_PLAYER_MAX = 3.0  # s: the longest wait for Kodi's caching or seeking to end
 
@@ -2308,6 +2330,8 @@ class Controller:
             if MONITOR.waitForAbort(self.CAPTURE_TICK):
                 break
         if (settle or polls["player"]) and not self._capture_cancelled(generation):
+            if settle and self._seeked:
+                last_wait = max(last_wait, self.CAPTURE_SEEK_WAIT - sum(polls.values()) * self.CAPTURE_TICK)
             MONITOR.waitForAbort(last_wait)
         return polls
 
@@ -2333,6 +2357,7 @@ class Controller:
             self._capture_wait = dict(polls, ms=_ms(time.monotonic() - started))
             if self._capture_cancelled(generation):
                 raise CaptureError("capture cancelled")  # discarded by _capture_and_send, never learned
+            self._seeked = False
             return surface.capture() if on_surface else capture_video()
         finally:
             if hidden:
@@ -3199,7 +3224,8 @@ def run_service():
                     tick_error = repr(exc)
                     xbmc.log("Kodi X-Ray: service step failed: {}".format(tick_error), xbmc.LOGWARNING)
             if _wait(monitor, controller.overlay is not None,
-                     lambda: HOME.getProperty("XRay.Manual") == "true" or not controller.results.empty()):
+                     lambda: (controller._press_again or HOME.getProperty("XRay.Manual") == "true"
+                              or not controller.results.empty())):
                 break
     finally:
         _shutdown(controller)

@@ -34,6 +34,15 @@ def is_role_photo(value: str) -> bool:
     return urlsplit(unwrap(str(value))).hostname in ROLE_PHOTO_HOSTS
 
 
+PHOTO_SITES = {"image.tmdb.org": "TMDb", "static.tvmaze.com": "TVmaze", "artworks.thetvdb.com": "TheTVDB"}
+
+
+def photo_site(value: str) -> str:
+    """Where a photo came from, as the add-on shows it."""
+    host = urlsplit(unwrap(str(value))).hostname or ""
+    return PHOTO_SITES.get(host, host.removeprefix("www."))
+
+
 def photo_key(value: str) -> str:
     """One key for every size of one TMDb photo. A TMDb image address is base + size + file_path
     (TMDb "Images" guide), so .../original/x.jpg and .../w300/x.jpg are the same photo (phase 5/7

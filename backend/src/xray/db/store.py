@@ -819,13 +819,15 @@ class Database:
                 (time.time(), row["title"], row["person_id"], row["source"]))
             return dict(row)
 
-    def finish_role_photo(self, photo: dict[str, Any], vector: np.ndarray | None, model: str) -> None:
-        """Store the face, or (None) that this picture has none to use. Answers of the title are made again."""
+    def finish_role_photo(self, photo: dict[str, Any], vector: np.ndarray | None, model: str,
+                          state: str = "done") -> None:
+        """Store the face, or (None) that this picture has none to use. Answers of the title are made again.
+        "other": it shows another actor of the title, so it is not listed with this person's photos."""
         data = None if vector is None else np.asarray(vector, dtype=np.float32).reshape(-1).tobytes()
         with self.connect() as connection:
             connection.execute(
-                "UPDATE role_photos SET state='done',vector=?,model=?,updated_at=? WHERE title=? AND person_id=? AND source=?",
-                (data, model, time.time(), photo["title"], photo["person_id"], photo["source"]))
+                "UPDATE role_photos SET state=?,vector=?,model=?,updated_at=? WHERE title=? AND person_id=? AND source=?",
+                (state, data, model, time.time(), photo["title"], photo["person_id"], photo["source"]))
             if data:
                 self.answers_changed += 1
                 connection.execute(
@@ -1016,6 +1018,42 @@ class Database:
         with self.connect() as connection:
             row = connection.execute("SELECT portrait_path FROM people WHERE external_id=?", (external_id,)).fetchone()
         return Path(row[0]) if row and row[0] else None
+
+    def person_photos(self, external_id: str | None, name: str | None = None) -> list[dict[str, Any]] | None:
+        """engine-v31: the photos saved for one person, for the add-on's Photos tab: the actor's own
+        first, then the characters', the title opened last first. None for someone who is in no cast."""
+        with self.connect() as connection:
+            if external_id:
+                found = connection.execute(
+                    "SELECT person_id FROM person_aliases WHERE external_id=?", (external_id,)).fetchall()
+            else:  # a name alone only when it is one person's
+                found = connection.execute("SELECT id FROM people WHERE name=? COLLATE NOCASE LIMIT 2", (name or "",)).fetchall()
+            if len(found) != 1:
+                return None
+            person_id = found[0][0]
+            own = connection.execute(
+                "SELECT source FROM embeddings WHERE person_id=? GROUP BY source ORDER BY MIN(id)", (person_id,)).fetchall()
+            played = connection.execute(
+                """SELECT json_extract(m.metadata_json,'$.role_title') role_title,r.role,
+                          COALESCE(NULLIF(json_extract(m.metadata_json,'$.show'),''),json_extract(m.metadata_json,'$.title')) title
+                   FROM roles r JOIN media m ON m.id=r.media_id WHERE r.person_id=?
+                   ORDER BY m.updated_at DESC,r.id""", (person_id,)).fetchall()
+            in_role = connection.execute(
+                """SELECT title,source,vector IS NOT NULL used FROM role_photos
+                   WHERE person_id=? AND state='done' ORDER BY rowid""", (person_id,)).fetchall()
+        titles: dict[str, dict[str, Any]] = {}
+        for row in played:
+            entry = titles.setdefault(row["role_title"], {"title": row["title"], "roles": []})
+            if row["role"] and row["role"] not in entry["roles"]:
+                entry["roles"].append(row["role"])
+        order = {title: index for index, title in enumerate(titles)}
+        photos = [{"kind": "actor", "url": imageurls.unwrap(row["source"]), "used": True} for row in own]
+        for row in sorted(in_role, key=lambda row: order.get(row["title"], len(order))):
+            photos.append({"kind": "character", "url": imageurls.unwrap(row["source"]), "used": bool(row["used"]),
+                           **titles.get(row["title"], {"title": None, "roles": []})})
+        # Kodi's own cast photos can be a path on the network with a password: never sent out.
+        return [{**photo, "site": imageurls.photo_site(photo["url"])} for photo in photos
+                if imageurls.shareable(photo["url"])]
 
     def stats(self) -> dict[str, Any]:
         with self.connect() as connection:

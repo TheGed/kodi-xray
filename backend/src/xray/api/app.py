@@ -402,7 +402,11 @@ def person_info(person_id: str, name: str | None = None, exclude: str | None = N
     """engine-v10: the add-on's Info screen. `person_id` "tmdb:<id>" (or "-" with `name`);
     `exclude` is a comma-separated "movie:<id>,tv:<id>" list (the title being watched)."""
     excluded = {part.strip() for part in (exclude or "").split(",") if part.strip()}
-    info = services().metadata.person_info(None if person_id == "-" else person_id, name, excluded)
+    known = None if person_id == "-" else person_id
+    info = services().metadata.person_info(known, name, excluded)
+    photos = services().database.person_photos(known or (info or {}).get("id"), name)
+    if photos is not None:  # engine-v31: also without TMDb's answer
+        info = {**(info or {}), "photos": photos}
     if info is None:
         raise HTTPException(status_code=404, detail="person info unavailable")
     return info

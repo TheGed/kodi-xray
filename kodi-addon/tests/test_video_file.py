@@ -771,11 +771,13 @@ def test_late_pause_belongs_to_one_press(automatic, kodi, monkeypatch, event, so
         c._pause_wait = (c.generation, 0)
     else:
         getattr(c, event)()
+    if event == "seek":  # a seek only moves the picture: the press starts over there, once
+        kodi.true.add("Player.Paused")
     if c.due_at is not None:
         c.due_at = 0
     c.tick()
     c.tick()
-    assert len(sent) == int(event == "pause")
+    assert len(sent) == int(event in ("pause", "seek"))
     assert c.due_at is None and not c._suppress_pause and not files.running()
 
 

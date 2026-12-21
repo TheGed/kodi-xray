@@ -190,13 +190,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.5.0** | Through the Kodi X-Ray Repository |
-| Engine and Docker image | **30** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **30** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
+| Kodi add-on | **1.6.0** | Through the Kodi X-Ray Repository |
+| Engine and Docker image | **31** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **31** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.5.0** · With engine 30, X-Ray can recognise more actors in makeup, masks or costumes when you press X-Ray during a paused movie or TV show. A Possible card now needs a clear face. On Android, screenshots are smaller when sent to a home server running engine 30, with no loss of quality. [Full changelog](CHANGELOG.md).
+**1.6.0** · With engine 31, the new Photos tab shows the actor and character photos X-Ray saved for each person. When you press X-Ray during or just after a seek, it now answers for the new position. [Full changelog](CHANGELOG.md).
 
 If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place.
 

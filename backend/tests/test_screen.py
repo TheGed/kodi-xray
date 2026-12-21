@@ -1338,6 +1338,16 @@ def test_person_info_endpoint_passes_id_name_and_exclude(client):
     assert http.get("/api/v1/people/tmdb:1/info").status_code == 401
     assert seen[0] == ("tmdb:5294", None, {"movie:286217", "tv:1"})
     assert seen[1] == (None, "Ridley Scott", set())
+    assert "photos" not in by_name.json()  # in no cast: the add-on shows no Photos tab
+
+    movie = svc.database.upsert_media("k", "x", 0.0, {"media_type": "movie", "title": "Film"})
+    person = svc.database.upsert_person("tmdb:9", "X")
+    svc.database.set_roles(movie, person, ["Role"])
+    svc.database.add_embedding(person, np.ones(3), "m", "1", "https://image.tmdb.org/t/p/w300/a.jpg", 1.0)
+    photo = {"kind": "actor", "url": "https://image.tmdb.org/t/p/w300/a.jpg", "used": True, "site": "TMDb"}
+    assert http.get("/api/v1/people/-/info?name=X", headers=AUTH).json()["photos"] == [photo]
+    svc.metadata.person_info = lambda *_: None  # no TMDb: the saved photos are still told
+    assert http.get("/api/v1/people/tmdb:9/info?name=X", headers=AUTH).json() == {"photos": [photo]}
 
 
 def test_session_start_answers_crew_and_gallery_counts(client):

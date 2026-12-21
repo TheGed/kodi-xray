@@ -268,6 +268,7 @@ class GalleryBuilder:
         with self._cpu:
             face, _quality, view = self._select_reference_face(image)
             vector = self.recognizer.embed(self.recognizer.align(view, face)) if face is not None else None
+        state = "done"
         if vector is not None:
             rec = self.settings.recognition
             other = match_embedding(
@@ -275,8 +276,8 @@ class GalleryBuilder:
                 self.database.gallery_for_media(photo["media_id"], self.recognizer.model_id, self.recognizer.model_version),
                 rec.fast_match_threshold, rec.match_margin)
             if other.accepted and other.person["person_id"] != photo["person_id"]:
-                vector = None  # plainly another actor of this title: filed under the wrong name
-        self.database.finish_role_photo(photo, vector, model)
+                vector, state = None, "other"  # plainly another actor of this title: filed under the wrong name
+        self.database.finish_role_photo(photo, vector, model, state)
 
     def _download_batches(self, urls, remaining, failures):
         """Yield (url, image) in order, downloading as many images at once as

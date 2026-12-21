@@ -2349,6 +2349,16 @@ def test_check_for_updates_without_github_shows_the_add_ons_own_changelog(update
     assert updater["viewer"][0][1].startswith("[B]Add-on {}".format(shipped))
 
 
+def test_an_opening_paragraph_of_two_lines_is_shown_and_ours_stays_on_one(updater):
+    """Up to 1.5.0 a second line stopped Check for Updates, and those versions read the newest changelog."""
+    updates = updater["updates"]
+    shown = updates.changelog_text("## Add-on 9.0\n\nFirst line\nand its end.\n\n- One\n  more\n- **Two**\n")
+    assert shown == "[B]Add-on 9.0[/B]\nFirst line and its end.\n\u2022 One more\n\u2022 [B]Two[/B]"
+    for _heading, version, lines in updates.changelog_sections(updates.local_changelog()):
+        opening = [line for line in "\n".join(lines).split("\n- ")[0].splitlines() if line.strip()]
+        assert len(opening) <= 1 or not version
+
+
 def test_check_for_updates_with_notify_only_says_where_to_update(updater):
     updater["served"], updater["mode"] = served("0.10.0"), 1  # 0.10 is newer than 0.9.14
     assert updater["updates"].run() is True and updater["builtins"] == ["UpdateAddonRepos"]
@@ -3679,6 +3689,123 @@ def test_capture_waits_while_kodi_caches_or_seeks_bounded(service, kodi, control
     assert seen == [(polls or cap) + 1]  # the polls, then one frame; never past the cap
     assert sum(waits) <= c.CAPTURE_PLAYER_MAX + c.CAPTURE_TICK + 1e-9
     assert service._capture_wait["player"] == (polls or cap) and service._capture_wait["gui"] == 0
+
+
+def test_a_seek_that_ends_during_the_press_asks_again_at_the_new_picture(service, kodi, controller, panels, monkeypatch):
+    """20 Dec 2026, CB1 (a film on an HDD, a web stream): Kodi tells about a seek when it is done. A press
+    made before that was cancelled by it, and nothing came on screen."""
+    captured, sent, waits = [], [], []
+    kodi.true.add("Player.Caching")
+
+    def wait(seconds=0):
+        waits.append(seconds)
+        if len(waits) == 2:
+            service.seek()  # Kodi calls add-ons back inside a wait
+            kodi.true.discard("Player.Caching")
+        return False
+
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", wait)
+    _press(service, kodi, controller, monkeypatch, capture=lambda: captured.append(True) or (b"\0" * 16, 2, 2),
+           spawn=lambda *a: sent.append(a[0]))
+    assert captured == [] and sent == [] and service._press_again  # the picture was still the old one
+    service.tick()
+    assert captured == [True] and sent.count("xray") == 1 and not service._press_again
+    service.tick()
+    assert captured == [True]  # once
+
+
+@pytest.mark.parametrize("source", ["screen", "file"])
+def test_a_seek_after_the_request_left_replaces_that_answer(service, kodi, controller, panels, monkeypatch, source):
+    kodi.settings["frame_source"] = source
+    presses = []
+    _press(service, kodi, controller, monkeypatch)
+    old, trigger = service.generation, service.manual_trigger
+    monkeypatch.setattr(service, "manual_trigger", lambda: presses.append(1) or trigger())
+    service.seek()
+    assert service.overlay is None
+    service.tick()
+    assert presses == [1] and service.generation > old and service.overlay is not None
+
+
+@pytest.mark.parametrize("ended", ["answer", "problem", "resume", "stop", "none"])
+def test_a_seek_without_a_waiting_press_only_closes_the_panel(service, kodi, controller, panels, monkeypatch, ended):
+    if ended == "none":
+        kodi.true |= {"VideoPlayer.IsFullscreen", "Player.Paused"}
+    else:
+        _press(service, kodi, controller, monkeypatch)
+    if ended == "answer":
+        feed(service, ("xray", service.generation, {"people": [], "media_key": "k"}, None))
+        assert service._finished_generation == service.generation
+    elif ended == "problem":
+        service._problem("Couldn\u2019t capture the frame")
+    elif ended in ("resume", "stop"):
+        getattr(service, ended)()
+    monkeypatch.setattr(service, "manual_trigger", lambda: pytest.fail("pressed by itself"))
+    service.seek()
+    assert not service._press_again
+    service.tick()
+
+
+def test_after_a_seek_the_closing_seek_bar_gets_longer_once(service, kodi, controller, panels, monkeypatch):
+    """21 Dec 2026, CB1: right after the seek bar closed, the capture was the picture from before the seek."""
+    waits, bar = [], "Window.IsActive(seekbar)"
+    monkeypatch.setattr(controller.MONITOR, "waitForAbort", lambda s=0: waits.append(round(s, 2)))
+    monkeypatch.setattr(service, "_gui_on_picture", lambda: False)
+    kodi.true |= {"VideoPlayer.IsFullscreen", "Player.Paused"}
+
+    def last_wait():
+        waits.clear()
+        kodi.true.add(bar)
+        _press(service, kodi, controller, monkeypatch)
+        service.close_overlay()
+        return waits[-1]
+
+    assert last_wait() == service.CAPTURE_TICK
+    service.seek()
+    assert last_wait() == service.CAPTURE_SEEK_WAIT
+    assert last_wait() == service.CAPTURE_TICK  # once
+    service.seek()
+    kodi.true.discard(bar)  # it went by itself: nothing to wait for
+    waits.clear()
+    _press(service, kodi, controller, monkeypatch)
+    assert waits == []
+
+
+def test_two_seeks_before_the_next_step_still_ask_once(service, kodi, controller, panels, monkeypatch):
+    presses = []
+    _press(service, kodi, controller, monkeypatch)
+    monkeypatch.setattr(service, "manual_trigger", lambda: presses.append(1))
+    service.seek()
+    service.seek()
+    service.tick()
+    service.tick()
+    assert presses == [1]
+
+
+def test_a_problem_that_closed_by_itself_is_not_asked_again_by_a_seek(service, kodi, controller, panels, monkeypatch):
+    _press(service, kodi, controller, monkeypatch)
+    service._problem("Couldn\u2019t capture the frame")
+    service._analysing = None  # its time is over
+    service.close_overlay()
+    service.seek()
+    assert not service._press_again
+
+
+def test_a_press_given_up_waiting_for_the_pause_is_not_asked_again(service, kodi, controller, panels, monkeypatch):
+    _press(service, kodi, controller, monkeypatch)
+    service._pause_wait = (service.generation, 0)
+    assert service._pause_ready() is False
+    service._analysing = None
+    service.seek()
+    assert not service._press_again
+
+
+def test_playing_on_after_the_seek_forgets_the_press(service, kodi, controller, panels, monkeypatch):
+    _press(service, kodi, controller, monkeypatch)
+    service.seek()
+    service.resume()
+    monkeypatch.setattr(service, "manual_trigger", lambda: pytest.fail("pressed by itself"))
+    service.tick()
 
 
 @pytest.mark.parametrize("cancel", ["generation", "abort"])

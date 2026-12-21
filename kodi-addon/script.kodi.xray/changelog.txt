@@ -6,6 +6,31 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.6.0, engine 31, Windows server 31
+
+When you press X-Ray during a paused movie or TV show, you can now open the Photos tab on a person's X-Ray Info card to see every photo X-Ray saved for them.
+
+- The Photos tab shows the actor's own photos in one row and photos of their characters in
+  another. Each photo shows where it came from (TMDb, TVmaze or TheTVDB). Character photos also
+  show which movie or TV show they belong to, since they're used only there. If X-Ray found no
+  clear face in a character photo, it says **Not Used**.
+- The card still opens on Info. Press F2 or the green button, or press Up and then OK, to open
+  Photos. Press OK to enlarge a photo, Left or Right to go through the photos, and Back to
+  return. The Photos tab needs engine 31. With an older engine, the card looks as before.
+- If you press X-Ray while Kodi is still seeking, X-Ray now answers for the new position.
+  On our LibreELEC box, we pressed X-Ray at six points during a seek in each of two videos.
+  X-Ray answered 6 out of 12 times before the fix and all 12 times after it.
+- With Picture source set to Automatic or Screen capture, if you press X-Ray within about a
+  second after seeking while paused, it now reads the picture at the new position. On
+  LibreELEC/Linux, it could read the previous picture and show the wrong people. In our tests
+  this happened on 9 of 16 presses before the fix and on none of 8 after it. Those presses now take
+  about 0.2 seconds longer. Other presses are as fast as before.
+- The selected tab's text now stands out in All Cast, and errors in the panel appear in their
+  warning colour. Kodi had been keeping the old colour.
+- Engine 31 no longer keeps a character photo under the wrong person's photos when it shows
+  another actor from the same movie or TV show.
+- Windows server 31 includes engine 31.
+
 ## Add-on 1.5.0, engine 30, Windows server 30
 
 When you press X-Ray during a paused movie or TV show, engine 30 can recognise more actors in makeup, masks or costumes.
