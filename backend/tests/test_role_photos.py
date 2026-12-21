@@ -170,6 +170,7 @@ def test_whoever_lost_their_photos_gets_new_ones_when_the_title_is_opened(tmp_pa
         db.enqueue_gallery(media, person, urls)
         for url in urls:
             db.add_embedding(person, OWN, "m", "1", url, 1.0)
+        db.set_photos_asked(person, True)
     with db.connect() as connection:
         connection.execute("UPDATE gallery_jobs SET state='done'")
         connection.execute("DELETE FROM engine_settings")
@@ -246,6 +247,118 @@ def test_tvdb_addresses_are_compared_in_one_form_and_namesakes_left_out(monkeypa
         (name, f"https://{art}{path}") for name, path in (("A", "banners/a.jpg"), ("B", "b.jpg"), ("G", "g.jpg"), ("G", "h.jpg"))]
     serve(monkeypatch, lambda request: pytest.fail("asked"))
     assert tvdb.TvdbRoles().movie("tt1/../2") == tvdb.TvdbRoles().movie("tt1?x=1") == []
+
+
+@pytest.mark.parametrize("role,names", [
+    ("Bruce Banner / The Hulk", {"brucebanner", "hulk"}), ("E.V. (voice)", {"ev"}), ("The", {"the"}), ("", set()), (None, set())])
+def test_a_role_is_compared_by_the_names_in_it(role, names):
+    assert tvdb.characters_of(role) == names
+
+
+@pytest.mark.parametrize("official", [True, False])
+def test_a_character_without_a_photo_in_the_movie_gets_those_of_its_franchise(monkeypatch, official):
+    """Owner, 2026-12-21: Spider-Man: Brand New Day has no photo of Hulk, the Avengers movies have. Only
+    the same actor as the same character: an unofficial list, or none, looks nobody up."""
+    def of(image, name="Bruce Banner / Hulk", year="2018", movie=11, series=None):
+        return {"name": name, "image": image and f"https://artworks.thetvdb.com/{image}", "personImgURL": "/ruffalo.jpg",
+                "movieId": movie, "seriesId": series, "movie" if movie else "series": {"year": year}}
+
+    asked = []
+
+    def handler(request):
+        path = request.url.path.removeprefix("/v4")
+        asked.append(path)
+        if path == "/login":
+            return httpx.Response(200, json={"data": {"token": "t"}})
+        if path.startswith("/search"):
+            return httpx.Response(200, json={"data": [{"movie": {"id": 5}}]})
+        if path == "/movies/5/extended":
+            extras = [{"personName": f"Extra {n}", "peopleId": 100 + n, "name": f"Guest {n}",
+                       "sort": None if n < 20 else 9 + n} for n in range(30)]
+            lists = [{"id": 4, "isOfficial": official}, {"id": 9, "isOfficial": False}]
+            return httpx.Response(200, json={"data": {"lists": lists, "characters": extras + [
+                {"personName": "Tom Holland", "peopleId": 1, "name": "Spider-Man", "image": "https://artworks.thetvdb.com/spidey.jpg", "sort": 1},
+                {"personName": "Mark Ruffalo", "peopleId": 2, "name": "Bruce Banner / Hulk", "image": "", "sort": 3},
+                {"personName": "A Director", "peopleId": 3, "name": None, "sort": 0}]}})
+        if path == "/people/2/extended":
+            return httpx.Response(200, json={"data": {"characters": [
+                of("avengers.jpg", "Bruce Banner / The Hulk", "2012", 10), of("infinity.jpg"), of("infinity.jpg"),
+                of("other-role.jpg", "Dave Toschi"), of("ruffalo.jpg"), of("person/actor.jpg"), of(None),
+                of("another-hulk.jpg", movie=77), of("drawing.jpg", movie=12), of("gone.jpg", movie=13), of("episode.jpg", movie=None),
+                of("zero.jpg", movie=0, series=0), of("show.jpg", "Hulk", "2022", None, 20)]}})
+        if path == "/lists/4/extended":
+            return httpx.Response(200, json={"data": {"entities": [
+                {"movieId": 10}, {"movieId": 11}, {"movieId": 12}, {"movieId": 13}, {"movieId": None, "seriesId": 20},
+                {"movieId": None, "seriesId": None, "episodeId": 5}, {"movieId": 0, "seriesId": 0}]}})
+        if path in ("/movies/10/extended", "/movies/11/extended", "/series/20/extended"):
+            return httpx.Response(200, json={"data": {"genres": [{"name": "Action"}]}})
+        if path == "/movies/12/extended":
+            return httpx.Response(200, json={"data": {"genres": [{"name": "Animation"}]}})
+        return httpx.Response(404)
+
+    serve(monkeypatch, handler)
+    monkeypatch.setenv("XRAY_TVDB_KEY", "secret")
+    found = tvdb.TvdbRoles().movie("tt1")
+    assert "/lists/9/extended" not in asked and len(asked) == len(set(asked))
+    if not official:
+        assert found == [("Tom Holland", "https://artworks.thetvdb.com/spidey.jpg")]
+        assert not [path for path in asked if path.startswith("/people")]
+        return
+    assert found == [
+        ("Tom Holland", "https://artworks.thetvdb.com/spidey.jpg"),
+        ("Mark Ruffalo", "https://artworks.thetvdb.com/show.jpg"),
+        ("Mark Ruffalo", "https://artworks.thetvdb.com/infinity.jpg"),
+        ("Mark Ruffalo", "https://artworks.thetvdb.com/avengers.jpg")]
+    people = [path for path in asked if path.startswith("/people")]
+    assert people[0] == "/people/2/extended" and len(people) == tvdb.ELSEWHERE  # the first billed, no more
+    assert "/people/1/extended" not in people and "/people/3/extended" not in people
+
+
+def test_photos_found_before_tvdb_stops_answering_are_kept_and_the_rest_asked_for_later(db, monkeypatch):
+    def handler(request):
+        path = request.url.path.removeprefix("/v4")
+        if path == "/people/3/extended":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": {
+            "/login": {"token": "t"}, "/search/remoteid/tt0468569": [{"movie": {"id": 7}}],
+            "/lists/4/extended": {"entities": [{"movieId": 8}]}, "/movies/8/extended": {"genres": []},
+            "/people/2/extended": {"characters": [{"name": "Two", "movieId": 8, "image": "/two.jpg"}]},
+            "/movies/7/extended": {"lists": [{"id": 4, "isOfficial": True}], "characters": [
+                {"personName": "One", "peopleId": 1, "name": "One", "image": "/one.jpg", "sort": 1},
+                {"personName": "Two", "peopleId": 2, "name": "Two", "sort": 2},
+                {"personName": "Three", "peopleId": 3, "name": "Three", "sort": 3}]}}[path]})
+
+    serve(monkeypatch, handler)
+    monkeypatch.setenv("XRAY_TVDB_KEY", "secret")
+    media = db.upsert_media("m", "x", 0.0, MOVIE)
+    for number, name in enumerate(("One", "Two", "Three"), 1):
+        actor(db, media, number, name)
+    db.enqueue_role_title(media)
+    roles = tvdb.TvdbRoles()
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+    builder.database, builder.metadata = db, SimpleNamespace(movie_roles=lambda ids: roles.movie(ids["imdb"]))
+    builder.role_step()
+    with db.connect() as connection:
+        assert [row[0].rsplit("/", 1)[-1] for row in connection.execute(
+            "SELECT source FROM role_photos ORDER BY person_id")] == ["one.jpg", "two.jpg"]
+        assert connection.execute("SELECT state FROM role_titles").fetchone()[0] == "failed"  # again in an hour
+
+
+def test_movies_looked_up_by_an_older_engine_are_asked_about_once_more(db, tmp_path):
+    media = db.upsert_media("m", "x", 0.0, MOVIE)
+    actor(db, media, 1, "One")
+    db.enqueue_role_title(media)
+    db.finish_role_title(db.claim_role_title()["title"])
+    db.enqueue_role_title(media)
+    assert db.claim_role_title() is None
+    with db.connect() as connection:
+        connection.execute("DELETE FROM engine_settings WHERE key='role_photos_elsewhere'")
+    db.initialize()
+    db.enqueue_role_title(media)
+    db.finish_role_title(db.claim_role_title()["title"])
+    db.initialize()
+    db.enqueue_role_title(media)
+    assert db.claim_role_title() is None
 
 
 def test_a_release_carries_the_key_it_was_built_with(monkeypatch):

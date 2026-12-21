@@ -83,6 +83,7 @@ def test_changed_gallery_urls_requeue_completed_job(tmp_path):
     database.enqueue_gallery(media_id, person_id, ["https://images/one.jpg"])
     job = database.claim_gallery_job()
     assert job is not None
+    database.set_photos_asked(person_id, True)
     database.finish_gallery_job(job["id"])
     database.enqueue_gallery(media_id, person_id, ["https://images/one.jpg"])
     with database.connect() as connection:
@@ -162,6 +163,7 @@ def test_gallery_queue_serves_the_title_opened_last_and_its_own_cast_first(tmp_p
     order = []
     while (job := database.claim_gallery_job()) is not None:
         order.append(job["person_id"])
+        database.set_photos_asked(job["person_id"], True)
         database.finish_gallery_job(job["id"])
     assert order == [people[3], people[2], people[0], people[1]]
 

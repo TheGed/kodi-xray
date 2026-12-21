@@ -49,6 +49,9 @@ class FakeDb:
     def finish_gallery_job(self, job_id, error=None, *, claim):
         self.finished = (job_id, error)
 
+    def set_photos_asked(self, _pid, _answered):
+        pass
+
 
 def test_downloads_run_together_and_bad_images_are_skipped():
     db = FakeDb()
@@ -284,18 +287,18 @@ def test_recover_interrupted_portrait_publication_preserves_references(portrait_
     assert path.is_file() and old.is_file() and unrelated.is_file()
 
 
-def test_person_checked_for_another_title_this_week_is_not_asked_again():
+def test_a_person_tmdb_was_asked_about_this_week_is_not_asked_again():
     db = FakeDb()
     db.count_embeddings = lambda *_a: 2  # TMDb had only two usable photos
     seen = []
-    db.person_checked_since = lambda pid, job_id, since: seen.append((pid, job_id)) or since > time.time() - 8 * 86400
+    db.person_checked_since = lambda pid, since: seen.append(pid) or since > time.time() - 8 * 86400
     recognizer = SimpleNamespace(ready=True, model_id="m", model_version="1")
     settings = SimpleNamespace(metadata=SimpleNamespace(reference_images_per_actor=5))
     builder = GalleryBuilder.__new__(GalleryBuilder)
     builder.settings, builder.database, builder.recognizer = settings, db, recognizer
     builder.metadata = SimpleNamespace(get_person_images=lambda _id: (_ for _ in ()).throw(AssertionError("asked TMDb")))
     assert builder.run_one()
-    assert db.finished == (1, None) and seen == [(7, 1)] and db.added == []
+    assert db.finished == (1, None) and seen == [7] and db.added == []
 
 
 class QueueDb(FakeDb):

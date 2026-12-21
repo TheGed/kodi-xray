@@ -378,6 +378,9 @@ class Database:
             # 1.2.1: SQLite can reuse old job and actor ids after cache cleanup.
             if "claim_id" not in {row[1] for row in connection.execute("PRAGMA table_info(gallery_jobs)")}:
                 connection.execute("ALTER TABLE gallery_jobs ADD COLUMN claim_id TEXT")
+            # Engine 32: when TMDb was last asked for a person's photos (0: never, ASK_FAILED: no answer).
+            if "photos_asked" not in {row[1] for row in connection.execute("PRAGMA table_info(people)")}:
+                connection.execute("ALTER TABLE people ADD COLUMN photos_asked REAL NOT NULL DEFAULT 0")
             self._drop_unshareable_urls(connection)
             # Before engine 30 a character's picture (TVmaze, TheTVDB; a drawing in a cartoon) was kept
             # as a photo of the actor, for every title. Which ones cannot be told afterwards: all from
@@ -402,6 +405,10 @@ class Database:
                     elif kept != urls:
                         connection.execute("UPDATE gallery_jobs SET urls_json=? WHERE id=?", (json.dumps(kept), row["id"]))
                 connection.execute("INSERT INTO engine_settings(key,value) VALUES('role_photos','1')")
+            # Engine 32 also takes a character's photos from other titles: every movie is asked about again.
+            if not connection.execute("SELECT 1 FROM engine_settings WHERE key='role_photos_elsewhere'").fetchone():
+                connection.execute("UPDATE role_titles SET updated_at=0 WHERE state='done'")
+                connection.execute("INSERT INTO engine_settings(key,value) VALUES('role_photos_elsewhere','1')")
 
     @staticmethod
     def _drop_unshareable_urls(connection: sqlite3.Connection) -> None:
@@ -530,25 +537,34 @@ class Database:
         self, media_id: int, person_id: int, urls: list[str],
         *, connection: sqlite3.Connection | None = None,
     ) -> None:
+        """Queue the person's photos for this title. Kodi's cast comes first, with one photo each and no
+        TMDb id: a job finished before TMDb's cast arrived is queued again, or the first billed kept
+        that one photo for good (until engine 31)."""
         if not urls:
             return
         now = time.time()
         with (self.connect() if connection is None else connection) as connection:
             connection.execute(
-                """INSERT INTO gallery_jobs(media_id,person_id,urls_json,state,created_at,updated_at)
+                f"""INSERT INTO gallery_jobs(media_id,person_id,urls_json,state,created_at,updated_at)
                    VALUES(?,?,?,'queued',?,?)
                    ON CONFLICT(media_id,person_id) DO UPDATE SET
                      urls_json=excluded.urls_json,
                      -- a job a worker holds stays its own (review 2.7): never queued twice
                      state=CASE WHEN gallery_jobs.state='running' THEN 'running' ELSE 'queued' END,
-                     attempts=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.attempts
-                                   WHEN gallery_jobs.state='running' THEN 1 ELSE 0 END,
+                     attempts=CASE WHEN gallery_jobs.state='running' AND gallery_jobs.urls_json!=excluded.urls_json THEN 1
+                                   WHEN gallery_jobs.state='running' OR (gallery_jobs.state!='done'
+                                        AND gallery_jobs.attempts < 4 AND gallery_jobs.urls_json=excluded.urls_json)
+                                   THEN gallery_jobs.attempts ELSE 0 END,
                      error=CASE WHEN gallery_jobs.urls_json=excluded.urls_json THEN gallery_jobs.error ELSE NULL END,
                      updated_at=excluded.updated_at
-                   WHERE gallery_jobs.state!='done'
+                   WHERE (gallery_jobs.state!='done'
+                          AND (gallery_jobs.attempts < 4 OR gallery_jobs.urls_json!=excluded.urls_json))
                       OR (gallery_jobs.urls_json!=excluded.urls_json
-                          AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=gallery_jobs.person_id))""",
-                (media_id, person_id, json.dumps(urls), now, now),
+                          AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=gallery_jobs.person_id))
+                      OR {self.UNASKED}
+                      OR (gallery_jobs.updated_at < ? AND EXISTS (SELECT 1 FROM people p
+                          WHERE p.id=gallery_jobs.person_id AND p.photos_asked=?))""",
+                (media_id, person_id, json.dumps(urls), now, now, now - self.ASK_RETRY, self.ASK_FAILED),
             )
             self._jobs_added.pending = True  # the worker is woken once this is committed
 
@@ -562,6 +578,11 @@ class Database:
     # A failed try ('retry') is still to come while tries are left (review 2.7: it counted as done).
     PENDING = ("((g.state IN ('queued','retry') AND g.attempts < 4)"
                " OR (g.state='running' AND (g.updated_at >= :stale OR g.attempts < 4)))")
+
+    ASK_FAILED = 1.0     # photos_asked: TMDb was asked and did not answer
+    ASK_RETRY = 3600.0   # then again after this long, at the earliest
+    UNASKED = ("EXISTS (SELECT 1 FROM people p JOIN person_aliases a ON a.person_id=p.id"
+               " WHERE p.id=gallery_jobs.person_id AND p.photos_asked=0 AND a.external_id LIKE 'tmdb:%')")
 
     def recover_gallery_jobs(self) -> int:
         """At worker start: jobs left running by a worker that stopped go back to the queue, the
@@ -616,13 +637,16 @@ class Database:
                 (job_id,),
             )
 
-    def person_checked_since(self, person_id: int, job_id: int, since: float) -> bool:
-        """Another title's photo job for this person finished after `since`."""
+    def person_checked_since(self, person_id: int, since: float) -> bool:
+        """TMDb was asked for this person's photos after `since`."""
         with self.connect() as connection:
             return connection.execute(
-                "SELECT 1 FROM gallery_jobs WHERE person_id=? AND id!=? AND state='done' AND updated_at>=? LIMIT 1",
-                (person_id, job_id, since),
-            ).fetchone() is not None
+                "SELECT 1 FROM people WHERE id=? AND photos_asked>=?", (person_id, since)).fetchone() is not None
+
+    def set_photos_asked(self, person_id: int, answered: bool) -> None:
+        with self.connect() as connection:
+            connection.execute("UPDATE people SET photos_asked=? WHERE id=?",
+                               (time.time() if answered else self.ASK_FAILED, person_id))
 
     @staticmethod
     def _owns_claim(connection: sqlite3.Connection, claim: sqlite3.Row, person_id: int) -> bool:
@@ -638,11 +662,14 @@ class Database:
         with self.connect() as connection:
             if claim is not None and (job_id != claim["id"] or not self._owns_claim(connection, claim, claim["person_id"])):
                 return
+            # The TMDb id came while the job ran without it: once more, now with it.
             connection.execute(
-                """UPDATE gallery_jobs SET state=?,error=?,updated_at=?,
-                   attempts=CASE WHEN ?='retry' AND urls_json!=? THEN 0 ELSE attempts END WHERE id=?""",
-                (state, error[:500] if error else None, time.time(), state,
-                 claim["urls_json"] if claim is not None else None, job_id),
+                f"""UPDATE gallery_jobs SET state=CASE WHEN ?='done' AND {self.UNASKED} THEN 'queued' ELSE ? END,
+                   error=?,updated_at=?,
+                   attempts=CASE WHEN ?='retry' AND urls_json!=? OR ?='done' AND {self.UNASKED} THEN 0
+                                 ELSE attempts END WHERE id=?""",
+                (state, state, error[:500] if error else None, time.time(), state,
+                 claim["urls_json"] if claim is not None else None, state, job_id),
             )
 
     def add_embedding(
@@ -1067,11 +1094,16 @@ class Database:
 
     def gallery_counts(self, media_id: int, model_id: str, model_version: str) -> tuple[int, int]:
         with self.connect() as connection:
-            ready = connection.execute(
-                """SELECT COUNT(DISTINCT r.person_id) FROM roles r JOIN embeddings e ON e.person_id=r.person_id
-                   WHERE r.media_id=? AND r.series=0 AND e.model_id=? AND e.model_version=?""",
-                (media_id, model_id, model_version),
-            ).fetchone()[0]
+            # Someone with a photo who waits for the rest is counted once, as waiting ("67 of 98" for a
+            # cast of 67). Never none while there is a photo to match with: Kodi would wait for one.
+            known, waiting = connection.execute(
+                f"""SELECT COUNT(*),COALESCE(SUM(EXISTS (SELECT 1 FROM gallery_jobs g WHERE g.media_id=:media
+                                                AND g.person_id=c.person_id AND {self.PENDING})),0)
+                   FROM (SELECT DISTINCT r.person_id FROM roles r JOIN embeddings e ON e.person_id=r.person_id
+                         WHERE r.media_id=:media AND r.series=0 AND e.model_id=:model AND e.model_version=:version) c""",
+                {"media": media_id, "model": model_id, "version": model_version, "stale": time.time() - self.LEASE},
+            ).fetchone()
+            ready = max(known - waiting, min(known, 1))
             # Photos of this title's own cast; the rest of a series is fetched behind them.
             queued = connection.execute(
                 f"""SELECT COUNT(*) FROM gallery_jobs g WHERE g.media_id=:media AND {self.PENDING}

@@ -753,7 +753,7 @@ class Controller:
 
     def resume(self):
         self._pause_wait = None
-        self._press_again = False
+        self._press_again = self._seeked = False
         self._suppress_pause = False
         self.generation += 1
         self.due_at = None

@@ -190,13 +190,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.6.0** | Through the Kodi X-Ray Repository |
-| Engine and Docker image | **31** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **31** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
+| Kodi add-on | **1.6.1** | Through the Kodi X-Ray Repository |
+| Engine and Docker image | **32** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **32** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.6.0** · With engine 31, the new Photos tab shows the actor and character photos X-Ray saved for each person. When you press X-Ray during or just after a seek, it now answers for the new position. [Full changelog](CHANGELOG.md).
+**1.6.1** · Engine 32 lets X-Ray recognise characters such as Hulk using character photos from earlier movies in the same franchise. Leading actors also get up to five TMDb photos again. [Full changelog](CHANGELOG.md).
 
 If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place.
 
@@ -215,7 +215,7 @@ Faces are matched on your Kodi device or on your own home server. With **Screen 
 - **The engine runs alongside Kodi where it can.** Most people don't have a home server, so the engine runs alongside Kodi on LibreELEC, Linux and Windows PCs. Android doesn't let apps run downloaded programs, so Android devices use a home server. The one-click installer turns a Windows PC into one.
 - **The add-on is pure Python.** Kodi has no portable way to bring packages like OpenCV to every device, so the add-on only talks to the engine, a separate program with its own Python. The add-on is the same on every Kodi device.
 - **TMDb supplies the cast.** It has the cast, characters and photos for a movie or a TV show, using the IDs Kodi's library usually has. TVmaze fills in the gaps.
-- **Characters have their own photos.** TheTVDB supplies in-character photos for movies, and TVmaze supplies them for TV shows. These photos help X-Ray recognise actors in makeup or costume. X-Ray uses each photo only for the movie or show it comes from.
+- **Characters have their own photos.** TheTVDB supplies in-character photos for movies, and TVmaze supplies them for TV shows. These photos help X-Ray recognise actors in makeup or costume. If a movie has no photo of a character, X-Ray uses photos of the same actor as the same character from other titles in the franchise.
 - **The engine runs only while it's needed.** Kodi boxes have little RAM, so the internal engine starts with a video and stops 90 seconds after it; at Kodi start it runs once to check its face models. A home server keeps only a small listener (about 30 MB) on its port and starts the engine at the first request, in under a second on a PC; a playing video keeps it awake. With Video file, the engine keeps the video open during playback so it can go straight to the paused frame.
 - **Everything it saves is cached.** Small Kodi boxes have little storage, so there's a size limit for cast photos and face data. The oldest titles go first.
 

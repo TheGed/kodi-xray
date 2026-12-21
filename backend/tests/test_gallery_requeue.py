@@ -1,6 +1,13 @@
-import numpy as np
+import time
+from types import SimpleNamespace
 
+import httpx
+import numpy as np
+import pytest
+
+from xray.config.settings import Settings
 from xray.db.store import Database
+from xray.gallery.builder import GalleryBuilder
 
 
 def _db(tmp_path):
@@ -16,6 +23,7 @@ def test_done_person_with_faces_is_not_requeued_when_urls_change(tmp_path):
     db.enqueue_gallery(media, person, ["https://a/1.jpg"])
     job = db.claim_gallery_job()
     db.add_embedding(person, np.ones(128, dtype=np.float32), "m", "v", "https://a/1.jpg", 0.9)
+    db.set_photos_asked(person, True)
     db.finish_gallery_job(int(job["id"]))
     db.enqueue_gallery(media, person, ["https://b/1.jpg", "https://a/1.jpg"])
     assert db.gallery_counts(media, "m", "v")[1] == 0
@@ -31,22 +39,181 @@ def test_done_person_without_faces_is_requeued_for_new_urls(tmp_path):
     assert db.gallery_counts(media, "m", "v")[1] == 1
 
 
-def test_person_checked_since_sees_other_titles_only(tmp_path):
+IMAGES = "https://image.tmdb.org/t/p/"
+KODI = [IMAGES + "original/a.jpg"]
+TMDB = [IMAGES + "w300/b.jpg", IMAGES + "original/a.jpg"]
+
+
+def _builder(db, asked, answer=lambda: None):
+    def images(identifier):
+        if not identifier.startswith("tmdb:"):
+            return []
+        asked.append(identifier)
+        answer()
+        return [f"{IMAGES}w300/{name}.jpg" for name in "abc"]
+
+    recognizer = SimpleNamespace(ready=True, model_id="m", model_version="v",
+                                 align=lambda image, _face: image, embed=lambda _image: np.ones(3))
+    builder = GalleryBuilder(Settings(), db, recognizer, SimpleNamespace(get_person_images=images))
+    builder._download_batches = lambda urls, _left, _failures: ((url, np.zeros((9, 9, 3), np.uint8)) for url in urls)
+    builder._select_reference_face = lambda image: (object(), 1.0, image)
+    builder._try_portrait = lambda *_a: None
+    return builder
+
+
+def _tmdb_cast(db, media, name="A"):
+    person = db.upsert_person("tmdb:1", name, ["kodi:a"])
+    db.enqueue_gallery(media, person, TMDB)
+    return person
+
+
+@pytest.mark.parametrize("arrives", ["first", "while the job runs", "after it"])
+def test_the_first_billed_get_all_their_photos_whenever_tmdbs_cast_arrives(tmp_path, arrives):
+    """Until engine 31, whoever the worker took before TMDb's cast came kept Kodi's one photo for good."""
+    db, asked = _db(tmp_path), []
+    builder = _builder(db, asked)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("kodi:a", "A")
+    db.enqueue_gallery(media, person, KODI)
+    if arrives == "first":
+        _tmdb_cast(db, media)
+    elif arrives == "while the job runs":
+        embed = builder.recognizer.embed
+        builder.recognizer.embed = lambda image: (asked or _tmdb_cast(db, media)) and embed(image)
+    assert builder.run_one()
+    if arrives == "after it":
+        _tmdb_cast(db, media)
+    while builder.run_one():
+        pass
+    assert {source.rsplit("/", 1)[-1] for source in db.embedding_sources(person, "m", "v")} == {"a.jpg", "b.jpg", "c.jpg"}
+    assert db.count_embeddings(person, "m", "v") == 3  # none of them twice
+    for _ in range(3):  # every press sends the cast again
+        db.enqueue_gallery(media, person, KODI)
+        _tmdb_cast(db, media)
+    assert not builder.run_one() and asked == ["tmdb:1"]
+
+
+def test_a_cast_saved_by_an_older_engine_is_completed_when_the_title_is_opened(tmp_path):
+    db, asked = _db(tmp_path), []
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("kodi:a", "A", ["tmdb:1"])
+    db.enqueue_gallery(media, person, KODI)
+    db.add_embedding(person, np.ones(3), "m", "v", KODI[0], 1.0)
+    with db.connect() as connection:
+        connection.execute("UPDATE gallery_jobs SET state='done',attempts=4")
+        connection.execute("ALTER TABLE people DROP COLUMN photos_asked")
+    db.initialize()
+    db.initialize()
+    builder = _builder(db, asked)
+    assert not builder.run_one()  # nothing is fetched for titles nobody opens
+    db.enqueue_gallery(media, person, KODI)
+    assert builder.run_one() and not builder.run_one()
+    assert db.count_embeddings(person, "m", "v") == 3
+
+
+def test_a_job_out_of_tries_is_tried_again_once_the_tmdb_id_is_known(tmp_path):
+    """Neon, 2026-12-21: queued again with four tries used, which no worker ever takes."""
     db = _db(tmp_path)
-    a = db.upsert_media("a", "kodi-screen", 0.0, {})
-    b = db.upsert_media("b", "kodi-screen", 0.0, {})
-    person = db.upsert_person("tmdb:1", "A", [])
-    db.enqueue_gallery(a, person, ["https://a/1.jpg"])
-    first = db.claim_gallery_job()
-    db.finish_gallery_job(int(first["id"]))
-    db.enqueue_gallery(b, person, ["https://a/1.jpg"])
-    second = db.claim_gallery_job()
-    assert db.person_checked_since(person, int(second["id"]), 0)
-    assert not db.person_checked_since(person, int(first["id"]), 0)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("kodi:a", "A")
+    _fail_four_times(db, media, person, KODI, asked=False)
+    db.upsert_person("tmdb:1", "A", ["kodi:a"])
+    db.enqueue_gallery(media, person, KODI)
+    assert db.claim_gallery_job()["attempts"] == 0
+
+    late = db.upsert_person("kodi:b", "B")  # the id comes during the last try, which works
+    db.enqueue_gallery(media, late, KODI)
+    with db.connect() as connection:
+        connection.execute("UPDATE gallery_jobs SET attempts=3 WHERE person_id=?", (late,))
+    job = db.claim_gallery_job()
+    db.upsert_person("tmdb:2", "B", ["kodi:b"])
+    db.finish_gallery_job(job["id"], claim=job)
+    assert db.claim_gallery_job()["person_id"] == late
 
 
-def _fail_four_times(db, media, person, urls):
+def test_an_outage_that_used_all_tries_is_over_after_an_hour_of_presses(tmp_path):
+    db = _db(tmp_path)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("tmdb:1", "A")
+    _fail_four_times(db, media, person, TMDB)
+    db.set_photos_asked(person, False)
+    for _ in range(3):  # presses do not push the hour away
+        with db.connect() as connection:
+            connection.execute("UPDATE gallery_jobs SET updated_at=updated_at-1500")
+        assert db.claim_gallery_job() is None
+        db.enqueue_gallery(media, person, TMDB)
+    assert db.claim_gallery_job()["attempts"] == 0
+
+
+def test_a_job_cut_off_half_way_still_gets_the_other_photos(tmp_path):
+    db, asked = _db(tmp_path), []
+    builder = _builder(db, asked)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = _tmdb_cast(db, media)
+    whole = builder._download_batches
+
+    def closed(urls, left, failures):
+        yield next(whole(urls, left, failures))
+        raise KeyboardInterrupt  # Kodi closes
+
+    builder._download_batches = closed
+    with pytest.raises(KeyboardInterrupt):
+        builder.run_one()
+    assert db.count_embeddings(person, "m", "v") == 1
+    db.recover_gallery_jobs()
+    builder._download_batches = whole
+    assert builder.run_one() and db.count_embeddings(person, "m", "v") == 3
+
+
+def test_people_waiting_for_more_photos_are_counted_once(tmp_path):
+    """CB1, 2026-12-21: "Getting cast photos · 67 of 98" for a cast of 67."""
+    db = _db(tmp_path)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    for number in range(3):
+        person = db.upsert_person(f"kodi:{number}", str(number))
+        db.set_roles(media, person, ["Role"])
+        db.add_embedding(person, np.ones(3), "m", "v", f"https://a/{number}.jpg", 1.0)
+    assert db.gallery_counts(media, "m", "v") == (3, 0)
+    db.enqueue_gallery(media, 1, ["https://b/1.jpg"])
+    assert db.gallery_counts(media, "m", "v") == (2, 1)
+    db.enqueue_gallery(media, 2, ["https://b/2.jpg"])
+    db.enqueue_gallery(media, 3, ["https://b/3.jpg"])
+    assert db.gallery_counts(media, "m", "v") == (1, 3)  # there is somebody to match with
+
+
+def test_when_tmdb_does_not_answer_it_is_asked_again_an_hour_later(tmp_path):
+    def down():
+        raise httpx.ConnectError("no network")
+
+    db, asked = _db(tmp_path), []
+    builder = _builder(db, asked, down)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = _tmdb_cast(db, media)
+    assert builder.run_one()
+    _tmdb_cast(db, media)
+    assert not builder.run_one() and len(asked) == 1  # not at every press
+    with db.connect() as connection:
+        connection.execute("UPDATE gallery_jobs SET updated_at=updated_at-3601")
+    _tmdb_cast(db, media)
+    assert builder.run_one() and len(asked) == 2
+    assert not db.person_checked_since(person, time.time() - 60)
+
+
+def test_a_person_known_from_kodi_alone_is_not_fetched_again(tmp_path):
+    db, asked = _db(tmp_path), []
+    builder = _builder(db, asked)
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("kodi:a", "A")
+    db.enqueue_gallery(media, person, KODI)
+    assert builder.run_one()
+    db.enqueue_gallery(media, person, KODI)
+    assert not builder.run_one() and asked == []
+
+
+def _fail_four_times(db, media, person, urls, asked=True):
     db.enqueue_gallery(media, person, urls)
+    if asked:
+        db.set_photos_asked(person, True)
     for _ in range(4):
         job = db.claim_gallery_job()
         db.finish_gallery_job(int(job["id"]), "no faces")

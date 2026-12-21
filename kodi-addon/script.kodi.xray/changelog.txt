@@ -6,6 +6,25 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.6.1, engine 32, Windows server 32
+
+X-Ray now uses character photos from other movies and TV shows in the same franchise, and leading actors get up to five TMDb photos again.
+
+- If a movie has no character photo for a role, engine 32 uses photos of the same actor playing
+  the same character in other titles in the franchise. TheTVDB has a character photo for only
+  one person in Spider-Man: Brand New Day, but it has several photos of Hulk from earlier
+  movies. Of five saved frames of Hulk from this movie, X-Ray recognised Mark Ruffalo in none
+  before the update and in four after it. X-Ray added no incorrect names across our 28 test
+  frames from the movie.
+- X-Ray takes these photos only from titles on the same official TheTVDB list, such as Marvel
+  Cinematic Universe. Live-action movies never use drawings from animated titles.
+- When you first opened a movie or TV show, X-Ray sometimes kept just one photo of a leading
+  actor, even when TMDb had more. X-Ray had already finished with those actors by the time the
+  TMDb cast list arrived. Engine 32 now gets the remaining photos. For movies and TV shows
+  you've opened before, it gets them the next time you open them, so you may see that X-Ray is
+  getting photos again.
+- X-Ray also checks movies you've opened before once more for character photos.
+
 ## Add-on 1.6.0, engine 31, Windows server 31
 
 When you press X-Ray during a paused movie or TV show, you can now open the Photos tab on a person's X-Ray Info card to see every photo X-Ray saved for them.

@@ -3800,6 +3800,13 @@ def test_a_press_given_up_waiting_for_the_pause_is_not_asked_again(service, kodi
     assert not service._press_again
 
 
+def test_playing_on_after_a_seek_ends_its_longer_wait(service, kodi, controller, panels, monkeypatch):
+    service.seek()
+    assert service._seeked
+    service.resume()
+    assert not service._seeked
+
+
 def test_playing_on_after_the_seek_forgets_the_press(service, kodi, controller, panels, monkeypatch):
     _press(service, kodi, controller, monkeypatch)
     service.seek()

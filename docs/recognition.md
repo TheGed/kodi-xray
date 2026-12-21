@@ -48,13 +48,21 @@ can provide the show's main cast and episode guests. Its data is used under the
 [TVmaze CC BY-SA terms](https://www.tvmaze.com/api).
 
 Engine 30 adds photos of characters as they appear in the movie or show. It gets
-movie photos from TheTVDB and TV show photos from TVmaze. Each character photo
-is used only for that movie or show and never becomes a general reference photo
-for the actor. The engine compares the actors' own photos first. A character
-photo can produce only a sure match, never a "Possible" match. The engine asks
-TheTVDB only about the movie you're playing, using its IMDb or TMDb ID. It
-caches the response on your own device or server. Metadata provided by
-[TheTVDB](https://thetvdb.com/).
+movie photos from TheTVDB and TV show photos from TVmaze. A character photo
+never becomes a general reference photo for the actor. The engine compares the
+actors' own photos first. A character photo can produce only a sure match, never
+a "Possible" match.
+
+If a movie has no character photo for a role, engine 32 looks for one in other
+titles. The photo must show the same actor playing the same character in a title
+on the same official TheTVDB list, such as Marvel Cinematic Universe. Live-action
+movies never use drawings from animated titles. The engine checks up to 15
+top-billed actors and uses up to five photos per actor.
+
+The engine uses the movie's IMDb or TMDb ID to find it on TheTVDB. To find
+character photos in other titles, it also looks up the actors, the movie's
+official lists, and the titles the photos come from. It caches the results on
+your device or server. Metadata provided by [TheTVDB](https://thetvdb.com/).
 
 Engine 15 fetches reference photos for up to four people at once. The gallery
 worker processes faces one at a time and rests between pieces of face work.

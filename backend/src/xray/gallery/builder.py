@@ -22,13 +22,13 @@ from xray.db import Database
 from xray.imageurls import better_size, photo_key
 from xray.metadata import MetadataProvider
 from xray.recognition import FaceRecognitionBackend
-from xray.metadata.tvdb import fold
+from xray.metadata.tvdb import PartialRoles, fold
 from xray.recognition.backend import load_bgr
 from xray.recognition.matching import match_embedding
 
 
 class GalleryBuilder:
-    RECHECK_AFTER = 7 * 24 * 3600  # a person checked for another title this recently is not asked again
+    RECHECK_AFTER = 7 * 24 * 3600  # a person TMDb was asked about this recently is not asked again
     # Several people at once (owner, 2026-12-12: photos were slow; measured on the server, a
     # person took 0.8 s, almost all of it waiting on TMDb, one person after the other). The
     # waiting is shared, the load is not: at most DOWNLOADS images come in at once over all
@@ -176,22 +176,27 @@ class GalleryBuilder:
             existing = self.database.count_embeddings(
                 int(job["person_id"]), self.recognizer.model_id, self.recognizer.model_version
             )
+            identifiers = self.database.person_external_ids(int(job["person_id"]))
+            on_tmdb = any(identifier.startswith("tmdb:") for identifier in identifiers)
             if existing >= wanted:
+                if on_tmdb:
+                    self.database.set_photos_asked(int(job["person_id"]), True)  # nothing left to ask for
                 self.database.finish_gallery_job(int(job["id"]), claim=job)
                 return True
             # Most people have fewer than `wanted` photos on TMDb, so they never "fill up": without
             # this, every episode of a show asked TMDb again for every one of them.
             if existing and self.database.person_checked_since(
-                int(job["person_id"]), int(job["id"]), time.time() - self.RECHECK_AFTER
+                int(job["person_id"]), time.time() - self.RECHECK_AFTER
             ):
                 self.database.finish_gallery_job(int(job["id"]), claim=job)
                 return True
             urls = list(dict.fromkeys(json.loads(job["urls_json"])))
-            identifiers = self.database.person_external_ids(int(job["person_id"]))
+            answered = True
             for identifier in identifiers:
                 try:
                     images = self.metadata.get_person_images(identifier)
                 except httpx.HTTPError:
+                    answered = False
                     continue
                 urls.extend(url for url in images if url not in urls)
             existing_sources = self.database.embedding_sources(
@@ -232,6 +237,8 @@ class GalleryBuilder:
                     claim=job,
                 )
                 successes += 1
+            if on_tmdb:  # only now: a job cut off half way (Kodi closed) is not one that was asked
+                self.database.set_photos_asked(int(job["person_id"]), answered)
             if existing + successes == 0:
                 raise RuntimeError(failures[0] if failures else "no valid reference faces were available")
             self.database.finish_gallery_job(int(job["id"]), claim=job)
@@ -243,7 +250,11 @@ class GalleryBuilder:
         movie up, or read one picture."""
         title = self.database.claim_role_title()
         if title:
-            photos = self.metadata.movie_roles(title["unique_ids"])
+            complete = True
+            try:
+                photos = self.metadata.movie_roles(title["unique_ids"])
+            except PartialRoles as part:  # keep what came; the title is looked up again in an hour
+                photos, complete = part.photos, False
             actors: dict[str, set[str]] = {}
             for actor, url in photos:
                 actors.setdefault(url, set()).add(fold(actor))
@@ -257,7 +268,7 @@ class GalleryBuilder:
                     wanted.setdefault(people[fold(actor)][0], []).append(url)
             for person_id, urls in wanted.items():
                 self.database.enqueue_role_photos(title["media_id"], person_id, list(dict.fromkeys(urls)))
-            if wanted or not photos:  # photos but nobody of the cast (only part of it known yet): asked again later
+            if complete and (wanted or not photos):  # photos but nobody of the cast (only part of it known yet): asked again later
                 self.database.finish_role_title(title["title"])
             return
         photo = self.database.claim_role_photo()
