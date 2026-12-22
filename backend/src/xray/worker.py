@@ -16,7 +16,7 @@ from xray.recognition import OpenCvSFaceBackend
 BUSY = [0.0]  # monotonic time the worker last had work (an on-demand server sleeps only after it)
 
 
-def run_loop(should_stop, recognizer=None, database=None) -> None:
+def run_loop(should_stop, recognizer=None, database=None, paced: bool = True) -> None:
     """Process gallery jobs until should_stop() is true (thread or process).
 
     Engine 20: the single-process engine passes the API's own recognizer and database, so its
@@ -31,23 +31,45 @@ def run_loop(should_stop, recognizer=None, database=None) -> None:
     if recognizer is None:
         recognizer = OpenCvSFaceBackend(settings)
     builder = GalleryBuilder(settings, database, recognizer, CompositeMetadataProvider(settings))
+    if not paced:
+        # Engine 35, a home server: no video plays there, so nothing needs the pauses between the photos.
+        # A new episode's cast with all its characters: 26 s instead of 66 s (two cores of an i5-7200U).
+        builder.REST = 0.0
     next_maintenance = time.monotonic() + 300  # first pass 5 min after start
-    with ThreadPoolExecutor(max_workers=builder.PEOPLE_AT_ONCE, thread_name_prefix="gallery") as pool:
-        running: set = set()
+    with ThreadPoolExecutor(max_workers=builder.PEOPLE_AT_ONCE + builder.ROLES_AT_ONCE,
+                            thread_name_prefix="gallery") as pool:
+        people: set = set()
+        roles: set = set()
+        look_up = None
         while not should_stop():
             try:
-                running = {future for future in running if not future.done()}
-                while len(running) < builder.PEOPLE_AT_ONCE:
+                people = {future for future in people if not future.done()}
+                roles = {future for future in roles if not future.done()}
+                while len(people) < builder.PEOPLE_AT_ONCE:
                     job = builder.claim()
                     if not job:
                         break
-                    running.add(pool.submit(builder.process, job))
-                if not running and database.role_work():  # after the actors' own photos, one at a time
-                    running.add(pool.submit(builder.role_step))
+                    people.add(pool.submit(builder.process, job))
+                # Which character photos there are is asked meanwhile (engine 35): up to ten seconds of
+                # waiting for TheTVDB, no work.
+                if (look_up is None or look_up.done()) and database.role_title_waits():
+                    title = database.claim_role_title()
+                    if title:
+                        look_up = pool.submit(builder.look_up_title, title)
+                        roles.add(look_up)
+                # The photos come after the actors' own. Engine 35: several at once, as those (the waiting
+                # is shared, the face work still runs one at a time); never in the place of an actor's.
+                # Claimed here: a title opened a moment later has its actors' photos taken first (review).
+                while not people and len(roles) < builder.ROLES_AT_ONCE and database.role_work():
+                    photo = database.claim_role_photo()
+                    if not photo:
+                        break  # only a look-up waits
+                    roles.add(pool.submit(builder.read_role_photo, photo))
             except Exception:  # a database error while claiming must not end the worker for good
                 logging.exception("gallery worker step failed")
                 time.sleep(5)
                 continue
+            running = people | roles
             if running:
                 BUSY[0] = time.monotonic()
                 wait(running, timeout=1.0, return_when=FIRST_COMPLETED)

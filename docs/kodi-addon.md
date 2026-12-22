@@ -27,8 +27,8 @@ Open **Kodi X-Ray** from the add-on list to see five rows:
 | **F4** / **blue** (your X-Ray key) | Pause and open X-Ray; on the panel, close it and play |
 | Arrows | Move between cards and buttons |
 | **OK** | On a card: X-Ray Info or a person page (see *Person page*) |
-| **F1** / **red** | All Cast (in All Cast of an episode: Episode Cast) |
-| **F2** / **green** | Switch between Cards and Faces (in All Cast of an episode: Whole Series) |
+| **F1** / **red** | All Cast (in All Cast of an episode: Episode Cast; in X-Ray Info: Info) |
+| **F2** / **green** | Switch between Cards and Faces (in All Cast of an episode: Whole Series; in X-Ray Info: Photos) |
 | **F3** / **yellow** | Show or hide match scores |
 | **Back** | Close the panel, or go back one step from X-Ray Info or All Cast; while X-Ray works, cancel |
 
@@ -52,6 +52,16 @@ in amber with advice below when available.
 In **X-Ray Info**, Up and Down scroll a long biography four lines at a time. OK on a
 *Known For* title opens it, and the button under the name opens the person in the
 add-on chosen in *Person page*.
+
+The card always opens on **Info**. To see every photo X-Ray saved for that person,
+open the **Photos** tab with F2 or the green button, or press Up, then OK. Press F1
+or the red button to return to **Info**.
+
+Actor photos appear in one row and character photos in another. Each photo lists
+its source (TMDb, TVmaze or TheTVDB). Character photos also list the movie or TV
+show where X-Ray uses them. **Not Used** means X-Ray found no clear face in the
+photo. Press OK to enlarge a photo, Left or Right to browse, and Back to return.
+The **Photos** tab requires engine 31 or newer.
 
 ## Settings
 

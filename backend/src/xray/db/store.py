@@ -822,6 +822,10 @@ class Database:
                        OR (EXISTS (SELECT 1 FROM role_photos WHERE state='queued') AND EXISTS ({self.ROLE_WAITING}))"""
             ).fetchone()[0] == 1
 
+    def role_title_waits(self) -> bool:
+        with self.connect() as connection:
+            return connection.execute("SELECT EXISTS (SELECT 1 FROM role_titles WHERE state='queued')").fetchone()[0] == 1
+
     def claim_role_title(self) -> dict[str, Any] | None:
         """A title to look up: marked failed until `finish_role_title`, so a crash is never a loop."""
         with self.connect() as connection:

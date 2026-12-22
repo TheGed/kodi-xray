@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import threading
+import time
 import urllib.parse
 import uuid
 
@@ -144,6 +145,10 @@ class XRayApi:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.steps = []  # (step, when it ended) of the requests so far, for the debug log
+
+    def _step(self, name):
+        self.steps.append((name, time.monotonic()))
 
     def get(self, path):
         return self.post(path, None)
@@ -204,8 +209,11 @@ class XRayApi:
             if pin and not hmac.compare_digest(hashlib.sha256(sock.getpeercert(True)).hexdigest(), pin):
                 raise ApiError("The server identity changed")
             sock.settimeout(self.timeout)
+            self._step("connect")
             connection.request(method, target, body=body, headers=headers or {})
+            self._step("send")
             response = connection.getresponse()
+            self._step("answer")
             data = response.read() if limit is None else response.read(limit)
             return response.status, response.getheader("Content-Type", ""), data, response.getheader("Location")
         except ApiError:
@@ -248,6 +256,7 @@ class XRayApi:
             body = image.body(payload)
         else:
             body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._step("pack")
         status, _type, data = self._request(method or ("GET" if payload is None else "POST"), path, body, headers)
         if path == RAW_FRAME and packed and status == 422:
             # An engine older than it said takes only the frame's own bytes.

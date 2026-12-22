@@ -563,7 +563,7 @@ def test_video_file_reads_the_new_video_ahead(controller, kodi, monkeypatch, sou
     module, c, files, _sent = controller
     kodi.settings.update(engine_mode="internal", frame_source=source)
     monkeypatch.setattr(module, "active_video_player_id", lambda: 1)
-    monkeypatch.setattr(module, "json_rpc", lambda method, params=None: {"item": {"file": "smb://nas/films/Dune.mkv"}})
+    monkeypatch.setattr(module, "playing_item", lambda player_id: {"file": "smb://nas/films/Dune.mkv"})
     monkeypatch.setattr(module.Controller, "WARM_DELAY", 0.0)
     monkeypatch.setattr(c, "_thread", lambda target, name: target())  # at once, here
     opened = []
@@ -592,7 +592,7 @@ def test_a_video_that_stopped_before_the_read_ahead_is_left_alone(controller, ko
     module, c, files, _sent = controller
     kodi.settings.update(engine_mode="internal", frame_source="file")
     monkeypatch.setattr(module, "active_video_player_id", lambda: 1)
-    monkeypatch.setattr(module, "json_rpc", lambda method, params=None: {"item": {"file": "smb://nas/films/Dune.mkv"}})
+    monkeypatch.setattr(module, "playing_item", lambda player_id: {"file": "smb://nas/films/Dune.mkv"})
     waits = []
 
     def wait(seconds):

@@ -336,12 +336,89 @@ def test_photos_found_before_tvdb_stops_answering_are_kept_and_the_rest_asked_fo
     db.enqueue_role_title(media)
     roles = tvdb.TvdbRoles()
     builder = GalleryBuilder.__new__(GalleryBuilder)
-    builder.database, builder.metadata = db, SimpleNamespace(movie_roles=lambda ids: roles.movie(ids["imdb"]))
+    builder.database, builder.metadata = db, SimpleNamespace(movie_roles=lambda ids, own=None: roles.movie(ids["imdb"], own))
     builder.role_step()
     with db.connect() as connection:
         assert [row[0].rsplit("/", 1)[-1] for row in connection.execute(
             "SELECT source FROM role_photos ORDER BY person_id")] == ["one.jpg", "two.jpg"]
         assert connection.execute("SELECT state FROM role_titles").fetchone()[0] == "failed"  # again in an hour
+
+
+def test_a_movies_own_characters_do_not_wait_for_the_rest_of_the_franchise(db, monkeypatch):
+    """The look-ups in the other titles took eight seconds, with nothing to see until they ended."""
+    seen = []
+
+    def handler(request):
+        path = request.url.path.removeprefix("/v4")
+        if path == "/people/2/extended":  # the franchise is being looked up
+            seen.append(db.claim_role_photo()["source"].rsplit("/", 1)[-1])
+        return httpx.Response(200, json={"data": {
+            "/login": {"token": "t"}, "/search/remoteid/tt0468569": [{"movie": {"id": 7}}],
+            "/lists/4/extended": {"entities": [{"movieId": 8}]}, "/movies/8/extended": {"genres": []},
+            "/people/2/extended": {"characters": [{"name": "Two", "movieId": 8, "image": "/two.jpg"}]},
+            "/movies/7/extended": {"lists": [{"id": 4, "isOfficial": True}], "characters": [
+                {"personName": "One", "peopleId": 1, "name": "One", "image": "/one.jpg", "sort": 1},
+                {"personName": "Two", "peopleId": 2, "name": "Two", "sort": 2}]}}[path]})
+
+    serve(monkeypatch, handler)
+    monkeypatch.setenv("XRAY_TVDB_KEY", "secret")
+    media = db.upsert_media("m", "x", 0.0, MOVIE)
+    for number, name in enumerate(("One", "Two"), 1):
+        actor(db, media, number, name)
+    db.enqueue_role_title(media)
+    roles = tvdb.TvdbRoles()
+    builder = GalleryBuilder.__new__(GalleryBuilder)
+    builder.database, builder.metadata = db, SimpleNamespace(movie_roles=lambda ids, own=None: roles.movie(ids["imdb"], own))
+    builder.role_step()
+    assert seen == ["one.jpg"] and {source.rsplit("/", 1)[-1] for _, source in db.role_photo_sources(media)} == {"one.jpg", "two.jpg"}
+
+
+def test_the_worker_reads_several_character_photos_but_actors_come_first(monkeypatch):
+    from xray import worker as loop
+
+    order, lock, together = [], threading.Lock(), [0, 0]
+    jobs, photos = ["a1", "a2"], list("ghijklmnopqrstu")
+    titles = ["title"]
+
+    class Builder:
+        PEOPLE_AT_ONCE, ROLES_AT_ONCE = GalleryBuilder.PEOPLE_AT_ONCE, GalleryBuilder.ROLES_AT_ONCE
+
+        def __init__(self, *_):
+            pass
+
+        def claim(self):
+            return jobs.pop(0) if jobs else None
+
+        def process(self, job):
+            time.sleep(0.05)
+            order.append(job)
+
+        def look_up_title(self, title):
+            order.append(title)  # no photo: done while the actors' are still coming
+
+        def read_role_photo(self, name):
+            with lock:
+                if name == "h":
+                    jobs.append("late")  # another title is opened meanwhile
+                together[0] += 1
+                together[1] = max(together)
+            time.sleep(0.05)
+            with lock:
+                together[0] -= 1
+                order.append(name)
+
+    database = SimpleNamespace(recover_gallery_jobs=lambda: 0, role_work=lambda: bool(photos), role_title_waits=lambda: bool(titles),
+                               claim_role_title=lambda: titles.pop(),
+                               claim_role_photo=lambda: photos.pop(0) if photos else None,  # by the loop itself, one by one
+                               gallery_jobs_added=threading.Event())
+    monkeypatch.setattr(loop, "GalleryBuilder", Builder)
+    monkeypatch.setattr(loop, "CompositeMetadataProvider", lambda _settings: None)
+    monkeypatch.setattr(loop, "load_settings", lambda: None)
+    end = time.monotonic() + 5
+    loop.run_loop(lambda: len(order) == 19 or time.monotonic() > end, recognizer=object(), database=database)
+    assert order.pop(0) == "title" and len(order) == 18 and set(order[:2]) == {"a1", "a2"}  # nobody's character before the actors' own
+    assert together[1] == GalleryBuilder.ROLES_AT_ONCE
+    assert order.index("late") < order.index("u")  # never behind the character photos still waiting
 
 
 def look_up(db):
@@ -504,7 +581,7 @@ def worker(db, photos, vector=ROLE):
     settings = Settings.model_validate({"api_token": "x" * 32, "screen": {"enabled": True}})
     asked = []
     builder = GalleryBuilder(settings, db, Faces(vector), SimpleNamespace(
-        movie_roles=lambda ids: asked.append(ids) or photos, show_roles=lambda ids: []))
+        movie_roles=lambda ids, own=None: asked.append(ids) or photos, show_roles=lambda ids: []))
     builder._download = lambda url: np.zeros((8, 8, 3), np.uint8)
     builder._select_reference_face = lambda image: ("face", 1.0, image)
     builder.asked = asked
@@ -747,3 +824,28 @@ def test_photos_belong_to_one_person_by_id_and_by_an_unshared_name(db):
     assert db.person_photos(None, "Chris Evans") is None
     assert db.person_photos("tmdb:2") == []  # in the cast, nothing saved
     assert db.person_photos(None, None) is None
+
+
+@pytest.mark.parametrize("paced, rest", [(True, GalleryBuilder.REST), (False, 0.0)])
+def test_only_a_home_server_reads_photos_without_pauses(monkeypatch, paced, rest):
+    """On the Kodi device a film may be playing next to it."""
+    from xray import worker as loop
+
+    seen = []
+
+    class Builder(GalleryBuilder):
+        def __init__(self, *_):
+            pass
+
+        def claim(self):
+            seen.append(self._rest())
+
+    monkeypatch.setattr(loop, "GalleryBuilder", Builder)
+    monkeypatch.setattr(loop, "CompositeMetadataProvider", lambda _settings: None)
+    monkeypatch.setattr(loop, "load_settings", lambda: None)
+    monkeypatch.setattr(GalleryBuilder, "_waited_until", [0.0])
+    database = SimpleNamespace(recover_gallery_jobs=lambda: 0, role_work=lambda: False, role_title_waits=lambda: False,
+                               gallery_jobs_added=threading.Event())
+    database.gallery_jobs_added.set()
+    loop.run_loop(lambda: bool(seen), recognizer=object(), database=database, paced=paced)
+    assert seen == [rest]

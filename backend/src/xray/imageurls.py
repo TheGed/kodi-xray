@@ -5,7 +5,13 @@ signed links (a key in the query). Only plain public HTTPS addresses are used: n
 The add-on checks the same before it sends anything."""
 from __future__ import annotations
 
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import unquote, urlsplit
+
+
+def no_cookies() -> CookieJar:
+    """For a client several threads share: nothing a site sets goes along with the next request."""
+    return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
 
 
 def unwrap(value: str) -> str:

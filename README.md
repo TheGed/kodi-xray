@@ -190,13 +190,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.6.3** | Through the Kodi X-Ray Repository |
-| Engine and Docker image | **34** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
-| Windows server | **34** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
+| Kodi add-on | **1.6.4** | Through the Kodi X-Ray Repository |
+| Engine and Docker image | **35** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
+| Windows server | **35** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.6.3** · Engine 34 finds character photos for more people in TV shows, helping X-Ray recognise more actors who look different in a show. [Full changelog](CHANGELOG.md).
+**1.6.4** · Engine 35 loads the cast and photos for a new movie or TV show faster, and X-Ray responds faster during add-on playback. [Full changelog](CHANGELOG.md).
 
 If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place.
 

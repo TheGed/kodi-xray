@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
-from threading import local
+from threading import Lock, local
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -217,7 +219,7 @@ class TmdbMetadataProvider(MetadataProvider):
 
     @staticmethod
     def _new_client(base_url: str, headers: dict[str, str]) -> httpx.Client:
-        return httpx.Client(base_url=base_url, headers=headers, timeout=8)
+        return httpx.Client(base_url=base_url, headers=headers, timeout=8, cookies=imageurls.no_cookies())
 
     @contextmanager
     def _cast_http_scope(self) -> Iterator[None]:
@@ -226,16 +228,16 @@ class TmdbMetadataProvider(MetadataProvider):
         with ExitStack() as stack:
             client: httpx.Client | None = None
             config: tuple[str, dict[str, str]] | None = None
+            opening = Lock()  # the other names are asked for by several threads
 
             def client_for(base_url: str, headers: dict[str, str]) -> AbstractContextManager[httpx.Client]:
                 nonlocal client, config
-                if client is None:
-                    client = stack.enter_context(self._new_client(base_url, headers))
-                    config = base_url, headers
+                with opening:
+                    if client is None:
+                        client = stack.enter_context(self._new_client(base_url, headers))
+                        config = base_url, headers
                 if config != (base_url, headers):
                     return self._new_client(base_url, headers)
-                # Each request used to start with an empty cookie jar.
-                client.cookies.clear()
                 return nullcontext(client)
 
             self._cast_http.client_for = client_for
@@ -389,6 +391,28 @@ class TmdbMetadataProvider(MetadataProvider):
         payload = self._get(f"/person/{tmdb_id}")
         return tuple(payload.get("also_known_as", []))
 
+    ALIASES_AT_ONCE = 8
+
+    def fill_aliases(self, people: list[PersonMetadata]) -> None:
+        """Everybody's other names. Engine 35: eight at once over the look-up's own client; one after
+        the other they were 13 of the 18 seconds a new episode's cast took on the server."""
+        client_for = getattr(self._cast_http, "client_for", None)
+
+        def names(person_id: str) -> tuple[str, ...] | None:
+            self._cast_http.client_for = client_for  # kept per thread
+            try:
+                return self.person_aliases(person_id)
+            except httpx.HTTPError:
+                return None
+
+        ids = list(dict.fromkeys(person.external_id for person in people))
+        if ids:
+            with ThreadPoolExecutor(max_workers=self.ALIASES_AT_ONCE) as pool:
+                found = dict(zip(ids, pool.map(names, ids)))
+            for person in people:
+                if found[person.external_id] is not None:
+                    person.name_aliases = list(found[person.external_id])
+
     def _find_movie_by_imdb(self, imdb_id: str | None) -> int | None:
         """Items tagged only with an IMDb id (some add-ons and scrapers)."""
         if not imdb_id or not str(imdb_id).startswith("tt"):
@@ -519,6 +543,10 @@ class TmdbMetadataProvider(MetadataProvider):
         client_for = getattr(self.__dict__.get("_cast_http"), "client_for", None) or self._new_client
         with client_for(self.settings.metadata.tmdb_base_url, headers) as client:
             response = client.get(path, params=query)
+            if response.status_code == 429:  # too many at once for TMDb (about 40 a second): once more
+                wait = response.headers.get("retry-after", "")
+                time.sleep(min(int(wait), 5) if wait.isdigit() else 1)
+                response = client.get(path, params=query)
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
@@ -794,12 +822,10 @@ class CompositeMetadataProvider(MetadataProvider):
                 pass
 
         fallback_names = {_normalize_name(person.name) for person in fallback_cast}
-        for person in tmdb_cast + references:
-            if fallback_names and _normalize_name(person.name) not in fallback_names:
-                try:
-                    person.name_aliases = list(self.tmdb.person_aliases(person.external_id))
-                except httpx.HTTPError:
-                    pass
+        # Only while a name of Kodi's or TVmaze's is still nobody's: they serve nothing else.
+        if fallback_names - {_normalize_name(person.name) for person in tmdb_cast + references}:
+            self.tmdb.fill_aliases([person for person in tmdb_cast + references
+                                    if _normalize_name(person.name) not in fallback_names])
 
         # Add reference metadata only for people already in the fallback cast;
         # someone credited elsewhere in the series is not necessarily in this episode.
@@ -816,14 +842,15 @@ class CompositeMetadataProvider(MetadataProvider):
     def get_person_images(self, person_id: str) -> list[str]:
         return self.tmdb.get_person_images(person_id)
 
-    def movie_roles(self, unique_ids: dict[str, str]) -> list[tuple[str, str]]:
-        """(actor, role photo) pairs of a movie; nothing without a key or an id to look it up by."""
+    def movie_roles(self, unique_ids: dict[str, str], own=None) -> list[tuple[str, str]]:
+        """(actor, role photo) pairs of a movie; nothing without a key or an id to look it up by.
+        `own` gets the movie's own as soon as they are known."""
         if not self.tvdb.key:
             return []
         imdb = unique_ids.get("imdb")
         if not imdb and unique_ids.get("tmdb") and self.tmdb.token:
             imdb = self.tmdb._get(f"/movie/{int(unique_ids['tmdb'])}/external_ids").get("imdb_id")
-        return self.tvdb.movie(str(imdb)) if imdb else []
+        return self.tvdb.movie(str(imdb), own) if imdb else []
 
     def show_roles(self, unique_ids: dict[str, str]) -> list[tuple[str, str]]:
         """The same for a whole show, by the show's own ids."""

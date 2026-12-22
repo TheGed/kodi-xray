@@ -6,6 +6,23 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.6.4, engine 35, Windows server 35
+
+X-Ray loads the cast and photos for a new movie or TV show faster.
+
+- Engine 35 loads the cast list for a new TV episode in 1.3 seconds (down from 5 to 18 seconds) and
+  for a new movie in 0.3 seconds (down from 3 to 4 seconds). Measured on a home server using two
+  cores of an Intel i5-7200U.
+- The engine now loads photos for ten people at once, up from four. On a home server, the cast and
+  all character photos for a new episode were ready in 26 seconds, down from 66. The Internal engine
+  still pauses between photos on the Kodi device to keep playback smooth.
+- The first time you open a movie, X-Ray loads character photos from that movie without waiting for
+  the search across other titles in the franchise to finish.
+- During add-on playback, X-Ray asks Kodi about the video once, and again only when its details
+  change. Each request took about 0.7 seconds in a test. Previously, X-Ray asked on every press,
+  twice for a TV episode.
+- The guide now explains the Photos tab in X-Ray Info.
+
 ## Add-on 1.6.3, engine 34, Windows server 34
 
 X-Ray now has character photos for more people in TV shows.

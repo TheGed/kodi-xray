@@ -106,7 +106,9 @@ def assert_auth(request, token):
 
 @pytest.mark.parametrize("token", [BEARER, API_KEY])
 @pytest.mark.parametrize("failure", [None, "timeout", "429"])
-def test_cold_and_warm_match_unpooled_requests(intercept, token, failure):
+def test_cold_and_warm_match_unpooled_requests(intercept, monkeypatch, token, failure):
+    monkeypatch.setattr(providers.time, "sleep", lambda _seconds: None)
+
     def respond(request):
         assert_auth(request, token)
         if failure and request.url.path.endswith("/person/11"):
@@ -118,10 +120,10 @@ def test_cold_and_warm_match_unpooled_requests(intercept, token, failure):
     clients, requests = intercept(respond)
     media = episode()
     outcomes = []
-    # An error for a person in both episode and series credits is not cached.
-    cold_requests = 80 if failure else 79
-    warm_requests = 2 if failure else 0
-    for pooled, cold_clients in [(False, cold_requests), (True, 1)]:
+    # An error is not cached; too many requests at once (429) is tried once more, over the same client.
+    cold_requests = 80 if failure == "429" else 79
+    warm_requests = {None: 0, "timeout": 1, "429": 2}[failure]
+    for pooled, cold_clients in [(False, 79), (True, 1)]:
         clients.clear()
         requests.clear()
         provider = providers.CompositeMetadataProvider(settings(token))
@@ -138,7 +140,7 @@ def test_cold_and_warm_match_unpooled_requests(intercept, token, failure):
 
         warm = provider.get_cast(media)
         assert [vars(person) for person in warm] == [vars(person) for person in cold]
-        warm_clients = (1 if pooled else warm_requests) if failure else 0
+        warm_clients = 1 if failure else 0
         assert len(clients) == cold_clients + warm_clients
         assert len(requests) == cold_requests + warm_requests
         if failure:
@@ -146,12 +148,14 @@ def test_cold_and_warm_match_unpooled_requests(intercept, token, failure):
         assert all(client.is_closed for client in clients)
         outcomes.append((
             [vars(person) for person in cold],
-            [(request.method, request.url, request.headers) for _, request in requests],
+            sorted((request.method, str(request.url), sorted(request.headers.items())) for _, request in requests),
         ))
     assert outcomes[0] == outcomes[1]
 
 
 def test_credit_failure_is_redacted_falls_back_and_retries(intercept, monkeypatch):
+    monkeypatch.setattr(providers.time, "sleep", lambda _seconds: None)
+
     def respond(request):
         assert_auth(request, API_KEY)
         if not failed:
@@ -180,11 +184,11 @@ def test_credit_failure_is_redacted_falls_back_and_retries(intercept, monkeypatc
         "Fixture Guest", "Synthetic 1", "Synthetic 2", "Synthetic 3", "Stage Name",
     ]
     assert failed == [429]
-    assert len(clients) == len(requests) == 1
+    assert len(clients) == 1 and len(requests) == 2
     assert clients[0].is_closed
     recovered = provider.get_cast(media)
     assert len(recovered) == 19 and recovered[0].external_id == "tmdb:1"
-    assert len(clients) == 2 and len(requests) == 80
+    assert len(clients) == 2 and len(requests) == 81
     assert all(client.is_closed for client in clients)
 
 
@@ -271,3 +275,24 @@ def test_auth_change_inside_scope_does_not_reuse_stale_headers(intercept, monkey
     assert len(requests) == 79
     assert len(clients) == 79
     assert all(client.is_closed for client in clients)
+
+
+def test_other_names_are_asked_for_together_and_a_failure_keeps_the_known_ones(intercept):
+    """One after the other they were 13 of the 18 seconds a new episode's cast took."""
+    import threading
+
+    together = threading.Barrier(4, timeout=5)
+
+    def respond(request):
+        together.wait()  # passes only when four requests are out at once
+        if request.url.path.endswith("/person/2"):
+            return httpx.Response(500)
+        return httpx.Response(200, json={"also_known_as": ["Other " + request.url.path.rsplit("/", 1)[-1]]})
+
+    clients, requests = intercept(respond)
+    tmdb = providers.CompositeMetadataProvider(settings()).tmdb
+    people = [providers.PersonMetadata(f"tmdb:{i}", f"P{i}", name_aliases=["Known"]) for i in (1, 2, 3, 4)]
+    with tmdb._cast_http_scope():
+        tmdb.fill_aliases(people + people[:1])
+    assert [person.name_aliases for person in people] == [["Other 1"], ["Known"], ["Other 3"], ["Other 4"]]
+    assert len(clients) == 1 and len(requests) == 4 and clients[0].is_closed

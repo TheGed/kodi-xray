@@ -664,33 +664,38 @@ class SceneAnalyzer:
         by_name = {_normalize_name(row["name"]): row["id"] for row in own}
         order, twins = [], []
         added = 0
-        for person in cast:
-            twin = by_name.get(_normalize_name(person.name))
-            if person.external_id in listed or twin:
-                order.append(person.external_id if person.external_id in listed else twin)
-                if twin and person.external_id not in listed:
-                    twins.append(person.external_id)
-                continue
-            person_id = self._cast_person(person)
-            if person_id is None:
-                continue
-            order.append(person.external_id)
-            self.database.set_roles(media_id, person_id, person.roles or ["Series cast"], series=True)
-            self.database.enqueue_gallery(media_id, person_id, person.image_urls)
-            added += 1
+        with self.database.connect() as connection:  # one for all, as in _sync_cast
+            for person in cast:
+                twin = by_name.get(_normalize_name(person.name))
+                if person.external_id in listed or twin:
+                    order.append(person.external_id if person.external_id in listed else twin)
+                    if twin and person.external_id not in listed:
+                        twins.append(person.external_id)
+                    continue
+                person_id = self._cast_person(person, connection=connection)
+                if person_id is None:
+                    continue
+                order.append(person.external_id)
+                self.database.set_roles(media_id, person_id, person.roles or ["Series cast"], series=True,
+                                        connection=connection)
+                self.database.enqueue_gallery(media_id, person_id, person.image_urls, connection=connection)
+                added += 1
         self.database.set_series_order(media_id, order)
         self.database.drop_series_roles(media_id, twins)  # left by an earlier sync
         return added
 
     def _sync_metadata_cast(self, media_id: int, cast: list[Any], look_up: bool = True) -> None:
-        for person in cast:
-            person_id = self._cast_person(person)
-            if person_id is None:
-                continue
-            self.database.set_roles(media_id, person_id, person.roles)
-            self.database.enqueue_gallery(media_id, person_id, person.image_urls)
-            if person.role_image_urls:
-                self.database.enqueue_role_photos(media_id, person_id, person.role_image_urls)
+        # Engine 35: one connection for all. Opening one for each step of each person took 4 s for
+        # 80 people on the server.
+        with self.database.connect() as connection:
+            for person in cast:
+                person_id = self._cast_person(person, connection=connection)
+                if person_id is None:
+                    continue
+                self.database.set_roles(media_id, person_id, person.roles, connection=connection)
+                self.database.enqueue_gallery(media_id, person_id, person.image_urls, connection=connection)
+                if person.role_image_urls:
+                    self.database.enqueue_role_photos(media_id, person_id, person.role_image_urls, connection=connection)
         if look_up:
             self.look_up_characters(media_id)
 

@@ -83,7 +83,7 @@ class TvdbRoles:
         self.key = api_key()
         self._token = ""
 
-    def movie(self, imdb_id: str) -> list[tuple[str, str]]:
+    def movie(self, imdb_id: str, own=None) -> list[tuple[str, str]]:
         """(actor, photo address) of every character with a photo of its own; for the first billed
         without one, the photos of the same actor as the same character in the rest of the franchise."""
         if not self.key or not re.fullmatch(r"tt\d+", imdb_id):
@@ -110,6 +110,8 @@ class TvdbRoles:
             pictured = {actor for actor, _image in photos}
             missing = {number: who for number, who in missing.items() if who[0] not in pictured}
             if missing:
+                if own and photos:
+                    own(list(photos))
                 try:
                     for photo in self._elsewhere(client, record, list(missing.items())[:ELSEWHERE]):
                         photos.append(photo)

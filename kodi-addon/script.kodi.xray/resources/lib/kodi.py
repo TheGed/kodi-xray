@@ -70,6 +70,40 @@ def show_details(tvshowid):
     return details
 
 
+# Kodi's own labels answer at once and change with whatever the playing item is told later.
+ITEM_LABELS = ("Player.FilenameAndPath", "VideoPlayer.DBID", "VideoPlayer.Title", "VideoPlayer.TVShowTitle",
+               "VideoPlayer.Season", "VideoPlayer.Episode", "VideoPlayer.Year", "VideoPlayer.IMDBNumber",
+               "VideoPlayer.UniqueID(imdb)", "VideoPlayer.UniqueID(tmdb)", "VideoPlayer.UniqueID(tvdb)", "VideoPlayer.UniqueID(tvmaze)",
+               "VideoPlayer.CastAndRole", "VideoPlayer.Director", "VideoPlayer.Writer")
+_STREAM = [(None, None)]  # the labels, and what Kodi said of the item then
+
+
+def _item_labels():
+    return tuple(xbmc.getInfoLabel(name) for name in ITEM_LABELS) + tuple(
+        bool(xbmc.getCondVisibility("VideoPlayer.Content({})".format(kind))) for kind in ("movies", "episodes"))
+
+
+def playing_item(player_id):
+    """What Kodi knows of the playing video. Kodi looks a stream up in its whole library each time it
+    is asked: 0.65-0.8 s on CB1 (22 December 2026), whatever is asked for, and 12 ms for a library
+    item. So a stream is asked about once, and again only when one of its labels has changed."""
+    labels = _item_labels()
+    known, item = _STREAM[0]
+    if labels[0] and labels == known:
+        return item
+    item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": [
+        "file", "title", "year", "showtitle", "season", "episode", "uniqueid", "cast", "director", "writer",
+    ]}).get("item", {})
+    if item and not item.get("id") and labels == _item_labels():  # not in the library, unchanged meanwhile
+        _STREAM[0] = labels, item
+    return item
+
+
+def forget_item():
+    """A playback ended. The next video can start before Kodi's labels follow it."""
+    _STREAM[0] = None, None
+
+
 def current_media(include_file=True):
     """Describe the playing item for the backend.
 
@@ -79,11 +113,7 @@ def current_media(include_file=True):
     player_id = active_video_player_id()
     if player_id is None:
         return None
-    properties = [
-        "file", "title", "year", "showtitle", "season", "episode", "uniqueid", "cast", "art",
-        "director", "writer",
-    ]
-    item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": properties}).get("item", {})
+    item = playing_item(player_id)
     file_path = ""
     if include_file:
         file_path = item.get("file")
@@ -94,7 +124,7 @@ def current_media(include_file=True):
     item_type = item.get("type")
     media_type = "episode" if item_type == "episode" else "movie" if item_type == "movie" else "video"
     show = {}
-    if item_type == "episode":
+    if item_type == "episode" and item.get("id"):
         # tvshowid is not a movie field, so request it only after discovering
         # that the active item is an episode.
         episode_item = json_rpc(

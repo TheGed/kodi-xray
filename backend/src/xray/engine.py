@@ -190,7 +190,7 @@ def main() -> None:
 
     shared = services()
     threading.Thread(target=run_loop, args=(stop.is_set, shared.recognizer, shared.database),
-                     name="gallery-worker", daemon=True).start()
+                     kwargs={"paced": local}, name="gallery-worker", daemon=True).start()
     if args.parent_pid:
         def watch() -> None:
             while parent_alive(args.parent_pid):

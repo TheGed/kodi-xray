@@ -19,7 +19,7 @@ import numpy as np
 
 from xray.config import Settings
 from xray.db import Database
-from xray.imageurls import better_size, photo_key
+from xray.imageurls import better_size, no_cookies, photo_key
 from xray.metadata import MetadataProvider
 from xray.recognition import FaceRecognitionBackend
 from xray.metadata.tvdb import PartialRoles, match_roles
@@ -32,10 +32,15 @@ class GalleryBuilder:
     # Several people at once (owner, 2026-12-12: photos were slow; measured on the server, a
     # person took 0.8 s, almost all of it waiting on TMDb, one person after the other). The
     # waiting is shared, the load is not: at most DOWNLOADS images come in at once over all
-    # people (about what one person used to fetch), and the face work runs one at a time, on
-    # one core, so a small Kodi box or a busy server never gets a sudden load from X-Ray.
-    PEOPLE_AT_ONCE = 4
-    DOWNLOADS = 6
+    # people, and the face work runs one at a time, on one core, so a small Kodi box or a busy
+    # server never gets a sudden load from X-Ray.
+    # Engine 35, measured on the server with 66 people: 4 and 6 took 15.8 s, 10 and 20 took 12.5 s,
+    # 20 and 30 took 13.5 s with the first billed later: from there on the face work is the limit.
+    PEOPLE_AT_ONCE = 10
+    ROLES_AT_ONCE = 6  # character photos: one may be a look-up of several seconds
+    DOWNLOADS = 20
+    _client: httpx.Client | None = None
+    _client_lock = threading.Lock()
     _cpu_lock = threading.Lock()
     REST = 1.0  # after each piece of face work, a pause as long as it took: at most half the time busy
     # Engine 29: no rest while a press waits for these photos (the add-on asks for the count every
@@ -247,24 +252,35 @@ class GalleryBuilder:
         except Exception as exc:
             self.database.finish_gallery_job(int(job["id"]), str(exc), claim=job)
 
-    def role_step(self) -> None:
-        """One piece of work on role photos (engine 30), done only while no actor's photo waits: look a
-        movie or a show up, or read one picture."""
-        title = self.database.claim_role_title()
-        if title:
-            show = title["title"].startswith("show:")
-            try:
-                photos = (self.metadata.show_roles if show else self.metadata.movie_roles)(title["unique_ids"])
-                # First: an episode opened from here on matches its own cast.
-                self.database.finish_role_title(title["title"], photos)
-            except PartialRoles as part:  # keep what came; the title is looked up again in an hour
-                photos = part.photos
+    def look_up_title(self, title: dict[str, Any]) -> None:
+        """Ask which character photos a claimed movie or show has (engine 30)."""
+        def match(photos) -> None:
             for media_id in self.database.role_title_media(title["title"]):  # others opened meanwhile
                 match_roles(self.database, media_id, photos)
-            return
+
+        try:
+            if title["title"].startswith("show:"):
+                photos = self.metadata.show_roles(title["unique_ids"])
+            else:  # the movie's own at once: the rest of its franchise takes ~8 s more
+                photos = self.metadata.movie_roles(title["unique_ids"], match)
+            # First: an episode opened from here on matches its own cast.
+            self.database.finish_role_title(title["title"], photos)
+        except PartialRoles as part:  # keep what came; the title is looked up again in an hour
+            photos = part.photos
+        match(photos)
+
+    def role_step(self) -> None:
+        """One piece of work on role photos: a look-up, else one picture."""
+        title = self.database.claim_role_title()
+        if title:
+            return self.look_up_title(title)
         photo = self.database.claim_role_photo()
-        if not photo:
-            return
+        if photo:
+            self.read_role_photo(photo)
+
+    def read_role_photo(self, photo: dict[str, Any]) -> None:
+        """A claimed character photo (engine 30), only while no actor's photo waits: it is checked
+        against the photos of the title's other actors."""
         model = f"{self.recognizer.model_id}:{self.recognizer.model_version}"
         image = self._download_limited(photo["source"])
         with self._cpu:
@@ -329,32 +345,43 @@ class GalleryBuilder:
         return url
 
     def _fetch(self, url: str) -> bytes:
+        try:
+            return self._fetch_once(url)
+        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
+            return self._fetch_once(url)  # the site had closed a kept connection: once more over a new one
+
+    def _fetch_once(self, url: str) -> bytes:
         """The body. Redirects are followed by hand, each one checked before it is requested;
         the body is read in pieces and given up past MAX_BYTES (review #7)."""
-        with httpx.Client(timeout=8, follow_redirects=False) as client:
-            for _hop in range(self.MAX_REDIRECTS + 1):
-                self._checked(url)
-                with client.stream("GET", url, headers={"User-Agent": "Kodi-XRay/0.1"}) as response:
-                    if response.is_redirect:
-                        location = response.headers.get("location")
-                        if not location:
-                            raise RuntimeError("reference image redirect has no location")
-                        url = str(response.url.join(location))
-                        if url.startswith("http://"):  # TVmaze's own, now and then: the same photo
-                            url = "https://" + url.removeprefix("http://")  # is there over HTTPS
-                        continue
-                    response.raise_for_status()
-                    if not response.headers.get("content-type", "").startswith("image/"):
-                        raise RuntimeError("reference URL did not return an image")
-                    declared = response.headers.get("content-length", "")
-                    if declared.isdigit() and int(declared) > self.MAX_BYTES:
+        # Engine 35: one client. A new one for every photo cost 15 ms of processor time and a TLS greeting.
+        with self._client_lock:
+            if self._client is None:
+                self._client = httpx.Client(timeout=8, follow_redirects=False, cookies=no_cookies(), limits=httpx.Limits(
+                    max_connections=self.DOWNLOADS, max_keepalive_connections=self.DOWNLOADS))
+            client = self._client
+        for _hop in range(self.MAX_REDIRECTS + 1):
+            self._checked(url)
+            with client.stream("GET", url, headers={"User-Agent": "Kodi-XRay/0.1"}) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise RuntimeError("reference image redirect has no location")
+                    url = str(response.url.join(location))
+                    if url.startswith("http://"):  # TVmaze's own, now and then: the same photo
+                        url = "https://" + url.removeprefix("http://")  # is there over HTTPS
+                    continue
+                response.raise_for_status()
+                if not response.headers.get("content-type", "").startswith("image/"):
+                    raise RuntimeError("reference URL did not return an image")
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > self.MAX_BYTES:
+                    raise RuntimeError("reference image exceeds 10 MiB")
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > self.MAX_BYTES:
                         raise RuntimeError("reference image exceeds 10 MiB")
-                    body = bytearray()
-                    for chunk in response.iter_bytes():
-                        body.extend(chunk)
-                        if len(body) > self.MAX_BYTES:
-                            raise RuntimeError("reference image exceeds 10 MiB")
-                    return bytes(body)
+                return bytes(body)
         raise RuntimeError("reference image redirected too many times")
 
     def _download(self, url: str) -> np.ndarray:

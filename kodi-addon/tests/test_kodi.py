@@ -15,6 +15,8 @@ def kodi(monkeypatch):
     spec = importlib.util.spec_from_file_location("xray_addon_kodi", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.xbmc.getInfoLabel = lambda _name: ""
+    module.xbmc.getCondVisibility = lambda _name: False
     return module
 
 
@@ -31,7 +33,7 @@ def test_episode_payload_includes_parent_show_ids_and_premiere_year(kodi, monkey
         if params["properties"] == ["tvshowid"]:
             return {"item": {"tvshowid": 26}}
         return {"item": {
-            "file": "nfs://nas/media/Trapped - S02E01.mkv", "type": "episode",
+            "file": "nfs://nas/media/Trapped - S02E01.mkv", "type": "episode", "id": 7,
             "showtitle": "Trapped", "season": 2, "episode": 1, "year": 2019,
             "uniqueid": {"tmdb": "1151773"},
         }}
@@ -243,3 +245,44 @@ def test_missing_playback_time_is_unknown(kodi, monkeypatch):
     monkeypatch.setattr(kodi, "active_video_player_id", lambda: 1)
     monkeypatch.setattr(kodi, "json_rpc", lambda *a: {})
     assert kodi.playback_position() is None
+
+
+def test_a_stream_is_asked_about_once_until_its_labels_change(kodi, monkeypatch):
+    """Each question about a stream takes Kodi 0.65-0.8 s (CB1): an episode asked twice at every press."""
+    labels = {"Player.FilenameAndPath": POV_URL, "VideoPlayer.Title": "Ozymandias"}
+    kodi.xbmc.getInfoLabel = lambda name: labels.get(name, "")
+    item = {"file": POV_URL, "type": "episode", "title": "Ozymandias", "showtitle": "Breaking Bad", "season": 5,
+            "episode": 14, "uniqueid": {"tmdb": "1396"}, "cast": []}
+    asked = []
+
+    def rpc(method, params=None):
+        if method == "Player.GetActivePlayers":
+            return [{"type": "video", "playerid": 1}]
+        asked.append(params["properties"])
+        return {"item": dict(item)}
+
+    monkeypatch.setattr(kodi, "json_rpc", rpc)
+    first = kodi.current_media(include_file=False)
+    assert first["file"] == "" and kodi.current_media()["file"] == POV_URL
+    assert kodi.current_media(include_file=False) == first and len(asked) == 1 and "art" not in asked[0]
+    # The add-on tells Kodi the cast later: asked again.
+    item["cast"] = [{"name": "Bryan Cranston", "role": "Walter White"}]
+    labels["VideoPlayer.CastAndRole"] = "Bryan Cranston as Walter White"
+    assert [person["name"] for person in kodi.current_media()["cast"]] == ["Bryan Cranston"] and len(asked) == 2
+    # What kind of video it is, told later.
+    kodi.xbmc.getCondVisibility = lambda name: name == "VideoPlayer.Content(episodes)"
+    kodi.current_media()
+    assert len(asked) == 3
+    # Another video.
+    labels["Player.FilenameAndPath"] = "https://other.example/b.mkv"
+    kodi.current_media()
+    assert len(asked) == 4
+    # The next episode, before the labels say so.
+    kodi.forget_item()
+    item["title"] = "Granite State"
+    assert kodi.current_media()["title"] == "Granite State" and len(asked) == 5
+    # A library item is quick and can be edited meanwhile: always asked.
+    item.update(id=3, type="movie")
+    labels["VideoPlayer.DBID"] = "3"
+    kodi.current_media(), kodi.current_media()
+    assert len(asked) == 7

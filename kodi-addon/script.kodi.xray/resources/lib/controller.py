@@ -31,12 +31,14 @@ from .kodi import (
     capture_video,
     current_media,
     display_aspect,
+    forget_item,
     json_rpc,
     play_pause,
     video_color,
     kodi_version,
     platform_name,
     playback_position,
+    playing_item,
     picture_source,
     surface_color,
 )
@@ -795,6 +797,7 @@ class Controller:
     def _end_playback(self):
         # 1.2.1: Kodi can start the next episode without sending a stop first.
         self.playback_generation += 1
+        forget_item()
         self._close_open_video()
         self._session_pending = self.retry_pending = self._suppress_pause = False
         self._session_ready = self._session_retried = False
@@ -838,7 +841,7 @@ class Controller:
         player_id = active_video_player_id()
         if player_id is None:
             return None
-        item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": ["file"]}).get("item", {})
+        item = playing_item(player_id)
         path = item.get("file") or ""
         match = self.PLUGIN.match(path)
         if match:
@@ -885,7 +888,7 @@ class Controller:
         player_id = active_video_player_id()
         if player_id is None:
             return
-        item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": ["file"]}).get("item", {})
+        item = playing_item(player_id)
         path = item.get("file") or ""
         if not path:
             return
@@ -2727,8 +2730,12 @@ class Controller:
                         request_times["roundtrip"] = time.monotonic() - request_started
                 if kind == "xray" and self._bool_setting("debug_logging", False):
                     # 1.3.1: round trip includes encoding, transfer and engine processing.
-                    xbmc.log("Kodi X-Ray: analysis round trip {:.1f} ms".format(
-                        (time.monotonic() - request_started) * 1000), xbmc.LOGINFO)
+                    steps, since = [], request_started
+                    for name, at in getattr(api, "steps", ()):  # where it goes: a TV's Wi-Fi, or the engine
+                        steps.append("{} {:.0f}".format(name, (at - since) * 1000))
+                        since = at
+                    xbmc.log("Kodi X-Ray: analysis round trip {:.1f} ms ({})".format(
+                        (time.monotonic() - request_started) * 1000, ", ".join(steps)), xbmc.LOGINFO)
                     xbmc.log("Kodi X-Ray: result {} people, {} unknown, {} ms: {}".format(
                         len(result.get("people", [])), result.get("unknown_faces", 0), result.get("latency_ms"),
                         [(p.get("actor", {}).get("name"), p.get("similarity"), p.get("accepted"))

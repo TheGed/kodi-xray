@@ -129,3 +129,32 @@ def test_gallery_requires_public_unicast_dns_answers(monkeypatch, addresses, pub
     else:
         with pytest.raises(RuntimeError):
             GalleryBuilder._reject_private_host("images.example")
+
+
+def test_photos_share_one_client_that_keeps_no_cookies(gallery):
+    builder, routes, _requested = gallery
+    seen = []
+
+    def photo(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(200, content=jpeg(10, 10), headers={"content-type": "image/jpeg", "set-cookie": "a=1; Path=/"})
+
+    routes["https://img.example/a.jpg"] = photo
+    builder._download("https://img.example/a.jpg")
+    client = builder._client
+    builder._download("https://img.example/a.jpg")
+    assert builder._client is client and seen == [None, None]
+
+
+def test_a_kept_connection_the_site_has_closed_costs_no_photo(gallery):
+    builder, routes, requested = gallery
+    answers = [None, httpx.Response(200, content=jpeg(10, 10), headers={"content-type": "image/jpeg"})]
+
+    def photo(request):
+        answer = answers.pop(0)
+        if answer is None:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.", request=request)
+        return answer
+
+    routes["https://img.example/a.jpg"] = photo
+    assert builder._download("https://img.example/a.jpg").shape == (10, 10, 3) and len(requested) == 2
