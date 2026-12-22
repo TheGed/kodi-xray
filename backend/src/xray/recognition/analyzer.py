@@ -616,13 +616,14 @@ class SceneAnalyzer:
         if self._last_store is not None:
             self._stores.submit(lambda: None).result()
 
-    def _cast_person(self, person, *, connection: sqlite3.Connection | None = None) -> int | None:
+    def _cast_person(self, person, *, connection: sqlite3.Connection, media_id: int | None = None) -> int | None:
+        fields = (person.external_id, person.name, person.external_aliases)
         try:
-            fields = (person.external_id, person.name, person.external_aliases)
-            if connection is None:
-                return self.database.upsert_person(*fields)
             return self.database.upsert_person(*fields, connection=connection)
         except PersonIdentityConflict:
+            if media_id is not None and self.database.join_kodi_credit(
+                    media_id, person.external_id, person.external_aliases, connection=connection):
+                return self.database.upsert_person(*fields, connection=connection)
             # Engine 23: an existing Kodi credit may have a separate TMDb record
             # on another title. Never merge roles or photos on a name match alone.
             logger.warning("Skipped an ambiguous cast link, preserving existing identities")
@@ -689,7 +690,7 @@ class SceneAnalyzer:
         # 80 people on the server.
         with self.database.connect() as connection:
             for person in cast:
-                person_id = self._cast_person(person, connection=connection)
+                person_id = self._cast_person(person, connection=connection, media_id=media_id)
                 if person_id is None:
                     continue
                 self.database.set_roles(media_id, person_id, person.roles, connection=connection)

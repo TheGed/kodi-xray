@@ -12,7 +12,7 @@ import xbmcgui
 import xbmcvfs
 
 from . import space
-from .engine import ADDON_DATA
+from .engine import ADDON_DATA, engine_home
 
 PROPERTY, DONE = "XRay.Maintenance", "XRay.MaintenanceDone"
 ACTIONS = ("clear_data", "remove_engine")
@@ -25,10 +25,9 @@ def _base():
 def paths(action):
     """What each action deletes: saved data (the engine's database, cast photos and
     analyses, and the panel's portraits), or the engine program itself."""
-    base = _base()
     if action == "clear_data":
-        return [os.path.join(base, "engine-data"), os.path.join(base, "portraits")]
-    return [os.path.join(base, "engine")]
+        return [os.path.join(engine_home(), "engine-data"), os.path.join(_base(), "portraits")]
+    return [os.path.join(engine_home(), "engine")]
 
 
 def size(action):
@@ -78,7 +77,7 @@ def drop_saved_analyses_once():
     mark = os.path.join(base, ANALYSES_DROPPED)
     if os.path.exists(mark):
         return None
-    database = os.path.join(base, "engine-data", "xray.db")
+    database = os.path.join(engine_home(), "engine-data", "xray.db")
     removed = 0
     if os.path.isfile(database):
         import sqlite3
@@ -108,7 +107,7 @@ def drop_saved_analyses_once():
 def summary():
     """For the start page: "Face engine 280 MB · Saved data 4 MB · 11.9 GB free"."""
     text = "Internal engine {} \u00b7 Saved data {}".format(human(size("remove_engine")), human(size("clear_data")))
-    left = space.free()
+    left = space.free(engine_home())
     if left is None:
         return text
     return text + " \u00b7 " + ("Only {} free".format(human(left)) if left < space.LOW else "{} free".format(human(left)))

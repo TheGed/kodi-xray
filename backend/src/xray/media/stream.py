@@ -126,7 +126,9 @@ class _Video:
 
         started = time.monotonic()
         try:
-            self.container = av.open(url, timeout=(OPEN_TIMEOUT_MS / 1000.0, READ_TIMEOUT_MS / 1000.0))
+            # rw_timeout: a seek has no other limit (see `_decode_to`).
+            self.container = av.open(url, timeout=(OPEN_TIMEOUT_MS / 1000.0, READ_TIMEOUT_MS / 1000.0),
+                                     options={"rw_timeout": str(READ_TIMEOUT_MS * 1000)})
         except (av.FFmpegError, OSError) as exc:
             raise VideoReadError("the video could not be opened from Kodi") from exc
         self.closed = False
@@ -241,8 +243,9 @@ def _decode_to(video: _Video, position: float, target: float, seek_at: float | N
     skip_until = target - SKIP_NONREF_BEFORE_SEC
     skipping = None
     past = False
+    packets = container.demux(stream)
     try:
-        for packet in container.demux(stream):
+        for packet in packets:
             # Whether this packet's frame may be skipped, decided before it is decoded.
             skip = skip_nonref and packet.pts is not None and float(packet.pts * time_base) < skip_until
             if skip is not skipping:
@@ -271,6 +274,10 @@ def _decode_to(video: _Video, position: float, target: float, seek_at: float | N
         # decoded so far as the answer: that one can be seconds before it, another person.
         raise _FFmpegFailed() from exc
     finally:
+        # Engine 36: only this ends PyAV's read timeout. Left running, it had run out by the next press
+        # (READ_TIMEOUT_MS later): FFmpeg gave up the seek at once and read on from here, for minutes in
+        # a big film.
+        packets.close()
         times["decode"] = times.get("decode", 0.0) + time.monotonic() - started
         times["frames"] = times.get("frames", 0) + decoded
         if first_at is not None:

@@ -505,6 +505,51 @@ class Database:
             )
             return person_id
 
+    def join_kodi_credit(self, media_id: int, external_id: str, aliases: list[str], *,
+                         connection: sqlite3.Connection) -> bool:
+        """Kodi names its cast without ids. A name first seen here became a person of its own although
+        TMDb's is known from another title: that one had its photos, this one only Kodi's single one.
+        TMDb's cast of this very title says they are one. Joined only while Kodi's person is in no other
+        title (a show counts as one): elsewhere the name can be somebody else's."""
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            find = "SELECT person_id FROM person_aliases WHERE external_id=?"
+            known = connection.execute(find, (external_id,)).fetchone()
+            others = {row[0] for alias in aliases for row in connection.execute(find, (alias,))} - {known[0] if known else None}
+            if not known or not external_id.startswith("tmdb:") or len(others) != 1:
+                return False
+            keep, other = known[0], others.pop()
+            title = self._media_role_title(connection, media_id)
+            if connection.execute(
+                "SELECT 1 FROM person_aliases WHERE person_id=? AND external_id NOT LIKE 'kodi:%'", (other,)).fetchone() \
+                    or connection.execute(
+                        """SELECT 1 FROM roles r JOIN media m ON m.id=r.media_id WHERE r.person_id=? AND r.media_id!=?
+                           AND json_extract(m.metadata_json,'$.role_title') IS NOT ?""", (other, media_id, title)).fetchone():
+                return False
+            stored = {imageurls.photo_key(row[0]) for row in connection.execute(
+                "SELECT source FROM embeddings WHERE person_id=?", (keep,))}
+            for row in connection.execute("SELECT id,source FROM embeddings WHERE person_id=?", (other,)).fetchall():
+                if imageurls.photo_key(row["source"]) not in stored:
+                    connection.execute("UPDATE embeddings SET person_id=? WHERE id=?", (keep, row["id"]))
+            # Both can have the same row: an episode's own credit stays above the series' one, and a photo
+            # already read above one still to come.
+            connection.execute(
+                """UPDATE roles SET series=0 WHERE person_id=? AND EXISTS (SELECT 1 FROM roles r WHERE r.person_id=?
+                   AND r.media_id=roles.media_id AND r.role=roles.role AND r.series=0)""", (keep, other))
+            connection.execute(
+                """DELETE FROM role_photos WHERE person_id=? AND state!='done' AND EXISTS (SELECT 1 FROM role_photos r
+                   WHERE r.person_id=? AND r.title=role_photos.title AND r.source=role_photos.source AND r.state='done')""",
+                (keep, other))
+            for table in ("roles", "role_photos", "person_aliases", "detections"):
+                connection.execute(f"UPDATE OR IGNORE {table} SET person_id=? WHERE person_id=?", (keep, other))
+            connection.execute(
+                """UPDATE people SET portrait_path=(SELECT portrait_path FROM people WHERE id=?)
+                   WHERE id=? AND COALESCE(portrait_path,'')=''""", (other, keep))
+            connection.execute("DELETE FROM analyses WHERE media_id IN (SELECT media_id FROM roles WHERE person_id=?)", (keep,))
+            connection.execute("DELETE FROM people WHERE id=?", (other,))  # with its jobs: queued anew for the one kept
+            self.answers_changed += 1
+            return True
+
     def person_external_ids(self, person_id: int) -> list[str]:
         with self.connect() as connection:
             return [str(row[0]) for row in connection.execute(

@@ -18,6 +18,14 @@ SKIP = {"__pycache__", ".pytest_cache"}
 NATIVE = ROOT / "infra" / "android-capture"
 PORTABLE = "linux freebsd windows windowsstore darwin_embedded osx android-i686 android-x86_64"
 ARM = ("android-armv7", "android-aarch64")
+HELPER = "1.0.1"
+# The Kodi versions with a Screen capture helper of their own: index file, the helper's folder, its
+# version (Kodi 21's is lower, so a Kodi updated to 22 takes Kodi 22's) and what it asks of Kodi.
+KODIS = {
+    "piers": {"folder": "", "version": HELPER, "main_min": "2.0.3", "main": "2.0.4", "filesystem": "1.1.11"},
+    "omega": {"folder": "omega", "version": HELPER + "~omega", "main_min": "2.0.0", "main": "2.0.2",
+              "filesystem": "1.1.8"},
+}
 
 
 def index(out, name, entries):
@@ -67,28 +75,33 @@ def build(out: Path) -> None:
     files = content(script)
     portable = ET.parse(script / "addon.xml").getroot()
     package(zips, portable, files)
-    index(out, "portable.xml", [portable, web, repo])
+    index(out, "other.xml", [portable, web, repo])  # Kodi versions without a helper of their own
 
-    # Old repositories update themselves before offering the ARM package.
+    # Old repositories (addons.xml before 1.0.2, portable.xml in 1.0.2) offer an ARM Android device only
+    # the new repository: the add-on it would get here has no Screen capture helper, and the package that
+    # has one carries the same version, so it would never replace it.
     # Other devices keep their existing package URL and Python entry point.
     portable.find(".//platform").text = PORTABLE
-    index(out, "addons.xml", [portable, web, repo])
-    android = ET.parse(script / "addon.xml").getroot()
-    android.find(".//platform").text = " ".join(ARM)
-    helpers = []
-    for abi in ARM:
-        template = (NATIVE / "addon.xml.in").read_text(encoding="utf-8")
-        helper = ET.fromstring(template.format(abi=abi))
-        library = helper.find("extension").get("library_android")
-        binary = NATIVE / "build" / library
-        header = binary.read_bytes()[:20]
-        if header[:4] != b"\x7fELF" or int.from_bytes(header[18:20], "little") != (40 if abi == ARM[0] else 183):
-            raise ValueError("Wrong ABI for " + library)
-        package(zips, helper, {library: binary, "COPYING": NATIVE / "COPYING"}, abi)
-        helpers.append(helper)
-    ET.SubElement(android.find("requires"), "import", addon=helper.get("id"), version=helper.get("version"))
-    package(zips, android, files, "android")
-    index(out, "piers.xml", [portable, android, *helpers, web, repo])
+    for name in ("addons.xml", "portable.xml"):
+        index(out, name, [portable, web, repo])
+    for kodi, needs in KODIS.items():
+        android = ET.parse(script / "addon.xml").getroot()
+        android.find(".//platform").text = " ".join(ARM)
+        suffix = "" if kodi == "piers" else "-" + kodi
+        helpers = []
+        for abi in ARM:
+            template = (NATIVE / "addon.xml.in").read_text(encoding="utf-8")
+            helper = ET.fromstring(template.format(abi=abi, **needs))
+            library = helper.find("extension").get("library_android")
+            binary = NATIVE / "build" / needs["folder"] / library
+            header = binary.read_bytes()[:20]
+            if header[:4] != b"\x7fELF" or int.from_bytes(header[18:20], "little") != (40 if abi == ARM[0] else 183):
+                raise ValueError("Wrong ABI for " + library)
+            package(zips, helper, {library: binary, "COPYING": NATIVE / "COPYING"}, abi + suffix)
+            helpers.append(helper)
+        ET.SubElement(android.find("requires"), "import", addon=helper.get("id"), version=helper.get("version"))
+        package(zips, android, files, "android" + suffix)
+        index(out, kodi + ".xml", [portable, android, *helpers, web, repo])
     # Kodi reads this page as the source's file list when someone browses it (Install from zip)
     # and keeps that list in its directory cache; until Kodi restarts, CFile::Open refuses any
     # file of the folder missing from it without asking the server. So the files the repository

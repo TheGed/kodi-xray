@@ -127,7 +127,7 @@ def test_internal_usable_needs_an_engine_a_path_or_a_build(kodi, monkeypatch, tm
     binary.parent.mkdir(parents=True)
     binary.write_text("")
     assert engine.internal_usable("")
-    monkeypatch.setattr(engine, "platform_key", lambda: "android")
+    monkeypatch.setattr(engine, "platform_key", lambda: "other")
     assert not engine.internal_usable("/x")
 
 
@@ -137,7 +137,6 @@ def test_internal_usable_needs_an_engine_a_path_or_a_build(kodi, monkeypatch, tm
     ("windows", "ARM64", None),
     ("linux", "aarch64", "xray-engine-linux-aarch64.tar.gz"),
     ("linux", "armv7l", None),
-    ("android", "aarch64", None),
     ("android", "x86_64", None),
     ("macos", "x86_64", None),
 ])
@@ -148,6 +147,94 @@ def test_engine_build_per_device(kodi, monkeypatch, platform_name, machine, asse
     monkeypatch.setattr(engine, "platform_key", lambda: platform_name)
     monkeypatch.setattr(platform, "machine", lambda: machine)
     assert engine.engine_asset() == asset
+
+
+# -- the Internal engine on Android ---------------------------------------------
+
+@pytest.fixture
+def android(kodi, monkeypatch):
+    import platform
+
+    engine = importlib.import_module("resources.lib.engine")
+    monkeypatch.setattr(engine, "platform_key", lambda: "android")
+    monkeypatch.setattr(engine, "android_api", lambda: 34)
+    monkeypatch.setattr(platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(engine.sys, "maxsize", 2 ** 63 - 1)
+    return engine
+
+
+@pytest.mark.parametrize("bits, machine, api, asset", [
+    (64, "aarch64", 34, "xray-engine-android-arm64.tar.gz"),
+    (32, "aarch64", 31, "xray-engine-android-armv7.tar.gz"),  # a 32-bit Kodi on a 64-bit kernel
+    (32, "armv8l", 31, "xray-engine-android-armv7.tar.gz"),
+    (32, "armv7l", 0, "xray-engine-android-armv7.tar.gz"),  # the level could not be read
+    (64, "aarch64", 23, None),
+    (64, "x86_64", 34, None),
+])
+def test_android_engine_build_follows_kodi_not_the_kernel(android, monkeypatch, bits, machine, api, asset):
+    import platform
+
+    monkeypatch.setattr(android.sys, "maxsize", 2 ** (bits - 1) - 1)
+    monkeypatch.setattr(android, "android_api", lambda: api)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert android.engine_asset() == asset
+
+
+@pytest.mark.parametrize("place", ["cache", "files"])  # Kodi 21, Kodi 22
+def test_android_engine_lives_in_kodis_private_folder(android, monkeypatch, place):
+    translate = android.xbmcvfs.translatePath
+    monkeypatch.setattr(android.xbmcvfs, "translatePath", lambda path: (
+        "/data/user/0/org.xbmc.kodi/" + place + "/apk/assets/" if path == "special://xbmc/" else translate(path)))
+    assert android.engine_home() == "/data/user/0/org.xbmc.kodi/no_backup/kodi-xray"
+    maintenance = importlib.import_module("resources.lib.maintenance")
+    assert maintenance.paths("remove_engine") == [os.path.join(android.engine_home(), "engine")]
+    assert os.path.join(android.engine_home(), "engine-data") in maintenance.paths("clear_data")
+
+
+@pytest.mark.parametrize("bits, api, start", [
+    (64, 34, ["/system/bin/linker64"]), (32, 31, ["/system/bin/linker"]), (64, 0, ["/system/bin/linker64"]),
+    (64, 28, []),  # before Android 10 a program runs from the app's own folder
+])
+def test_android_starts_the_engine_through_the_systems_linker(android, monkeypatch, bits, api, start):
+    monkeypatch.setattr(android.sys, "maxsize", 2 ** (bits - 1) - 1)
+    monkeypatch.setattr(android, "android_api", lambda: api)
+    command, extra = android.launch_command("/data/x/xray-engine")
+    assert command == start + ["/data/x/xray-engine"]
+    assert extra["LD_LIBRARY_PATH"].replace("\\", "/") == "/data/x/_internal/lib"
+
+
+def test_an_engine_started_by_the_linker_is_recognised(android, monkeypatch):
+
+    lines = {"/proc/7/cmdline": b"/system/bin/linker64\0/d/xray-engine\0--data-dir\0/d/engine-data\0",
+             "/proc/8/cmdline": b"/system/bin/linker64\0/d/other\0--data-dir\0/d/engine-data\0"}
+    monkeypatch.setattr(android.os, "name", "posix")
+    monkeypatch.setattr(android.os.path, "isdir", lambda path: True)
+    monkeypatch.setattr(android, "open", lambda path, *_a, **_k: io.BytesIO(lines[path]), raising=False)
+    assert android._is_engine(7, "/d/engine-data") and not android._is_engine(7, "/elsewhere")
+    assert not android._is_engine(8, "/d/engine-data")
+
+
+def test_a_stale_engine_ends_where_an_app_may_not_list_the_processes(android, monkeypatch, tmp_path):
+    pid_file, killed = tmp_path / "engine.pid", []
+    pid_file.write_text("77")
+
+    def refused(_path):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(android.os, "name", "posix")
+    monkeypatch.setattr(android.os.path, "isdir", lambda _path: True)
+    monkeypatch.setattr(android.os, "listdir", refused)
+    monkeypatch.setattr(android, "_is_engine", lambda pid, data_dir=None: pid == 77)
+    monkeypatch.setattr(android, "_kill", killed.append)
+    android.kill_stale_engines(str(pid_file), "/d/engine-data")
+    assert killed == [77]
+
+
+def test_free_space_of_a_folder_not_made_yet_is_its_own_disks(kodi, monkeypatch, tmp_path):
+    space = importlib.import_module("resources.lib.space")
+    asked = []
+    monkeypatch.setattr(space.shutil, "disk_usage", lambda path: asked.append(str(path)) or types.SimpleNamespace(free=5))
+    assert space.free(str(tmp_path / "no_backup" / "kodi-xray" / "engine")) == 5
+    assert asked == [str(tmp_path)]  # not the profile's: on Android that can be another disk
 
 
 def test_no_engine_for_this_device_is_external_with_one_toast_per_session(service, kodi, controller,
@@ -2801,12 +2888,20 @@ def _free(monkeypatch, left):
     return space
 
 
+def test_an_update_needs_less_spare_room_than_a_first_install():
+    """A Sony TV has 622 MB for apps: the 75 MB archive and its 121 MB engine beside the old one fit."""
+    space = importlib.import_module("resources.lib.space")
+    archive = 75 << 20
+    assert space.engine_need(archive) == 3 * archive + space.LOW
+    assert space.engine_need(archive, update=True) == 3 * archive + space.LOW // 3
+
+
 def test_engine_install_is_refused_when_space_is_short(download, monkeypatch):
-    _free(monkeypatch, 200 << 20)
+    _free(monkeypatch, 90 << 20)
     download["archive"] = make_tar([file_member("xray-engine/xray-engine", b"new")])
     state, message = download["engine"].download_engine(force=True)
     assert state == "error" and message.startswith("Not enough free space for the Internal engine")
-    assert "200 MB is free" in message
+    assert "90 MB is free" in message
     assert (download["live"] / "xray-engine").read_text() == "old"  # the old engine stays
     # No download left behind. The empty lock file stays (1.4.2: a kernel lock, plain file).
     assert sorted(p.name for p in download["live"].parent.iterdir()) == [".install.lock", "xray-engine"]

@@ -6,6 +6,25 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.7.0, engine 36, Windows server 36
+
+The Internal engine now runs on Android, so X-Ray can run without a home server.
+
+- On Android 10 or later with an ARM processor, open Kodi X-Ray and choose Internal engine in First
+  Setup or in Settings → Setup. The download is about 80 MB, and the engine takes up about 150 MB
+  once installed (120 MB on 32-bit Kodi). Use the same buttons as on other devices to install,
+  update, and remove it.
+- The External engine works the same way as before on Android.
+- To remove the Internal engine on Android, choose Remove Internal engine in Settings before
+  uninstalling the Kodi X-Ray add-on.
+- Screen capture with MediaCodec (Surface) enabled now works in Kodi 21 on Android. It previously
+  required Kodi 22.
+- When more than 15 seconds had passed since the last X-Ray, the engine could keep reading the video
+  file from its previous position instead of jumping to where playback was paused. This caused X-Ray
+  to time out. Engine 36 fixes this on all devices.
+- X-Ray now matches an actor listed only in Kodi’s library with the same actor from another movie or
+  TV show, and uses all of their photos.
+
 ## Add-on 1.6.4, engine 35, Windows server 35
 
 X-Ray loads the cast and photos for a new movie or TV show faster.

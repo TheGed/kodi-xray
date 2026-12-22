@@ -2,6 +2,7 @@
 with Range requests; the engine reads one frame at the paused position from it."""
 import http.server
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -463,6 +464,56 @@ def test_the_video_stays_open_between_presses_and_closes_at_the_end(served, monk
     assert stream_module._KEPT.count() == 0
     frame_from_url(url, 1.0)
     assert len(opens) == 2
+
+
+def test_a_press_long_after_the_last_one_still_seeks(monkeypatch):
+    """PyAV's read timeout went on running after a read: past it, FFmpeg gave up the next seek at
+    once and read the film from where it stood (11 GB, 2026-12-22)."""
+    import importlib.util
+    from pathlib import Path
+
+    import cv2
+
+    path = Path(__file__).parents[2] / "infra" / "engine" / "smoke_test.py"
+    spec = importlib.util.spec_from_file_location("smoke_test", path)
+    smoke = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(smoke)
+    noise = np.random.default_rng(1).integers(0, 255, (480, 640, 3), dtype=np.uint8)
+    jpeg = cv2.imencode(".jpg", noise)[1].tobytes()
+    film = smoke.mjpeg_avi(jpeg, frames=120, fps=10)
+    starts = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            start = int((self.headers.get("Range") or "bytes=0-")[6:].split("-")[0])
+            starts.append(start)
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes {}-{}/{}".format(start, len(film) - 1, len(film)))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(film) - start))
+            self.end_headers()
+            try:
+                self.wfile.write(film[start:])
+            except OSError:
+                pass
+
+    monkeypatch.setattr(stream_module, "READ_TIMEOUT_MS", 500)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:{}/film".format(server.server_address[1])
+    try:
+        frame_from_url(url, 0.5)
+        before = len(starts)
+        time.sleep(0.8)
+        frame_from_url(url, 10.0)
+        assert starts[before:] and starts[before] > len(film) * 0.75  # straight to the tenth second
+    finally:
+        stream_module.close_video(url)
+        server.shutdown()
+        server.server_close()
 
 
 def test_a_kept_video_that_fails_is_opened_once_more(monkeypatch):

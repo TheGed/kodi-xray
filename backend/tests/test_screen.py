@@ -1447,6 +1447,8 @@ def test_session_skips_conflicting_alias_but_keeps_both_people_and_later_credits
              "cast": [{"name": "Actor One", "roles": ["Sonny"]}]}
     kodi = KodiMetadataProvider().get_cast(MediaPayload.model_validate(media))[0]
     known = database.upsert_person("tmdb:810", "Actor One")
+    elsewhere = database.upsert_media("other", "kodi-screen", 0, {"media_type": "movie", "unique_ids": {"tmdb": "9"}})
+    database.set_roles(elsewhere, database.upsert_person(kodi.external_id, "Actor One"), ["Somebody"])  # maybe a namesake
     conflict = PersonMetadata("tmdb:810", "Actor One", ["Other"], external_aliases=[kodi.external_id])
     following = PersonMetadata("tmdb:811", "Actor Two", ["Guest"])
     monkeypatch.setattr(svc.metadata, "get_cast", lambda _: [conflict, following])
@@ -1460,6 +1462,60 @@ def test_session_skips_conflicting_alias_but_keeps_both_people_and_later_credits
         roles = db.execute("SELECT p.name,r.role FROM roles r JOIN people p ON p.id=r.person_id "
                            "WHERE r.media_id=? ORDER BY p.name", (media_id,)).fetchall()
     assert [tuple(row) for row in roles] == [("Actor One", "Sonny"), ("Actor Two", "Guest")]
+
+
+@pytest.mark.parametrize("before", [None, "this", "same show"])
+def test_a_name_only_kodi_gave_joins_the_actor_known_from_another_title(tmp_path, before):
+    """James Caan had five photos from one movie and a single one in the next, and Kodi's photo came again."""
+    from xray.metadata.providers import KodiMetadataProvider, PersonMetadata
+
+    _, database, analyzer = build(tmp_path)
+    show = {"media_type": "episode", "show_unique_ids": {"imdb": "tt1"}}
+    first, other, media = (database.upsert_media(key, "kodi-screen", 0, data) for key, data in (
+        ("movie", {"media_type": "movie", "unique_ids": {"tmdb": "238"}}), ("e1", show), ("e2", show)))
+    known = database.upsert_person("tmdb:3085", "James Caan")
+    database.set_roles(first, known, ["Sonny Corleone"])
+    photo = "https://image.tmdb.org/t/p/{}/{}.jpg"
+    for name in "ab":
+        database.add_embedding(known, np.ones(128), "m", "1", photo.format("w300", name), 1.0)
+    member = CastMember(name="James Caan", roles=["Sonny"], image_urls=[photo.format("original", "a")])
+    kodi = KodiMetadataProvider._person(member)
+    if before:
+        person = database.upsert_person(kodi.external_id, "James Caan")
+        database.set_roles(media if before == "this" else other, person, ["Sonny"])
+        database.add_embedding(person, np.ones(128), "m", "1", photo.format("original", "a"), 1.0)
+        database.add_embedding(person, np.ones(128), "m", "1", photo.format("original", "c"), 1.0)
+    analyzer._sync_cast(media, [member])
+    claim = database.claim_gallery_job()  # the worker already fetches Kodi's photo
+    analyzer.sync_metadata_cast(media, [PersonMetadata(
+        "tmdb:3085", "James Caan", ["Sonny Corleone"], [photo.format("w300", "a")], external_aliases=[kodi.external_id])])
+    database.finish_gallery_job(claim["id"], claim=claim)
+    assert database.person_external_ids(known) == sorted([kodi.external_id, "tmdb:3085"])
+    faces = {row["person_id"] for row in database.gallery_for_media(media, "m", "1")}
+    assert faces == {known}  # one person, with the photos known from the movie
+    names = sorted(source.rsplit("/", 1)[-1] for source in database.embedding_sources(known, "m", "1"))
+    assert names == (["a.jpg", "b.jpg", "c.jpg"] if before else ["a.jpg", "b.jpg"])
+    assert [row["id"] for row in database.media_cast("e2")] == ["tmdb:3085"]
+    analyzer._sync_cast(media, [member])  # opened again
+    assert [row["id"] for row in database.media_cast("e2")] == ["tmdb:3085"]
+    with database.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 1
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_joining_a_kodi_name_keeps_the_episodes_own_credit_and_the_photo_already_read(tmp_path):
+    _, database, _ = build(tmp_path)
+    media = database.upsert_media("e1", "kodi-screen", 0, {"media_type": "episode", "show_unique_ids": {"imdb": "tt1"}})
+    known, kodi = database.upsert_person("tmdb:1", "John Smith"), database.upsert_person("kodi:1", "J. Smith")
+    database.set_roles(media, known, ["Sheriff"], series=True)
+    database.set_roles(media, kodi, ["Sheriff"])
+    with database.connect() as db:
+        db.executemany("INSERT INTO role_photos(title,person_id,source,state,vector,updated_at) VALUES('t',?,'s',?,?,0)",
+                       [(known, "queued", None), (kodi, "done", b"face")])
+        db.commit()
+        assert database.join_kodi_credit(media, "tmdb:1", ["kodi:1"], connection=db)
+        assert [tuple(row) for row in db.execute("SELECT person_id,role,series FROM roles")] == [(known, "Sheriff", 0)]
+        assert [tuple(row) for row in db.execute("SELECT person_id,state,vector FROM role_photos")] == [(known, "done", b"face")]
 
 
 def test_kodi_cast_reuses_one_connection_and_preserves_roles_cache_and_gallery(tmp_path, monkeypatch):

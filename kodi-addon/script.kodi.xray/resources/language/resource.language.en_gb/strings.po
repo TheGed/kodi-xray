@@ -83,8 +83,8 @@ msgid "Where faces are checked"
 msgstr "Where faces are checked"
 
 msgctxt "#32061"
-msgid "Internal engine (this device) uses the downloaded engine: LibreELEC, Linux or Windows on an x86-64 PC, and 64-bit ARM such as a Raspberry Pi 4/5 or CoreELEC (should work, testing welcome). On other devices choose External engine (your home server)."
-msgstr "Internal engine (this device) uses the downloaded engine: LibreELEC, Linux or Windows on an x86-64 PC, and 64-bit ARM such as a Raspberry Pi 4/5 or CoreELEC (should work, testing welcome). On other devices choose External engine (your home server)."
+msgid "Internal engine (this device) uses the downloaded engine: LibreELEC, Linux or Windows on an x86-64 PC, Android on ARM, and 64-bit ARM such as a Raspberry Pi 4/5 or CoreELEC (should work, testing welcome). On other devices choose External engine (your home server)."
+msgstr "Internal engine (this device) uses the downloaded engine: LibreELEC, Linux or Windows on an x86-64 PC, Android on ARM, and 64-bit ARM such as a Raspberry Pi 4/5 or CoreELEC (should work, testing welcome). On other devices choose External engine (your home server)."
 
 msgctxt "#32062"
 msgid "Internal engine (this device)"

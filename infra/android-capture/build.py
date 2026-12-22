@@ -1,4 +1,4 @@
-"""Build the Kodi 22 Android VFS helper. Requires Java and ziglang 0.14.1."""
+"""Build the Android VFS helper for Kodi 22 (and in omega/ for Kodi 21). Requires Java and ziglang 0.14.1."""
 import argparse
 import base64
 import hashlib
@@ -12,7 +12,8 @@ import zipfile
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
-KODI = "https://raw.githubusercontent.com/xbmc/xbmc/d686683a55/xbmc/addons/kodi-dev-kit/include/kodi/"
+KODI = "https://raw.githubusercontent.com/xbmc/xbmc/{}/xbmc/addons/kodi-dev-kit/include/kodi/"
+PIERS, OMEGA = "d686683a55", "21.2-Omega"
 GOOGLE = "https://dl.google.com/android/repository/"
 JARS = {
     "android.jar": "platform-31_r01.zip",
@@ -28,6 +29,11 @@ PINS = {'android.jar': 'd53c940da56e816deb259c3b43b667b43d82d8615029ee10fa5bff64
  'jni.h': '5df9074457c041b372f2c68ff646d6e8600cd673a223885e8df21c44c94ec667',
  'system.h': '409048c56089b8de4e3fd8830795d78188413b40f069d511f4d9989a86f728f4',
  'versions.h': '3073a46edf19341d50794a48a4b0ea1f91b5ab99e679c91aaa006f4ecbbb3ede'}
+# Kodi 21: what the helper calls is the same, the version numbers are not.
+OMEGA_PINS = {'api/addon-instance/vfs.h': PINS['api/addon-instance/vfs.h'],
+ 'api/addon_base.h': 'dbdc92e17811682978b876349e7d1d1c8d31ac9b16463a7f9bd86b3c8d1d5412',
+ 'api/filesystem.h': 'b62b3c45b46b84412e0d938ccc75460876801fda34791b1a6898e1b0145d259b',
+ 'versions.h': '193cff041aca8fe9cab0cbc14cdf869fae539c9f183c7f00a89c47d6115a2731'}
 
 
 def fetch(url):
@@ -41,8 +47,8 @@ def fetch(url):
             time.sleep(wait)
 
 
-def prepare(tools):
-    for name, expected in PINS.items():
+def prepare(tools, pins=PINS, kodi=PIERS):
+    for name, expected in pins.items():
         path = tools / name
         if path.exists():
             data = path.read_bytes()
@@ -51,7 +57,7 @@ def prepare(tools):
                                           "+/refs/tags/android-12.0.0_r1/include_jni/jni.h?format=TEXT"))
         elif name.endswith(".h"):
             key = "c-api/platform/android/system.h" if name == "system.h" else name.replace("api/", "c-api/")
-            data = fetch(KODI + key)
+            data = fetch(KODI.format(kodi) + key)
         elif name == "ecj.jar":
             data = fetch("https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.21.0/ecj-3.21.0.jar")
         else:
@@ -71,6 +77,7 @@ def run(*args):
 
 def build(out, tools):
     prepare(tools)
+    prepare(tools / "omega", OMEGA_PINS, OMEGA)
     zigdir = tools / "ziglang"
     if not zigdir.is_dir():
         import ziglang
@@ -96,18 +103,20 @@ def build(out, tools):
     (headers / "sys/types.h").write_text("typedef __PTRDIFF_TYPE__ ssize_t;\n")
     (headers / "time.h").write_text("typedef long time_t;\n")
     (headers / "string.h").write_text('extern "C" int strcmp(const char*,const char*);\n')
-    for abi, triple in [("android-armv7", "armv7a-linux-androideabi26"), ("android-aarch64", "aarch64-linux-android26")]:
-        obj = out / (abi + ".o")
-        lib = out / ("libxraysnapshot-" + abi + ".so")
-        extra = ["-mno-outline-atomics"] if abi == "android-aarch64" else []
-        run(zig, "clang", "--target=" + triple, "-std=c++17", "-ffreestanding", "-nostdinc", "-fno-exceptions",
-            "-fno-rtti", "-fvisibility=hidden", "-fPIC", *extra, "-O2", "-Wall", "-Werror", "-DBUILD_KODI_ADDON",
-            "-DADDON_INSTANCE_VERSION_VFS_USED", "-DADDON_GLOBAL_VERSION_FILESYSTEM_USED", "-I", tools,
-            "-I", out, "-I", headers, "-isystem", zigdir / "lib/include", "-c", ROOT / "snapshot.cpp", "-o", obj)
-        run(zig, "ld.lld", "-shared", "-s", "-z", "defs", "-z", "noexecstack", "-z", "relro", "-z", "now",
-            "-z", "max-page-size=16384", "--soname", lib.name, obj, "-o", lib)
-        print(abi, lib.stat().st_size, hashlib.sha256(lib.read_bytes()).hexdigest())
-
+    # The first folder searched wins: Kodi 21's own headers before Kodi 22's.
+    for folder, first in [(out, []), (out / "omega", ["-I", tools / "omega"])]:
+        folder.mkdir(exist_ok=True)
+        for abi, triple in [("android-armv7", "armv7a-linux-androideabi26"), ("android-aarch64", "aarch64-linux-android26")]:
+            obj = folder / (abi + ".o")
+            lib = folder / ("libxraysnapshot-" + abi + ".so")
+            extra = ["-mno-outline-atomics"] if abi == "android-aarch64" else []
+            run(zig, "clang", "--target=" + triple, "-std=c++17", "-ffreestanding", "-nostdinc", "-fno-exceptions",
+                "-fno-rtti", "-fvisibility=hidden", "-fPIC", *extra, "-O2", "-Wall", "-Werror", "-DBUILD_KODI_ADDON",
+                "-DADDON_INSTANCE_VERSION_VFS_USED", "-DADDON_GLOBAL_VERSION_FILESYSTEM_USED", *first, "-I", tools,
+                "-I", out, "-I", headers, "-isystem", zigdir / "lib/include", "-c", ROOT / "snapshot.cpp", "-o", obj)
+            run(zig, "ld.lld", "-shared", "-s", "-z", "defs", "-z", "noexecstack", "-z", "relro", "-z", "now",
+                "-z", "max-page-size=16384", "--soname", lib.name, obj, "-o", lib)
+            print(folder.name, abi, lib.stat().st_size, hashlib.sha256(lib.read_bytes()).hexdigest())
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -144,4 +144,4 @@ def test_engine_build_runs_the_checks():
     windows = (root / "build-windows.ps1").read_text(encoding="utf-8")
     assert "plain_files.py\" --fix" in windows and "plain_files.py\" --archive" in windows
     workflow = (Path(__file__).parents[2] / ".github" / "workflows" / "engine.yml").read_text(encoding="utf-8")
-    assert workflow.count("plain_files.py --archive") == 2
+    assert workflow.count("plain_files.py --archive") == 3

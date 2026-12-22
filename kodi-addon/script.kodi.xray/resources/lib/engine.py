@@ -2,16 +2,18 @@
 
 The engine is a self-contained folder (Python, OpenCV and the face models)
 built from infra/engine. It listens on 127.0.0.1 only and gets a random API
-token at every start. Android does not allow apps to run downloaded
-programs, so there the add-on needs an external server.
+token at every start. On Android it lives in Kodi's own private folder and is
+started through the system's linker (engine_home, launch_command).
 """
 import contextlib
+import functools
 import json
 import os
 import re
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -38,12 +40,12 @@ def platform_key():
 
 
 def internal_supported():
-    return platform_key() in ("linux", "windows", "macos")
+    return platform_key() in ("linux", "windows", "macos", "android")
 
 
 def internal_usable(engine_path=""):
     """The internal engine can run here: one is installed, a path is set by hand,
-    or a build exists for this device to download (Linux and Windows on x86-64, Linux on aarch64)."""
+    or a build exists for this device to download (engine_asset)."""
     if not internal_supported():
         return False
     if engine_path or engine_asset():
@@ -54,9 +56,44 @@ def internal_usable(engine_path=""):
         return False
 
 
+def engine_home():
+    """The folder that holds the engine, its data and its pid file: the add-on's data folder.
+    On Android that is shared storage, where nothing may run. There it is Kodi's private folder for
+    files Android doesn't back up (Context.getNoBackupFilesDir), beside the cache or files folder
+    Kodi unpacks itself into."""
+    if platform_key() == "android":
+        # special://xbmc: /data/user/0/<package>/cache/apk/assets (Kodi 21), .../files/apk/assets (22).
+        kodi = xbmcvfs.translatePath("special://xbmc/").rstrip("/").split("/")
+        if len(kodi) > 4 and kodi[-2:] == ["apk", "assets"]:
+            return "/".join(kodi[:-3] + ["no_backup", "kodi-xray"])
+    return xbmcvfs.translatePath(ADDON_DATA)
+
+
 def default_engine_path():
     name = "xray-engine.exe" if platform_key() == "windows" else "xray-engine"
-    return os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine", "xray-engine", name)
+    return os.path.join(engine_home(), "engine", "xray-engine", name)
+
+
+@functools.lru_cache(maxsize=None)
+def android_api():
+    """The device's Android API level (29 is Android 10), 0 when it can't be read."""
+    try:
+        return int(subprocess.run(["/system/bin/getprop", "ro.build.version.sdk"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def launch_command(path):
+    """(what starts the engine at `path`, environment it needs besides Kodi's). Since Android 10 an app
+    may not run a program from its own folders, only have the system's linker load it (AOSP
+    untrusted_app_all.te: system_linker_exec execute_no_trans)."""
+    if platform_key() != "android":
+        return [path], {}
+    linker = "/system/bin/linker64" if sys.maxsize > 1 << 32 else "/system/bin/linker"
+    internal = os.path.join(os.path.dirname(path), "_internal")
+    return ([path] if 0 < android_api() < 29 else [linker, path]), {
+        "LD_LIBRARY_PATH": os.path.join(internal, "lib"), "TMPDIR": engine_home()}
 
 
 STOP = threading.Event()  # set when the service stops: every wait in the add-on ends at once
@@ -111,11 +148,11 @@ class Engine:
 
     @staticmethod
     def _data_dir():
-        return os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine-data")
+        return os.path.join(engine_home(), "engine-data")
 
     @staticmethod
     def _pid_path():
-        return os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine.pid")
+        return os.path.join(engine_home(), "engine.pid")
 
     def start(self, path, port, tmdb_token):
         """Start (or restart with new settings) the engine; returns an error text or None."""
@@ -164,7 +201,12 @@ class Engine:
             env.pop("XRAY_TMDB_TOKEN", None)
             if tmdb_token:
                 env["XRAY_TMDB_TOKEN"] = tmdb_token
-            args = [path, "--data-dir", self._data_dir(), "--port", str(port)]
+            command, extra = launch_command(path)
+            if extra:  # Android: Kodi's own Python and libraries are not the engine's
+                for name in ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME"):
+                    env.pop(name, None)
+                env.update(extra)
+            args = command + ["--data-dir", self._data_dir(), "--port", str(port)]
             if version >= 6:
                 args += ["--idle-exit", str(self.IDLE_EXIT)]
             else:
@@ -320,6 +362,8 @@ def _is_engine(pid, data_dir=None):
                 args = handle.read().decode("utf-8", "replace").split("\0")
         except OSError:
             return False
+        if args[0] in ("/system/bin/linker64", "/system/bin/linker"):
+            args = args[1:]  # Android (launch_command)
         if not args or not os.path.basename(args[0]).startswith("xray-engine"):
             return False
         return data_dir is None or data_dir in args
@@ -358,9 +402,10 @@ def kill_stale_engines(pid_path, data_dir):
     except (OSError, ValueError):
         pass
     if os.name == "posix" and os.path.isdir("/proc"):
-        for name in os.listdir("/proc"):
-            if name.isdigit() and int(name) != os.getpid():
-                pids.add(int(name))
+        try:
+            pids.update(int(name) for name in os.listdir("/proc") if name.isdigit())
+        except OSError:
+            pass  # not every Android lets an app list it: the pid file is what counts
     for pid in pids:
         if pid != os.getpid() and _is_engine(pid, data_dir):
             xbmc.log("Kodi X-Ray: ending a stale engine (pid {})".format(pid), xbmc.LOGINFO)
@@ -759,6 +804,12 @@ def engine_asset():
     import platform
 
     machine = platform.machine().lower()
+    if platform_key() == "android":
+        # The kernel can be 64-bit under a 32-bit Kodi: Kodi's own Python tells which one runs.
+        # The engine's libraries need Android 7.
+        if not machine.startswith(("arm", "aarch64")) or 0 < android_api() < 24:
+            return None
+        return "xray-engine-android-{}.tar.gz".format("arm64" if sys.maxsize > 1 << 32 else "armv7")
     if machine in ("x86_64", "amd64"):
         if platform_key() == "linux":
             return "xray-engine-linux-x86_64.tar.gz"
@@ -772,7 +823,7 @@ def engine_asset():
 
 
 def engine_dir():
-    return os.path.join(xbmcvfs.translatePath(ADDON_DATA), "engine")
+    return os.path.join(engine_home(), "engine")
 
 
 def installed_version():
@@ -953,7 +1004,7 @@ def _download_engine(progress, force, lock, before_swap=None):
         with tempfile.NamedTemporaryFile(dir=target, suffix=".tar.gz", delete=False) as tmp:
             with _open_download(url) as response:
                 total = int(response.headers.get("Content-Length") or 0)
-                left, need = space.free(target), space.engine_need(total)
+                left, need = space.free(target), space.engine_need(total, _plain_dir(live))
                 if left is not None and left < need:
                     raise _NoSpace("Not enough free space for the Internal engine: it needs about {} "
                                    "while installing, and {} is free.".format(_size(need), _size(left)))

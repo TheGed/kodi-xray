@@ -67,8 +67,33 @@ jobs:
           path: out/xray-engine-windows-*
           if-no-files-found: error
           compression-level: 0
+  # Android (Kodi's own private folder, started by the system's linker): put together from pinned
+  # packages, nothing to run here. build.py checks that every library is there.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python infra/tvdb_key.py
+        env:
+          XRAY_TVDB_KEY: ${{ secrets.XRAY_TVDB_KEY }}
+      - run: pip install --require-hashes -r infra/engine/android/zig.txt && python infra/engine/android/build.py --out out
+      - name: Check the archives
+        run: |
+          for kind in arm64 armv7; do
+            python3 -I infra/engine/plain_files.py --archive out/xray-engine-android-$kind.tar.gz
+            (cd out && sha256sum xray-engine-android-$kind.tar.gz > xray-engine-android-$kind.tar.gz.sha256)
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-android
+          path: out/xray-engine-android-*
+          if-no-files-found: error
+          compression-level: 0
   publish:
-    needs: [linux, windows-x86_64]
+    needs: [linux, windows-x86_64, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -78,7 +103,7 @@ jobs:
           pattern: engine-*
           path: out
           merge-multiple: true
-      - run: cd out && test "$(ls | wc -l)" = 6 && sha256sum -c ./*.sha256
+      - run: cd out && test "$(ls | wc -l)" = 10 && sha256sum -c ./*.sha256
       - uses: softprops/action-gh-release@v3
         with:
           make_latest: false
