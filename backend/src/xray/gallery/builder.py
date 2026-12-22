@@ -22,7 +22,7 @@ from xray.db import Database
 from xray.imageurls import better_size, photo_key
 from xray.metadata import MetadataProvider
 from xray.recognition import FaceRecognitionBackend
-from xray.metadata.tvdb import PartialRoles, fold
+from xray.metadata.tvdb import PartialRoles, match_roles
 from xray.recognition.backend import load_bgr
 from xray.recognition.matching import match_embedding
 
@@ -249,29 +249,18 @@ class GalleryBuilder:
 
     def role_step(self) -> None:
         """One piece of work on role photos (engine 30), done only while no actor's photo waits: look a
-        movie up, or read one picture."""
+        movie or a show up, or read one picture."""
         title = self.database.claim_role_title()
         if title:
-            complete = True
+            show = title["title"].startswith("show:")
             try:
-                photos = self.metadata.movie_roles(title["unique_ids"])
+                photos = (self.metadata.show_roles if show else self.metadata.movie_roles)(title["unique_ids"])
+                # First: an episode opened from here on matches its own cast.
+                self.database.finish_role_title(title["title"], photos)
             except PartialRoles as part:  # keep what came; the title is looked up again in an hour
-                photos, complete = part.photos, False
-            actors: dict[str, set[str]] = {}
-            for actor, url in photos:
-                actors.setdefault(url, set()).add(fold(actor))
-            people: dict[str, list[int]] = {}
-            for person_id, name in self.database.media_people(title["media_id"]):
-                people.setdefault(fold(name), []).append(person_id)
-            wanted: dict[int, list[str]] = {}
-            for actor, url in photos:
-                # One picture of two actors, or two people of one name: whose face it is stays open.
-                if len(actors[url]) == 1 and len(people.get(fold(actor), ())) == 1:
-                    wanted.setdefault(people[fold(actor)][0], []).append(url)
-            for person_id, urls in wanted.items():
-                self.database.enqueue_role_photos(title["media_id"], person_id, list(dict.fromkeys(urls)))
-            if complete and (wanted or not photos):  # photos but nobody of the cast (only part of it known yet): asked again later
-                self.database.finish_role_title(title["title"])
+                photos = part.photos
+            for media_id in self.database.role_title_media(title["title"]):  # others opened meanwhile
+                match_roles(self.database, media_id, photos)
             return
         photo = self.database.claim_role_photo()
         if not photo:

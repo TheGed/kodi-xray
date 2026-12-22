@@ -1,6 +1,6 @@
-"""Role photos of a movie from TheTVDB (https://thetvdb.com): actors as their characters look in it.
+"""Role photos of a movie or a show from TheTVDB (https://thetvdb.com): actors as their characters look in it.
 
-One look-up per movie somebody opened, and one per leading actor it has no such photo of (the same
+One look-up per title somebody opened, and one per leading actor it has no such photo of (the same
 character in another title of the franchise), kept in the engine's cache. Never a bulk download."""
 
 from __future__ import annotations
@@ -44,6 +44,26 @@ def characters_of(role: str | None) -> set[str]:
     return {fold(re.sub(r"^\s*the\s+", "", name, flags=re.I)) for name in names} - {""}
 
 
+def match_roles(database, media_id: int, photos: list[tuple[str, str]]) -> None:
+    """Queue a title's character photos for the people in this cast."""
+    actors: dict[str, set[str]] = {}
+    for actor, url in photos:
+        actors.setdefault(url, set()).add(fold(actor))
+    people: dict[str, list[int]] = {}
+    for person_id, name in database.media_people(media_id) if photos else []:
+        people.setdefault(fold(name), []).append(person_id)
+    wanted: dict[int, list[str]] = {}
+    for actor, url in photos:
+        # One picture of two actors, or two people of one name: whose face it is stays open.
+        if len(actors[url]) == 1 and len(people.get(fold(actor), ())) == 1:
+            wanted.setdefault(people[fold(actor)][0], []).append(url)
+    known = database.role_photo_sources(media_id) if wanted else set()
+    for person_id, urls in wanted.items():
+        urls = list(dict.fromkeys(urls))
+        if any((person_id, url) not in known for url in urls):
+            database.enqueue_role_photos(media_id, person_id, urls)
+
+
 class PartialRoles(Exception):
     """TheTVDB stopped answering half way: the photos found until then."""
 
@@ -68,23 +88,20 @@ class TvdbRoles:
         without one, the photos of the same actor as the same character in the rest of the franchise."""
         if not self.key or not re.fullmatch(r"tt\d+", imdb_id):
             return []
-        with httpx.Client(timeout=10, headers={"User-Agent": "Kodi-XRay (+https://github.com/TheGed/kodi-xray)"}) as client:
+        with self._client() as client:
             found = self._get(client, f"/search/remoteid/{imdb_id}") or []
             movie = next((item["movie"] for item in found if item.get("movie")), None)
             if not movie:
                 return []
             record = self._get(client, f"/movies/{int(movie['id'])}/extended") or {}
             characters = record.get("characters") or []
-            namesakes: dict[str, set[int]] = {}
-            for item in characters:
-                if item.get("peopleId"):
-                    namesakes.setdefault(fold(item.get("personName")), set()).add(item["peopleId"])
+            namesakes = self._namesakes(characters)
             photos = []
             missing: dict[int, tuple[str, set[str]]] = {}
             for item in sorted(characters, key=lambda item: (item.get("sort") is None, item.get("sort") or 0)):
                 actor = item.get("personName")
-                if not actor or len(namesakes.get(fold(actor), ())) > 1:
-                    continue  # two actors of one name: whose photo it is stays open
+                if not actor or fold(actor) in namesakes:
+                    continue
                 image = self._role_image(item)
                 if image:
                     photos.append((actor, image))
@@ -99,6 +116,39 @@ class TvdbRoles:
                 except httpx.HTTPError as error:
                     raise PartialRoles(photos) from error
         return photos
+
+    def show(self, number: str, imdb_id: str) -> list[tuple[str, str]]:
+        """(actor, photo address) of every character of a show with a photo of its own."""
+        if not self.key or not (number or imdb_id):
+            return []
+        with self._client() as client:
+            record = self._get(client, f"/series/{int(number)}/extended") if number else None
+            if record is None and imdb_id:  # no number, or one the site no longer has
+                found = [(item.get("series") or {}).get("id") for item in self._get(client, f"/search/remoteid/{imdb_id}") or []]
+                number = next((value for value in found if value and str(value).isdecimal()), None)
+                record = self._get(client, f"/series/{int(number)}/extended") if number else None
+        characters = (record or {}).get("characters") or []
+        namesakes = self._namesakes(characters)
+        shown: dict[str, set[str]] = {}  # one picture of two people says nothing
+        for item in characters:
+            shown.setdefault(self._role_image(item) or "", set()).add(fold(item.get("personName")))
+        # Without a character it is a picture of its creator or director.
+        return [(item["personName"], image) for item in characters
+                if item.get("personName") and characters_of(item.get("name")) and (image := self._role_image(item))
+                and item.get("peopleType") in (None, "", "Actor", "Guest Star")
+                and fold(item["personName"]) not in namesakes and len(shown[image]) == 1]
+
+    @staticmethod
+    def _client() -> httpx.Client:
+        return httpx.Client(timeout=10, headers={"User-Agent": "Kodi-XRay (+https://github.com/TheGed/kodi-xray)"})
+
+    @staticmethod
+    def _namesakes(characters: list[dict]) -> set[str]:
+        """Names of two actors: whose photo it is stays open."""
+        people: dict[str, set] = {}
+        for index, item in enumerate(characters):  # one without a number may be anybody
+            people.setdefault(fold(item.get("personName")), set()).add(item.get("peopleId") or ("unknown", index))
+        return {name for name, numbers in people.items() if len(numbers) > 1}
 
     def _elsewhere(self, client: httpx.Client, movie: dict, missing: list[tuple[int, tuple[str, set[str]]]]):
         """Only in the site's official lists the movie is in (Marvel Cinematic Universe): elsewhere the

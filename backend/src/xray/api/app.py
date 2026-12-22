@@ -265,6 +265,7 @@ def session_start(request: SessionStartRequest) -> dict:
         series = svc.metadata.series_cast(media)
         if series is not None:
             svc.analyzer.sync_series_cast(media_id, series)
+    svc.analyzer.look_up_characters(media_id)
     if scope and (not failed or not svc.database.cast_scope_by_id(media_id)):
         svc.database.set_cast_scope(media_id, scope)
     if failed:

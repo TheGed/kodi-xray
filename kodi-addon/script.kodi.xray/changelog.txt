@@ -6,6 +6,18 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.6.3, engine 34, Windows server 34
+
+X-Ray now has character photos for more people in TV shows.
+
+- Engine 34 gets character photos for TV shows from both TheTVDB and TVmaze. X-Ray previously used
+  TheTVDB only for movies. TVmaze often lacks character photos for actors who joined a show later.
+  In a test of 17 episodes across six TV shows, 53 of the 86 people listed first now have a
+  character photo, up from 42. In Silo, all ten have one, up from three.
+- When you open an episode, X-Ray looks up the TV show on TheTVDB at most once a month. It saves
+  the list for other episodes.
+- X-Ray gets the new character photos the next time you open an episode.
+
 ## Add-on 1.6.2, engine 33, Windows server 33
 
 A full review of the add-on and engine fixed issues with home server connections, missing cast photos, and X-Ray when the engine updates or Kodi takes longer to pause.

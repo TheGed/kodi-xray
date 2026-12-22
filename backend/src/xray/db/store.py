@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS role_titles (
   title TEXT PRIMARY KEY,
   media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
   state TEXT NOT NULL DEFAULT 'queued',
-  updated_at REAL NOT NULL
+  updated_at REAL NOT NULL,
+  photos TEXT  -- what the site answered: another episode has other people
 );
 CREATE TABLE IF NOT EXISTS engine_settings (
   key TEXT PRIMARY KEY,
@@ -405,6 +406,8 @@ class Database:
                     elif kept != urls:
                         connection.execute("UPDATE gallery_jobs SET urls_json=? WHERE id=?", (json.dumps(kept), row["id"]))
                 connection.execute("INSERT INTO engine_settings(key,value) VALUES('role_photos','1')")
+            if "photos" not in {row[1] for row in connection.execute("PRAGMA table_info(role_titles)")}:  # engine 34
+                connection.execute("ALTER TABLE role_titles ADD COLUMN photos TEXT")
             # Engine 32 also takes a character's photos from other titles: every movie is asked about again.
             if not connection.execute("SELECT 1 FROM engine_settings WHERE key='role_photos_elsewhere'").fetchone():
                 connection.execute("UPDATE role_titles SET updated_at=0 WHERE state='done'")
@@ -762,7 +765,7 @@ class Database:
         ]
 
     # -- role photos (engine 30) ---------------------------------------------------------------
-    ROLE_RECHECK = 30 * 86400.0  # a movie looked up this long ago is asked about again
+    ROLE_RECHECK = 30 * 86400.0  # a title looked up this long ago is asked about again
     ROLE_RETRY = 3600.0          # after a failure, at the earliest
     ROLE_PHOTOS = 5              # per person and title
     # The titles with a photo to read. One pass over the titles: joined photo by photo, 16,000
@@ -790,15 +793,16 @@ class Database:
                     [(title, person_id, url, now, now - self.ROLE_RETRY) for url in urls[: self.ROLE_PHOTOS]],
                 )
 
-    def enqueue_role_title(self, media_id: int) -> None:
-        """A title was opened and its cast is known (a look-up before that would find nobody): look the
-        movie up when it is time to, and try the photos again that failed long enough ago."""
+    def enqueue_role_title(self, media_id: int) -> list[tuple[str, str]]:
+        """A title was opened and its cast is known (a look-up before that would find nobody): look it
+        up when it is time to, and try the photos again that failed long enough ago. The answer kept
+        from an earlier look-up, to match with this cast: each episode of a show has its own guests."""
         now = time.time()
         with self.connect() as connection:
             title = self._media_role_title(connection, media_id)
             if not title or not connection.execute("SELECT 1 FROM roles WHERE media_id=? LIMIT 1", (media_id,)).fetchone():
-                return
-            if title.startswith("movie:"):  # TVmaze names a show's characters with its cast
+                return []
+            if title.startswith(("movie:", "show:")):
                 connection.execute(
                     """INSERT INTO role_titles(title,media_id,updated_at) VALUES(?,?,?)
                        ON CONFLICT(title) DO UPDATE SET media_id=excluded.media_id,state='queued',updated_at=excluded.updated_at
@@ -808,6 +812,8 @@ class Database:
             connection.execute(
                 "UPDATE role_photos SET state='queued',updated_at=? WHERE title=? AND state='failed' AND updated_at < ?",
                 (now, title, now - self.ROLE_RETRY))
+            kept = connection.execute("SELECT photos FROM role_titles WHERE title=? AND state='done'", (title,)).fetchone()
+        return [tuple(photo) for photo in json.loads(kept[0])] if kept and kept[0] else []
 
     def role_work(self) -> bool:
         with self.connect() as connection:
@@ -817,20 +823,33 @@ class Database:
             ).fetchone()[0] == 1
 
     def claim_role_title(self) -> dict[str, Any] | None:
-        """A movie to look up: marked failed until `finish_role_title`, so a crash is never a loop."""
+        """A title to look up: marked failed until `finish_role_title`, so a crash is never a loop."""
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                """SELECT t.title,t.media_id,json_extract(m.metadata_json,'$.unique_ids') ids FROM role_titles t
+                """SELECT t.title,t.media_id,json_extract(m.metadata_json,
+                     CASE WHEN t.title LIKE 'show:%' THEN '$.show_unique_ids' ELSE '$.unique_ids' END) ids FROM role_titles t
                    JOIN media m ON m.id=t.media_id WHERE t.state='queued' ORDER BY m.updated_at DESC LIMIT 1""").fetchone()
             if not row:
                 return None
             connection.execute("UPDATE role_titles SET state='failed',updated_at=? WHERE title=?", (time.time(), row["title"]))
             return {"title": row["title"], "media_id": row["media_id"], "unique_ids": json.loads(row["ids"] or "{}")}
 
-    def finish_role_title(self, title: str) -> None:
+    def finish_role_title(self, title: str, photos: list[tuple[str, str]]) -> None:
         with self.connect() as connection:
-            connection.execute("UPDATE role_titles SET state='done',updated_at=? WHERE title=?", (time.time(), title))
+            connection.execute("UPDATE role_titles SET state='done',photos=?,updated_at=? WHERE title=?",
+                               (json.dumps(photos), time.time(), title))
+
+    def role_title_media(self, title: str) -> list[int]:
+        """The movie, or the episodes of the show opened so far."""
+        with self.connect() as connection:
+            return [row[0] for row in connection.execute(
+                "SELECT id FROM media WHERE json_extract(metadata_json,'$.role_title')=? ORDER BY updated_at DESC", (title,))]
+
+    def role_photo_sources(self, media_id: int) -> set[tuple[int, str]]:
+        with self.connect() as connection:
+            return {(row[0], row[1]) for row in connection.execute(
+                "SELECT person_id,source FROM role_photos WHERE title=?", (self._media_role_title(connection, media_id),))}
 
     def claim_role_photo(self) -> dict[str, Any] | None:
         """The next photo to read, the title opened last first; marked failed until it is stored."""

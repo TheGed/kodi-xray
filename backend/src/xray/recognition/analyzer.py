@@ -648,7 +648,8 @@ class SceneAnalyzer:
                     self.database.enqueue_role_photos(media_id, person_id, person.role_image_urls, connection=connection)
 
     def sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
-        self._sync_metadata_cast(media_id, cast)
+        """At session start, which looks the characters up once the whole series' cast is known too."""
+        self._sync_metadata_cast(media_id, cast, look_up=False)
 
     def sync_series_cast(self, media_id: int, cast: list[Any]) -> int:
         """The rest of a series' cast (TMDb aggregate credits), so a face from a recap or a
@@ -681,7 +682,7 @@ class SceneAnalyzer:
         self.database.drop_series_roles(media_id, twins)  # left by an earlier sync
         return added
 
-    def _sync_metadata_cast(self, media_id: int, cast: list[Any]) -> None:
+    def _sync_metadata_cast(self, media_id: int, cast: list[Any], look_up: bool = True) -> None:
         for person in cast:
             person_id = self._cast_person(person)
             if person_id is None:
@@ -690,7 +691,14 @@ class SceneAnalyzer:
             self.database.enqueue_gallery(media_id, person_id, person.image_urls)
             if person.role_image_urls:
                 self.database.enqueue_role_photos(media_id, person_id, person.role_image_urls)
-        self.database.enqueue_role_title(media_id)
+        if look_up:
+            self.look_up_characters(media_id)
+
+    def look_up_characters(self, media_id: int) -> None:
+        """TheTVDB's photos of a title's characters: now when they are known, else by the worker."""
+        from xray.metadata.tvdb import match_roles
+
+        match_roles(self.database, media_id, self.database.enqueue_role_title(media_id))
 
     def _embedded_faces(self, image: np.ndarray) -> list[tuple[FaceObservation, np.ndarray]]:
         result = []

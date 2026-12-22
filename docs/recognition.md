@@ -48,7 +48,10 @@ can provide the show's main cast and episode guests. Its data is used under the
 [TVmaze CC BY-SA terms](https://www.tvmaze.com/api).
 
 Engine 30 adds photos of characters as they appear in the movie or show. It gets
-movie photos from TheTVDB and TV show photos from TVmaze. A character photo
+movie photos from TheTVDB and TV show photos from TVmaze. Engine 34 also gets
+TV show photos from TheTVDB. It looks up each show by its TheTVDB, IMDb or TMDb
+ID at most once a month and saves the list on your device or server to match the
+cast in other episodes. It skips photos without a character name. A character photo
 never becomes a general reference photo for the actor. The engine compares the
 actors' own photos first. A character photo can produce only a sure match, never
 a "Possible" match.

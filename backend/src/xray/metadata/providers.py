@@ -825,6 +825,19 @@ class CompositeMetadataProvider(MetadataProvider):
             imdb = self.tmdb._get(f"/movie/{int(unique_ids['tmdb'])}/external_ids").get("imdb_id")
         return self.tvdb.movie(str(imdb)) if imdb else []
 
+    def show_roles(self, unique_ids: dict[str, str]) -> list[tuple[str, str]]:
+        """The same for a whole show, by the show's own ids."""
+        if not self.tvdb.key:
+            return []
+        def usable(found: dict[str, Any], suffix: str = "") -> list[str]:
+            return [value if re.fullmatch(form, value := str(found.get(name + suffix) or "")) else ""
+                    for name, form in (("tvdb", "[1-9][0-9]*"), ("imdb", "tt[0-9]+"))]
+
+        ids, tmdb_id = usable(unique_ids), str(unique_ids.get("tmdb") or "")
+        if not any(ids) and re.fullmatch("[1-9][0-9]*", tmdb_id) and self.tmdb.token:
+            ids = usable(self.tmdb._get(f"/tv/{tmdb_id}/external_ids"), "_id")
+        return self.tvdb.show(*ids)
+
     def person_info(self, person_id: str | None, name: str | None = None,
                     exclude: set[str] | None = None) -> dict[str, Any] | None:
         try:

@@ -344,18 +344,23 @@ def test_photos_found_before_tvdb_stops_answering_are_kept_and_the_rest_asked_fo
         assert connection.execute("SELECT state FROM role_titles").fetchone()[0] == "failed"  # again in an hour
 
 
+def look_up(db):
+    title = db.claim_role_title()["title"]
+    db.finish_role_title(title, [])
+
+
 def test_movies_looked_up_by_an_older_engine_are_asked_about_once_more(db, tmp_path):
     media = db.upsert_media("m", "x", 0.0, MOVIE)
     actor(db, media, 1, "One")
     db.enqueue_role_title(media)
-    db.finish_role_title(db.claim_role_title()["title"])
+    look_up(db)
     db.enqueue_role_title(media)
     assert db.claim_role_title() is None
     with db.connect() as connection:
         connection.execute("DELETE FROM engine_settings WHERE key='role_photos_elsewhere'")
     db.initialize()
     db.enqueue_role_title(media)
-    db.finish_role_title(db.claim_role_title()["title"])
+    look_up(db)
     db.initialize()
     db.enqueue_role_title(media)
     assert db.claim_role_title() is None
@@ -380,6 +385,105 @@ def test_without_a_key_or_an_id_tvdb_is_never_asked(monkeypatch):
     assert provider.movie_roles({}) == provider.movie_roles({"imdb": "0468569"}) == []
 
 
+SHOW = {"media_type": "episode", "title": "Pilot", "show_unique_ids": {"imdb": "tt14688458"}, "season": 1}
+
+
+@pytest.mark.parametrize("number,imdb,searched", [("403245", "tt1", False), ("", "tt14688458", True), ("999", "tt14688458", True)])
+def test_a_show_gives_its_characters_but_not_its_makers(monkeypatch, number, imdb, searched):
+    asked = []
+
+    def handler(request):
+        path = request.url.path.removeprefix("/v4")
+        asked.append(path)
+        if path == "/series/999/extended":
+            return httpx.Response(404)
+        return httpx.Response(200, json={"data": {
+            "/login": {"token": "t"},
+            "/search/remoteid/tt14688458": [{"movie": {"id": 1}}, {"series": {"id": None}}, {"series": {"id": 403245}}],
+            "/series/403245/extended": {"characters": [
+                {"personName": "Rebecca Ferguson", "peopleId": 1, "name": "Juliette", "image": "/juliette.jpg", "personImgURL": "/rf.jpg"},
+                {"personName": "The Creator", "peopleId": 2, "name": None, "image": "/creator.jpg", "peopleType": "Actor"},
+                {"personName": "The Host", "peopleId": 6, "name": "Host", "image": "/host.jpg", "peopleType": "Host"},
+                {"personName": "One Of", "peopleId": 7, "name": "Left", "image": "/both.jpg"},
+                {"personName": "The Two", "peopleId": 8, "name": None, "image": "/both.jpg"},
+                {"personName": "Jo Doe", "peopleId": 9, "name": "C", "image": "/c.jpg"},
+                {"personName": "Jo Doe", "peopleId": None, "name": "D", "image": "/d.jpg"},
+                {"personName": "Common", "peopleId": 3, "name": "Sims", "image": "/common.jpg", "personImgURL": "/common.jpg"},
+                {"personName": "Ann Lee", "peopleId": 4, "name": "A", "image": "/a.jpg"},
+                {"personName": "Ann Lee", "peopleId": 5, "name": "B", "image": "/b.jpg"}]}}[path]})
+
+    serve(monkeypatch, handler)
+    monkeypatch.setenv("XRAY_TVDB_KEY", "secret")
+    assert tvdb.TvdbRoles().show(number, imdb) == [("Rebecca Ferguson", "https://artworks.thetvdb.com/juliette.jpg")]
+    assert ("/search/remoteid/tt14688458" in asked) == searched
+
+
+def test_a_show_is_found_by_its_own_ids_only(monkeypatch):
+    settings = Settings.model_validate({"api_token": "x" * 32, "screen": {"enabled": True}, "tmdb_token": "y"})
+    monkeypatch.setenv("XRAY_TVDB_KEY", "secret")
+    provider, asked = CompositeMetadataProvider(settings), []
+    provider.tvdb.show = lambda number, imdb: asked.append((number, imdb)) or []
+    provider.tmdb._get = lambda path: {"tvdb_id": 371980, "imdb_id": "tt11280740"} if path == "/tv/95396/external_ids" else pytest.fail(path)
+    for ids in ({"tvdb": 1, "tmdb": 95396}, {"imdb": "tt2"}, {"tmdb": "95396"}, {"tvdb": "0", "imdb": "2", "tmdb": 95396},
+                {"tvmaze": 5}, {"tmdb": "../1"}):
+        provider.show_roles(ids)
+    severance = ("371980", "tt11280740")
+    assert asked == [("1", ""), ("", "tt2"), severance, severance, ("", ""), ("", "")]
+
+
+def test_another_episode_gets_its_guests_without_asking_again(db):
+    """The show's list is kept: a guest of episode 2 is nobody in episode 1's cast."""
+    asked = []
+    answer = [("Regular", "https://artworks.thetvdb.com/r.jpg"), ("Guest Two", "https://artworks.thetvdb.com/2.jpg"),
+              ("Guest Three", "https://artworks.thetvdb.com/3.jpg"), ("Late", "https://artworks.thetvdb.com/l.jpg")]
+    builder, media = GalleryBuilder.__new__(GalleryBuilder), []
+    builder.database = db
+
+    def show_roles(ids):
+        asked.append(ids)
+        open_episode("c", "Guest Three")  # on another Kodi, while the site answers
+        return answer
+
+    builder.metadata = SimpleNamespace(show_roles=show_roles)
+
+    def open_episode(key, *names):
+        episode = MediaPayload(**{**SHOW, "episode": ord(key)})
+        media.append(opened(db, episode, [PersonMetadata(f"tmdb:{name}", name, ["Role"]) for name in names])[0])
+
+    def pictured():
+        with db.connect() as connection:
+            return {row[0] for row in connection.execute(
+                "SELECT p.name FROM role_photos r JOIN people p ON p.id=r.person_id WHERE r.title='show:imdb:tt14688458'")}
+
+    open_episode("a", "Regular")
+    open_episode("b", "Regular", "Guest Two")  # before the worker came to it
+    builder.role_step()
+    assert pictured() == {"Regular", "Guest Two", "Guest Three"} and asked == [{"imdb": "tt14688458"}]
+    open_episode("d", "Nobody Known")
+    open_episode("d", "Nobody Known", "Late")  # the rest of its cast came at a later opening
+    assert pictured() == {"Regular", "Guest Two", "Guest Three", "Late"} and db.claim_role_title() is None
+
+    with db.connect() as connection:  # a month later the site is asked again, however often it was watched
+        connection.execute("UPDATE role_titles SET updated_at=updated_at-?", (Database.ROLE_RECHECK + 1,))
+    open_episode("d", "Nobody Known")
+    builder.role_step()
+    assert len(asked) == 2
+
+
+def test_titles_an_older_engine_looked_up_are_not_asked_about_at_once(tmp_path):
+    db = Database(tmp_path / "xray.db")
+    db.initialize()
+    media = db.upsert_media("m", "x", 0.0, MOVIE)
+    actor(db, media, 1, "One")
+    db.enqueue_role_title(media)
+    look_up(db)
+    with db.connect() as connection:  # as engine 33 left it
+        connection.execute("ALTER TABLE role_titles DROP COLUMN photos")
+    db.initialize()
+    db.enqueue_role_title(media)
+    assert db.claim_role_title() is None
+
+
 # --- the background work -----------------------------------------------------
 
 
@@ -399,7 +503,8 @@ class Faces:
 def worker(db, photos, vector=ROLE):
     settings = Settings.model_validate({"api_token": "x" * 32, "screen": {"enabled": True}})
     asked = []
-    builder = GalleryBuilder(settings, db, Faces(vector), SimpleNamespace(movie_roles=lambda ids: asked.append(ids) or photos))
+    builder = GalleryBuilder(settings, db, Faces(vector), SimpleNamespace(
+        movie_roles=lambda ids: asked.append(ids) or photos, show_roles=lambda ids: []))
     builder._download = lambda url: np.zeros((8, 8, 3), np.uint8)
     builder._select_reference_face = lambda image: ("face", 1.0, image)
     builder.asked = asked
@@ -463,6 +568,7 @@ def opened(db, media, cast):
     movie, _key = analyzer.register_screen_media(media, cast_from_metadata=False)
     waiting = db.role_work()
     analyzer.sync_metadata_cast(movie, cast)
+    analyzer.look_up_characters(movie)
     return movie, waiting
 
 
@@ -494,15 +600,13 @@ def test_a_movie_opened_again_tries_failed_photos_after_an_hour_and_the_lookup_a
     assert run(builder) == 1 and len(builder.asked) == 2  # the photo it has is not read again
 
 
-def test_a_lookup_that_matched_nobody_of_a_partial_cast_is_asked_again(db, monkeypatch):
+def test_a_lookup_that_matched_nobody_of_a_partial_cast_is_matched_again(db):
     builder = worker(db, [("Heath Ledger", STILL)])
     media = MediaPayload(**MOVIE, cast=[CastMember(name="Extra")])
     opened(db, media, KodiMetadataProvider().get_cast(media))  # TMDb did not answer: only Kodi's cast
     assert run(builder) == 1
-    later = time.time() + 2 * 3600
-    monkeypatch.setattr("xray.db.store.time.time", lambda: later)
-    movie, _ = opened(db, media, [LEDGER])
-    assert run(builder) == 2 and len(db.role_gallery(movie, "m", "1")) == 1
+    movie, _ = opened(db, media, [LEDGER])  # the answer is kept: no need to ask again
+    assert run(builder) == 1 and len(db.role_gallery(movie, "m", "1")) == 1 and len(builder.asked) == 1
 
 
 def test_an_episode_opened_offline_gets_kodis_role_photos_at_a_later_opening(db, monkeypatch):
@@ -510,7 +614,7 @@ def test_an_episode_opened_offline_gets_kodis_role_photos_at_a_later_opening(db,
     cast, builder = KodiMetadataProvider().get_cast(media), worker(db, [])
     builder._download = lambda url: (_ for _ in ()).throw(RuntimeError("offline"))
     opened(db, media, cast)
-    assert run(builder) == 1 and builder.asked == []
+    assert run(builder) == 2 and builder.asked == []  # the show looked up, and the photo
     builder._download = lambda url: np.zeros((8, 8, 3), np.uint8)
     later = time.time() + 2 * 3600
     monkeypatch.setattr("xray.db.store.time.time", lambda: later)
