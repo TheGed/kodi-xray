@@ -73,12 +73,12 @@ timeout*, *Custom engine file* and *Local engine port*.
 **Setup → Recognition**
 
 - *Where faces are checked*: **Internal engine (this device)** (the downloaded engine; Linux or Windows
-  on x86-64 such as LibreELEC on a PC; 64-bit ARM should work, testing welcome) or **External engine (your home server)** (an X-Ray server).
+  on x86-64 such as LibreELEC on a PC, or Android 10 and later on ARM; 64-bit ARM Linux should work, testing welcome) or **External engine (your home server)** (an X-Ray server).
 - For an External engine, enter the *Server address* (for example `192.168.1.10:8787`).
   Approve this device and use *Test connection* to check the server.
   *Connection timeout (seconds)* controls how long X-Ray waits for a reply.
 - Internal engine: *TMDb API key or token* (your free TMDb API key or Read Access Token),
-  *Download or update Internal engine* (about 100 MB; it installs only when there is room for
+  *Download or update Internal engine* (about 100 MB, less on Android; it installs only when there is room for
   it and 300 MB left over), *Update Internal engine automatically* (once a day and after add-on
   updates, only while nothing plays), *Remove Internal engine*, *Custom engine file* (advanced:
   leave blank to use the downloaded engine) and *Local engine port* (advanced: change only

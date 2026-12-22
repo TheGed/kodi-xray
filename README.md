@@ -6,7 +6,21 @@ Press the X-Ray button while watching a movie or a TV show: it pauses and shows 
 
 ![Kodi X-Ray putting names to the faces in The Martian](docs/images/panel-faces.jpg)
 
-## New: control X-Ray from your phone
+## New: Android runs X-Ray on its own
+
+Your Android TV, streaming box, phone or tablet can now run X-Ray without a PC or home server. In First Setup, choose **Internal engine** and let it download. Your device then recognises faces on its own, even away from home.
+
+![X-Ray on an Android phone, naming two actors in The Martian](docs/images/android-phone.jpg)
+
+| Download | 75 to 79 MB |
+|---|---|
+| **Installed** | 121 MB with 32-bit Kodi, 147 MB with 64-bit Kodi |
+| **RAM** | None while nothing plays |
+| **Needs** | Android 10 or later, an ARM processor, and Kodi 21 or 22 |
+
+Already using a home server with Android? Your setup stays the same. A home server is still the fastest option for a TV with a slow processor.
+
+## Control X-Ray from your phone
 
 Turn on Kodi’s web server under **Settings → Services → Control**. Then scan the QR code on the X-Ray start page to open the Web UI in your phone’s browser. There’s nothing to install.
 
@@ -28,7 +42,7 @@ Kodi X-Ray is a passion project. I had long wanted X-Ray in Kodi, and looking fo
 
 - **Screen capture** for movies and TV shows, including streams.
 - **The exact frame from the video file,** from any source Kodi plays from, with **Video file**.
-- **No server needed** on LibreELEC, Linux and Windows PCs.
+- **No server needed** on LibreELEC, Android, Linux and Windows PCs.
 - **A smaller, faster engine that uses no RAM while nothing plays.**
 - **A complete panel.** Two styles, four colour themes, crew, All Cast, and X-Ray Info with biography and Known For.
 - **Set it up from your phone.** Scan the QR code to open the Web UI in your browser. Run First Setup, switch engines, and change settings there.
@@ -49,15 +63,15 @@ For the details, see [Why it's built this way](#why-its-built-this-way).
 | Kodi device | Engine | Picture source |
 |---|---|---|
 | LibreELEC, Linux or Windows PC | Internal or External | Screen capture or Video file |
-| Android TV, Google TV,<br>Fire TV, Nvidia Shield | External | Screen capture with Surface on, or Video file |
+| Android TV, Google TV,<br>Fire TV, Nvidia Shield,<br>Android phones and tablets | Internal or External | Screen capture (with PixelCopy) or Video file |
 | Raspberry Pi 4/5, CoreELEC<br>(64-bit ARM)<br>*Should work · testing welcome* | Internal or External | Screen capture or Video file |
 | macOS, Apple TV, iOS,<br>32-bit ARM<br>*Should work · testing welcome* | External | Screen capture or Video file |
 
-We tested Screen capture with **MediaCodec (Surface)** on in Kodi 22 on a Sony Android TV. The Android helper supports 32-bit and 64-bit ARM devices running Android 8 or later with a compatible Kodi 22 build. [Reports from other Android devices are welcome](https://github.com/TheGed/kodi-xray/issues/3).
+**Android.** We tested X-Ray on a Sony Android TV (Android 12, Kodi 22) and a Samsung Galaxy A52s phone (Android 14, Kodi 21). The Internal engine needs Android 10 or later. Screen capture uses Android’s PixelCopy and works with Kodi’s default settings. It needs Kodi 21 or 22 and a 32-bit or 64-bit ARM device running Android 8 or later. [Reports from other Android devices are welcome](https://github.com/TheGed/kodi-xray/issues/3).
 
 **Video file** opens the video at its source. It works with seekable video files and web links. Live TV, disc images and HLS/DASH streams need Screen capture.
 
-**Tested before every release**
+**What we test on**
 
 *Home servers*
 - Debian 13 with Docker, on 2 cores of an Intel i5-7200U
@@ -65,9 +79,10 @@ We tested Screen capture with **MediaCodec (Surface)** on in Kodi 22 on a Sony A
 
 *Kodi devices*
 - LibreELEC 13 (Kodi 22) on 2 cores of an Intel i5-7200U: internal engine and both home servers
-- Sony Android TV (Android 12, Kodi 22): both home servers
+- Sony Android TV (Android 12, Kodi 22): internal engine and both home servers
+- Samsung Galaxy A52s phone (Android 14, Kodi 21): internal engine
 
-Every release is checked with a movie and a TV show, each from a local file and from a web stream.
+We use movies and TV shows, from local files and from web streams.
 
 **Time from button press to cards** (sample runs with cast photos already saved)
 
@@ -75,10 +90,15 @@ Every release is checked with a movie and a TV show, each from a local file and 
 |---|---|
 | LibreELEC 13 (Kodi 22), internal engine, Screen capture | 1–3 s |
 | LibreELEC 13 (Kodi 22), internal engine, Video file (4K web stream) | about 4 s (3–6 s) |
+| Android phone (Kodi 21, Snapdragon 778G), internal engine, Screen capture | about 1 s |
+| Android phone (Kodi 21, Snapdragon 778G), internal engine, Video file (4K, network share) | 2–3 s |
+| Android TV (Kodi 22), internal engine, Screen capture | about 3 s |
 | Android TV (Kodi 22), Debian 13 server, Screen capture | about 2 s |
 | Android TV (Kodi 22), Windows 11 server, Screen capture | about 1.6 s |
 | Android TV (Kodi 22), Debian 13 server, Video file (4K web stream) | 3–5 s |
 | Android TV (Kodi 22), Windows 11 server, Video file (4K web stream) | 3–4 s |
+
+The first time you open a movie or a TV show, an Android TV with the internal engine prepares the cast photos itself. In our tests, the first names appeared after 4 to 18 seconds and all of them within a minute.
 
 With **Video file** selected, the engine starts opening the video during playback. The first result can take longer if you press X-Ray early. Times vary with disk speed, network traffic and server load.
 
@@ -87,11 +107,12 @@ With **Video file** selected, the engine starts opening the video during playbac
 | Then | Now |
 |---|---|
 | Only video files on your own server, over NFS | **Local files, network shares and streams** |
-| You needed a home server | **LibreELEC, Linux and Windows PCs run it on their own,** including 64-bit ARM Linux |
-| Screen capture failed on Android TV with Surface on | **Screen capture works with Surface on,** on supported devices |
+| You needed a home server | **LibreELEC, Android, Linux and Windows PCs run it on their own,** including 64-bit ARM Linux |
+| Android couldn’t run the engine at all | **Android TVs, boxes, phones and tablets find the faces themselves** |
+| Screen capture failed on Android TV with Surface on | **Screen capture works with Surface on,** in Kodi 21 and 22 |
 | About 17 s for X-Ray on a 4K web stream with Video file | **About 4 s,** with the exact same frame |
 | The engine stayed in RAM as long as Kodi ran, about 170 MB on LibreELEC | **No RAM while nothing plays** |
-| The engine took 295 MB on disk | **212 MB,** and about 100 MB to download |
+| The engine took 295 MB on disk | **212 MB** on a PC and from **121 MB** on Android |
 
 ## Help us test
 
@@ -109,9 +130,9 @@ We can't test every device and stream. If you have one of these, please tell us 
 
 **You need**
 
-- Kodi 22
+- Kodi 22, or Kodi 21 on Android
 - A free TMDb **API Key** or **API Read Access Token**: [sign up](https://www.themoviedb.org/signup), then request one as a *Developer* under [Settings → API](https://www.themoviedb.org/settings/api)
-- About 650 MB of free disk space to install the internal engine. It takes 212 MB once installed.
+- Free disk space to install the internal engine: about 650 MB on a PC (212 MB once installed), or about 550 MB on Android (121 to 147 MB once installed)
 
 **What it uses**
 
@@ -190,13 +211,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.7.0** | Through the Kodi X-Ray Repository |
+| Kodi add-on | **1.7.0.1** | Through the Kodi X-Ray Repository |
 | Engine and Docker image | **36** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
 | Windows server | **36** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.7.0** · On Android, X-Ray can now run without a home server using the Internal engine, and Screen capture now works in Kodi 21 too. [Full changelog](CHANGELOG.md).
+**1.7.0.1** · On Android, X-Ray can now run without a home server using the Internal engine, and Screen capture now works in Kodi 21 too. In Faces, outlines line up with the faces on phones. [Full changelog](CHANGELOG.md).
 
 If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place.
 
@@ -208,11 +229,11 @@ Faces are matched on your Kodi device or on your own home server. With **Screen 
 
 - **Screen capture takes a screenshot.** When you press the button, Kodi takes a screenshot of the paused video and sends it to the engine. This also works with streams when the player allows capture.
 - **Video file opens the file where it is.** The original add-on could only read files on a server over NFS. **Video file** opens the video directly at its source and reads the paused frame from it. It works with every source Kodi plays from (local disks, SMB, NFS, WebDAV, HTTP and FTP) and with add-on streams that play from a web link, up to 4K Dolby Vision. Share passwords and stream links never leave Kodi.
-- **Screen capture on Android.** With MediaCodec (Surface) on, Kodi sends video straight to a separate surface. X-Ray uses Android’s PixelCopy to get the paused picture from that surface. It sends the picture to your External engine for recognition.
+- **Screen capture on Android.** With MediaCodec (Surface) on, Kodi sends video straight to a separate surface. X-Ray uses Android’s PixelCopy to get the paused picture from that surface. It passes the picture to the engine, on your device or on your home server.
 - **PyAV reads the paused frame.** It jumps to the keyframe before the paused moment and decodes only from there. It gets the exact same frame about three times faster than OpenCV's video reader.
-- **Smaller builds save space.** Stock OpenCV and PyAV each include a full copy of FFmpeg. We rebuilt OpenCV with just what's needed to detect and recognise faces and read pictures, and rebuilt PyAV with an FFmpeg that only decodes. The engine takes 212 MB installed instead of 295 MB.
+- **Smaller builds save space.** Stock OpenCV and PyAV each include a full copy of FFmpeg. We rebuilt OpenCV with just what's needed to detect and recognise faces and read pictures, and rebuilt PyAV with an FFmpeg that only decodes. The engine takes 212 MB installed instead of 295 MB, and from 121 MB on Android.
 - **YuNet and SFace handle faces.** These small models come from the original engine and run on an ordinary CPU without a graphics card.
-- **The engine runs alongside Kodi where it can.** Most people don't have a home server, so the engine runs alongside Kodi on LibreELEC, Linux and Windows PCs. Android doesn't let apps run downloaded programs, so Android devices use a home server. The one-click installer turns a Windows PC into one.
+- **The engine runs alongside Kodi.** Most people don’t have a home server, so the engine runs on the same device as Kodi: LibreELEC, Android, Linux and Windows PCs. Android apps can’t start downloaded programs directly, so X-Ray uses Android’s own program loader to start the engine from Kodi’s private folder. The one-click installer turns a Windows PC into a home server for other devices.
 - **The add-on is pure Python.** Kodi has no portable way to bring packages like OpenCV to every device, so the add-on only talks to the engine, a separate program with its own Python. The add-on is the same on every Kodi device.
 - **TMDb supplies the cast.** It has the cast, characters and photos for a movie or a TV show, using the IDs Kodi's library usually has. TVmaze fills in the gaps.
 - **Characters have their own photos.** TheTVDB supplies in-character photos for movies and TV shows, and TVmaze adds more for TV shows. These photos help X-Ray recognise actors in makeup or costume. If a movie has no photo of a character, X-Ray uses photos of the same actor as the same character from other titles in the franchise.
@@ -230,4 +251,5 @@ MIT licence: [LICENSE](LICENSE).
 - The original add-on and first face engine: [Zewkin/kodi-xray](https://github.com/Zewkin/kodi-xray).
 - Face detection and recognition: YuNet and SFace from [OpenCV Zoo](https://github.com/opencv/opencv_zoo).
 - Metadata and images: [TMDb](https://www.themoviedb.org/), [TVmaze](https://www.tvmaze.com/) and [TheTVDB](https://thetvdb.com/). This product uses the TMDb API but is not endorsed or certified by TMDb. Metadata provided by TheTVDB. Please consider adding missing information or subscribing.
-- Developed with [Claude Code](https://claude.com/claude-code), with help from OpenAI Codex on parts of the panel design. The maintainer directed the work and tests every release on real hardware.
+- Python and prebuilt packages for the Android engine: [Flet](https://github.com/flet-dev).
+- Developed with [Claude Code](https://claude.com/claude-code), with help from OpenAI Codex on parts of the panel design. The maintainer directed the work and tests it on real hardware.

@@ -71,7 +71,7 @@ add-on list) re-runs the checks and shows the next step.
   Screen capture*.
 - **Can't capture video with MediaCodec (Surface).** Check for updates to the
   Kodi X-Ray Repository and Kodi X-Ray. The Screen capture helper needs Android 8
-  or later on ARM and a compatible Kodi 22 build. Some videos restrict capture.
+  or later on ARM and Kodi 21 or 22. Some videos restrict capture.
   You can leave Surface on and use *Settings → Playback → Picture source → Video file*
   for a seekable video.
 - **Video file enabled.** Automatic switches after two failed screenshots with

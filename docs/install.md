@@ -33,9 +33,16 @@ ARM machines but has not been tried on a real ARM Kodi box yet; a Pi with 2 GB o
 RAM or more is advised. CoreELEC Amlogic-ng and Raspberry Pi 2/3 run 32-bit ARM
 and have no engine; macOS has none yet either.
 
-## Android, Fire TV, Apple TV and 32-bit ARM boxes: a server on your network
+**Android TV, Google TV, Fire TV, Nvidia Shield, phones and tablets.** The Internal engine needs
+Android 10 or later, an ARM processor and about 550 MB of free space while it installs. It takes
+121 MB with 32-bit Kodi and 147 MB with 64-bit Kodi. Android doesn’t back it up, and other apps
+can’t open it: it is kept in Kodi’s private folder. Removing the X-Ray add-on leaves it there, so
+choose **Remove Internal engine** in Settings first. Uninstalling Kodi removes both.
 
-Android does not let apps run downloaded programs, so these devices use
+## Apple TV, macOS and 32-bit ARM Linux boxes: a server on your network
+
+These devices have no Internal engine yet. Other devices can use a server too: it is faster than a TV
+with a slow processor. Choose
 **Settings → Setup → Where faces are checked → External engine (your home server)** to run the
 engine on another machine. Screen capture sends the paused picture to the server.
 Video file sends a private address the server uses to read the frame through

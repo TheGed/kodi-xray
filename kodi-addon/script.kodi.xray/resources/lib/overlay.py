@@ -1186,9 +1186,21 @@ class OverlayWindow:
             vx, vy, vw, vh = 0.0, 0.0, float(width), float(height)
         else:
             frame = picture.get("frame", {"width": 1920, "height": 1080})
-            view = compute_viewport(frame["width"], frame["height"], width, height, self._view_mode)
-            vx, vy, vw, vh = view.x, view.y, view.w, view.h
+            # Kodi stretches its GUI over the whole screen, never the video: on a phone (or any screen
+            # that isn't 16:9) the picture is placed in the screen's own pixels first.
+            screen_w, screen_h = self._screen_size()
+            view = compute_viewport(frame["width"], frame["height"], screen_w, screen_h, self._view_mode)
+            sx, sy = width / float(screen_w), height / float(screen_h)
+            vx, vy, vw, vh = view.x * sx, view.y * sy, view.w * sx, view.h * sy
         return (vx + box["x"] * vw, vy + box["y"] * vh, box["w"] * vw, box["h"] * vh)
+
+    def _screen_size(self):
+        """The screen in real pixels; the GUI's own size when Kodi doesn't tell."""
+        try:
+            size = int(xbmcgui.getScreenWidth()), int(xbmcgui.getScreenHeight())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            size = (0, 0)
+        return size if min(size) > 0 else getattr(self, "_size", (1920, 1080))
 
     def _face_rect(self, person):
         """Face box in GUI pixels, or None when it can't be mapped."""
@@ -3864,12 +3876,9 @@ class OverlayWindow:
     def _target_at(self, x, y):
         """The click target under a mouse position in screen pixels, or None."""
         width, height = getattr(self, "_size", (1920, 1080))
-        try:
-            screen_w, screen_h = int(xbmcgui.getScreenWidth()), int(xbmcgui.getScreenHeight())
-        except (AttributeError, RuntimeError, TypeError, ValueError):
-            screen_w, screen_h = width, height
-        gx = x * width / float(screen_w or width)
-        gy = y * height / float(screen_h or height)
+        screen_w, screen_h = self._screen_size()
+        gx = x * width / float(screen_w)
+        gy = y * height / float(screen_h)
         targets = [(entry["gui"], ("entry", index)) for index, entry in enumerate(self.selectables)
                    if entry.get("gui")]
         targets += list(getattr(self, "click_extras", None) or [])

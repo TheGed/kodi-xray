@@ -480,6 +480,23 @@ def test_old_hidden_score_reads_as_off_and_turning_it_on_shows_percent(overlay):
     assert "Match details: On" in [t.text for t in labels(window)]
 
 
+@pytest.mark.parametrize("screen, left, width", [
+    ((2312, 1080), 1593.6, 74.7),   # a phone: 16:9 video between bars, Kodi's GUI stretched over all of it
+    ((3440, 1440), 1527.8, 67.0),   # a 21:9 PC screen
+    ((1920, 1080), 1723.0, 90.0), ((3840, 2160), 1723.0, 90.0),  # a TV: as always
+])
+def test_a_face_box_lies_on_the_face_on_a_screen_that_is_not_16_9(overlay, monkeypatch, screen, left, width):
+    """The Martian on a Galaxy A52s (2312 x 1080): the box beside Chiwetel Ejiofor's face, 2026-12-23."""
+    import sys
+
+    window = render(overlay, "faces")
+    window.result = dict(RESULT, source="file", frame={"width": 1920, "height": 1080})
+    monkeypatch.setattr(sys.modules["xbmcgui"], "getScreenWidth", lambda: screen[0], raising=False)
+    monkeypatch.setattr(sys.modules["xbmcgui"], "getScreenHeight", lambda: screen[1], raising=False)
+    x, y, w, h = window._box_rect({"x": 1723 / 1920, "y": 0.25, "w": 90 / 1920, "h": 0.1})
+    assert (round(x, 1), round(w, 1)) == pytest.approx((left, width), abs=1.0) and (y, h) == pytest.approx((270, 108))
+
+
 def test_face_cards_never_cover_a_face(overlay):
     window = render(overlay, "faces")
     assert window.style == "faces"
