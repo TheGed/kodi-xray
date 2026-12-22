@@ -26,7 +26,7 @@ $models = @{
 }
 foreach ($name in $models.Keys) {
   $file = "$work\models\$name"
-  Invoke-WebRequest $models[$name][0] -OutFile $file -UseBasicParsing
+  Invoke-WebRequest $models[$name][0] -OutFile $file -TimeoutSec 120 -MaximumRetryCount 4 -RetryIntervalSec 15  # PowerShell 7
   if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLower() -ne $models[$name][1]) { throw "checksum mismatch: $name" }
 }
 

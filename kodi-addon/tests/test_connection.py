@@ -309,7 +309,7 @@ def test_home_waits_for_the_current_external_check(service, check, kodi, monkeyp
         return False
     monkeypatch.setattr(home.MONITOR, "waitForAbort", wait)
     service._thread = lambda work, name: work()
-    home._open_settings(home.xbmcaddon.Addon())
+    home._open_settings()
     assert home._menu_status(True)[2:] == (None, "Connected · External engine 25")
     assert len(calls) == 2
 

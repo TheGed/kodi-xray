@@ -7,6 +7,7 @@ import os
 import runpy
 import time
 import sys
+import threading
 import tarfile
 import types
 import urllib.parse
@@ -3035,17 +3036,17 @@ def test_unsafe_archive_names(download, monkeypatch, name, windows, unsafe):
     assert engine._unsafe_name(name) is unsafe
 
 
-def test_no_engine_ping_while_an_update_swaps_it(service, monkeypatch):
+def test_an_engine_ended_by_its_update_is_not_restarted(service, controller):
+    """Asked on all the same: without a word for two minutes the engine stops itself, mid-film."""
     c = service
-    controller = importlib.import_module("resources.lib.controller")
-    c.engine_live, c.engine_starting, c.engine_failures, c.next_ping = True, False, 0, 0
-    monkeypatch.setattr(c, "engine_mode", lambda: "internal")
+    c.start_engine()
+    feed(c, ("engine", c.engine.serial, True, None))
+    starts, c.next_ping, c.engine_restarted_at = c.engine.starts, 0, -1000
     controller.HOME.setProperty("XRay.Downloading", "true")
-    try:
-        c._ping_engine()
-    finally:
-        controller.HOME.clearProperty("XRay.Downloading")
-    assert c.next_ping == 0 and c.results.empty()
+    c._ping_engine()
+    assert c.next_ping > 0
+    feed(c, ("ping", c.engine.serial, "down", None))
+    assert c.engine.starts == starts and not c.engine_failures
 
 
 def test_library_title_opens_only_the_matching_year(service, monkeypatch):
@@ -4526,10 +4527,9 @@ def test_settings_action_from_the_start_page_runs_then_reopens_settings(kodi, mo
     monkeypatch.setattr(home.checks, "run",
                         lambda: events.append(("test_connection", window.getProperty("XRay.SettingsAction"))))
     monkeypatch.setattr(home, "wait_for_engine_download", lambda *a, **k: None)
-    first = home.xbmcaddon.Addon()
-    home._open_settings(first)
+    home._open_settings()
     assert events == ["settings", (action, ""), "settings", (other, ""), "settings"]
-    assert addons[0] is first and addons[1] is not first
+    assert len({id(addon) for addon in addons}) == 3
     assert not window.getProperty("XRay.SettingsAction")
 
 
@@ -4913,3 +4913,153 @@ def test_a_pillow_that_fails_at_the_save_costs_neither_the_press_nor_the_session
     broken = types.SimpleNamespace(frombuffer=lambda *_: types.SimpleNamespace(save=save))
     monkeypatch.setattr(frame_pack, "_image", lambda: broken)
     assert frame_pack.warm() is False and frame_pack.pack(bytes(64 * 64 * 4), 64, 64) is None
+
+
+# -- Opus 5.6 review, 2026-12-22 -----------------------------------------------------------------
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_an_engine_replaced_during_a_press_is_asked_again(service, kodi, controller, panels, monkeypatch, starts):
+    """Its dock said "Finding faces" for good: the old engine's answer is not this engine's."""
+    c, sent = service, []
+    c.start_engine()
+    feed(c, ("engine", c.engine.serial, True, None))
+    _press(c, kodi, controller, monkeypatch, spawn=lambda *a: sent.append(a))
+    owner, generation = c._request_owner(), c.generation
+    assert c._analysing["phase"] == "match"
+    c.engine.error = None if starts else "X-Ray engine failed to start"
+    c._progress = {"generation": generation, "engine": None, "portraits": None, "step": ("matching", 1, 3)}
+    controller.HOME.setProperty("XRay.RestartEngine", "true")
+    c.tick()
+    feed(c, ("xray", generation, _answer(), None, owner))
+    if not starts:
+        assert c.overlay.result["analysing"] and c._analysing["close_at"]  # says why, then closes
+        return
+    assert c._progress is None and c.retry_pending  # nothing writes the old engine's step over it
+    asked = len(sent)
+    feed(c, ("engine", c.engine.serial, True, None))
+    assert [entry[0] for entry in sent[asked:] if entry[0] != "session"] == ["xray"]
+    feed(c, ("xray", c.generation, _answer(), None))
+    assert c.overlay.view != "analysing"
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_the_panel_returns_however_long_the_page_was_open(service, kodi, controller, monkeypatch, opened):
+    c, clock, shown = service, [1000.0], []
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    c.overlay = types.SimpleNamespace(snapshot=lambda: {}, close=lambda: None)
+    c._last_result = {"people": []}
+    monkeypatch.setattr(c, "_show", shown.append)
+    page = "plugin://plugin.video.example"
+    c._open_videos(page + "/?x", page)
+    kodi.true.add("Player.HasVideo")
+    if opened:
+        kodi.true.add("Window.IsActive(videos)")
+        monkeypatch.setattr(controller.xbmc, "getInfoLabel", lambda _label: page + "/?x")
+    c._watch_return()
+    clock[0] += 60 if opened else 21
+    kodi.true.discard("Window.IsActive(videos)")  # Back to Kodi's Videos menu, or it never opened
+    c._watch_return()
+    c._reopen_tick()
+    clock[0] += 0.1
+    kodi.true.add("Window.IsActive(fullscreenvideo)")  # Kodi carries the order out a moment later
+    c._reopen_tick()
+    assert shown == [{"people": []}]
+
+
+@pytest.mark.parametrize("pauses", [True, False])
+def test_video_file_asks_once_the_video_has_paused(service, kodi, controller, panels, monkeypatch, pauses):
+    """Kodi can report the pause late: an answer before it was dropped and the dock stayed."""
+    c, clock, asked = service, [1000.0], []
+    monkeypatch.setattr(controller.time, "monotonic", lambda: clock[0])
+    kodi.settings.update(frame_source="file")
+    monkeypatch.setattr(controller, "play_pause", lambda _pause: None)
+    monkeypatch.setattr(controller, "active_video_player_id", lambda: 1)
+    monkeypatch.setattr(controller, "load_adapter", lambda: types.SimpleNamespace(
+        visibility_condition=lambda: "Player.Paused"))  # the real ones ask for it too
+    c._request_scene = lambda: asked.append(clock[0])
+    kodi.true.add("VideoPlayer.IsFullscreen")
+    kodi.true.discard("Player.Paused")
+    controller.HOME.setProperty("XRay.Manual", "true")
+    c.tick()
+    assert c.overlay.view == "analysing"  # the dock the instant the key is pressed
+    for _ in range(5):
+        c.tick()
+        clock[0] += 0.1
+    assert not asked
+    if pauses:
+        kodi.true.add("Player.Paused")
+        c.tick()
+        assert len(asked) == 1 and c.overlay.view == "analysing"
+    else:
+        clock[0] += 2
+        c.tick()
+        assert not asked and c.overlay is None and c._pause_wait is None
+
+
+def test_each_press_tries_an_engine_that_could_not_start(service, kodi, controller, panels, monkeypatch):
+    c, spawn = service, service._spawn
+    c.engine.error, c.engine.alive = "X-Ray engine failed to start", False
+    c.start_engine()
+    c.engine.error = None
+    c.engine_restarted_at = -1000
+    starts = c.engine.starts
+    _press(c, kodi, controller, monkeypatch, spawn=spawn)
+    assert c.engine.starts == starts + 1
+
+
+def test_a_stalled_download_ends_with_the_service(kodi, monkeypatch):
+    import http.server
+
+    engine = importlib.import_module("resources.lib.engine")
+    stalled = threading.Event()
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            if self.path == "/sha":
+                self.end_headers()
+                self.wfile.write(b"0" * 64)
+                return
+            self.send_header("Content-Length", "100000000")
+            self.end_headers()
+            self.wfile.write(b"x" * 1000)
+            self.wfile.flush()
+            stalled.set()
+            self.rfile.read(1)  # until the other side hangs up
+
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    site.daemon_threads = True
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:{}".format(site.server_address[1])
+    monkeypatch.setattr(engine, "engine_asset", lambda: "a")
+    monkeypatch.setattr(engine, "latest_release", lambda _asset: ("engine-v99", base + "/file", base + "/sha"))
+    monkeypatch.setattr(engine.space, "free", lambda *_: None)
+    done = []
+    worker = threading.Thread(target=lambda: done.append(engine.download_engine(lambda _percent: False)), daemon=True)
+    worker.start()
+    try:
+        assert stalled.wait(5)
+        time.sleep(0.1)
+        engine.STOP.set()
+        engine.end_download()
+        worker.join(1.5)
+        assert not worker.is_alive() and done
+        engine.end_download()  # nothing open any more
+    finally:
+        engine.STOP.clear()
+        site.shutdown()
+
+
+def test_settings_from_the_start_page_keep_what_a_phone_changed(kodi, monkeypatch):
+    """Settings saves every value of the Addon it was opened with: never the start page's old one."""
+    import resources.lib.home as home
+
+    pages = [home.xbmcaddon.Addon()]
+    monkeypatch.setattr(home.xbmcaddon.Addon, "openSettings", lambda self: pages.append(self), raising=False)
+    monkeypatch.setattr(home, "take_settings_action", lambda: "")
+    monkeypatch.setattr(home, "wait_for_engine_download", lambda *_a, **_k: None)
+    home.finish_setup(pages[0], "server")
+    assert len(pages) == 2 and pages[1] is not pages[0]

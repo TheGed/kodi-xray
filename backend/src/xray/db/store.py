@@ -563,7 +563,7 @@ class Database:
                           AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.person_id=gallery_jobs.person_id))
                       OR {self.UNASKED}
                       OR (gallery_jobs.updated_at < ? AND EXISTS (SELECT 1 FROM people p
-                          WHERE p.id=gallery_jobs.person_id AND p.photos_asked=?))""",
+                          WHERE p.id=gallery_jobs.person_id AND ABS(p.photos_asked)=?))""",
                 (media_id, person_id, json.dumps(urls), now, now, now - self.ASK_RETRY, self.ASK_FAILED),
             )
             self._jobs_added.pending = True  # the worker is woken once this is committed
@@ -579,10 +579,10 @@ class Database:
     PENDING = ("((g.state IN ('queued','retry') AND g.attempts < 4)"
                " OR (g.state='running' AND (g.updated_at >= :stale OR g.attempts < 4)))")
 
-    ASK_FAILED = 1.0     # photos_asked: TMDb was asked and did not answer
+    ASK_FAILED = 1.0     # photos_asked: TMDb was asked and did not answer (-1: another site, no TMDb id yet)
     ASK_RETRY = 3600.0   # then again after this long, at the earliest
     UNASKED = ("EXISTS (SELECT 1 FROM people p JOIN person_aliases a ON a.person_id=p.id"
-               " WHERE p.id=gallery_jobs.person_id AND p.photos_asked=0 AND a.external_id LIKE 'tmdb:%')")
+               " WHERE p.id=gallery_jobs.person_id AND p.photos_asked<=0 AND a.external_id LIKE 'tmdb:%')")
 
     def recover_gallery_jobs(self) -> int:
         """At worker start: jobs left running by a worker that stopped go back to the queue, the
@@ -643,10 +643,11 @@ class Database:
             return connection.execute(
                 "SELECT 1 FROM people WHERE id=? AND photos_asked>=?", (person_id, since)).fetchone() is not None
 
-    def set_photos_asked(self, person_id: int, answered: bool) -> None:
+    def set_photos_asked(self, person_id: int, answered: bool, on_tmdb: bool = True) -> None:
+        """Without a TMDb id only a failure is kept: TMDb is still to be asked once the id is known."""
+        value = (time.time() if on_tmdb else 0.0) if answered else (self.ASK_FAILED if on_tmdb else -self.ASK_FAILED)
         with self.connect() as connection:
-            connection.execute("UPDATE people SET photos_asked=? WHERE id=?",
-                               (time.time() if answered else self.ASK_FAILED, person_id))
+            connection.execute("UPDATE people SET photos_asked=? WHERE id=?", (value, person_id))
 
     @staticmethod
     def _owns_claim(connection: sqlite3.Connection, claim: sqlite3.Row, person_id: int) -> bool:

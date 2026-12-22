@@ -687,3 +687,14 @@ def test_tmdb_person_info_checks_id_from_search_result(tmp_path, monkeypatch):
 
     monkeypatch.setattr(provider, "_get", fake_get)
     assert provider.person_info(None, name="Actor") is None
+
+
+def test_two_actors_of_one_name_stay_two_people():
+    from xray.metadata.providers import PersonMetadata, _merge_cast
+
+    first = PersonMetadata("tmdb:1", "John Smith", ["Cop"], ["https://a/1.jpg"])
+    second = PersonMetadata("tmdb:2", "John Smith", ["Waiter"], ["https://a/2.jpg"])
+    kodi = PersonMetadata("kodi:x", "John Smith", ["Cop"])
+    merged = _merge_cast(_merge_cast([first, second], [second]), [kodi])
+    assert [(p.external_id, p.roles, p.image_urls, p.external_aliases) for p in merged] == [
+        ("tmdb:1", ["Cop"], ["https://a/1.jpg"], ["kodi:x"]), ("tmdb:2", ["Waiter"], ["https://a/2.jpg"], [])]

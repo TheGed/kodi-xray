@@ -5,10 +5,12 @@ built from infra/engine. It listens on 127.0.0.1 only and gets a random API
 token at every start. Android does not allow apps to run downloaded
 programs, so there the add-on needs an external server.
 """
+import contextlib
 import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -382,6 +384,38 @@ def wait_port_free(port, timeout):
             return True
         if time.monotonic() >= deadline or stop_wait(0.2):
             return False
+
+
+_DOWNLOAD = [None]  # the engine archive's response while it is read, under the lock
+_DOWNLOAD_LOCK = threading.Lock()
+
+
+def end_download():
+    """The service stops: a stalled download would keep its thread, and Kodi, for up to a minute.
+    (On Windows the other end has to answer the hang-up: a dead line still takes that minute.)"""
+    with _DOWNLOAD_LOCK:  # its socket's number is not another one's yet
+        if _DOWNLOAD[0] is None:
+            return
+        try:
+            connection = socket.socket(fileno=_DOWNLOAD[0].fileno())
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            finally:
+                connection.detach()  # the download's own thread closes it
+        except (OSError, AttributeError, ValueError):
+            pass  # it ended by itself
+
+
+@contextlib.contextmanager
+def _open_download(url):
+    with urllib.request.urlopen(url, timeout=60) as response:
+        with _DOWNLOAD_LOCK:
+            _DOWNLOAD[0] = response
+        try:
+            yield response
+        finally:
+            with _DOWNLOAD_LOCK:
+                _DOWNLOAD[0] = None
 
 
 class _Cancelled(Exception):
@@ -917,7 +951,7 @@ def _download_engine(progress, force, lock, before_swap=None):
             expected = response.read().decode("utf-8").split()[0].lower()
         digest = hashlib.sha256()
         with tempfile.NamedTemporaryFile(dir=target, suffix=".tar.gz", delete=False) as tmp:
-            with urllib.request.urlopen(url, timeout=60) as response:
+            with _open_download(url) as response:
                 total = int(response.headers.get("Content-Length") or 0)
                 left, need = space.free(target), space.engine_need(total)
                 if left is not None and left < need:

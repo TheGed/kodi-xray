@@ -844,6 +844,12 @@ def _merge_cast(primary: list[PersonMetadata], secondary: list[PersonMetadata]) 
         person_names = [_normalize_name(name) for name in [person.name] + person.name_aliases]
         matches = {names[name] for name in person_names if name in names}
         key = next(iter(matches)) if len(matches) == 1 else _normalize_name(person.name)
+        known = merged.get(key)
+        if known and known.external_id != person.external_id and all(
+                value.startswith("tmdb:") for value in (known.external_id, person.external_id)):
+            # Two people of one name in one title: their photos never mix. The other sources know
+            # only the name; it stays the first billed's.
+            key = person.external_id
         if key not in merged:
             merged[key] = PersonMetadata(
                 external_id=person.external_id,
@@ -867,5 +873,8 @@ def _merge_cast(primary: list[PersonMetadata], secondary: list[PersonMetadata]) 
             if value != current.name and value not in current.name_aliases
         )
         for name in person_names:
-            names[name] = key
+            if key == person.external_id:
+                names.setdefault(name, key)
+            else:
+                names[name] = key
     return list(merged.values())

@@ -3439,3 +3439,36 @@ def test_a_very_long_name_leaves_room_for_the_count_and_the_note(overlay):
     row = sorted((c for c in visible_controls(w) if c.text and c.y == 308), key=lambda c: c.x)
     assert [c.text.strip()[:12] for c in row][::3] == ["Actor Photos", "Used in Ever"]
     assert all(a.x + a.w <= b.x for a, b in zip(row, row[1:]))
+
+
+def test_a_failed_all_cast_is_asked_again_and_never_drops_a_good_list(overlay):
+    w, calls, answers = render(overlay, "bottom"), [], [TimeoutError("waking"), "cast", TimeoutError(), {}, "cast"]
+
+    def loader(fresh=False):
+        answer = answers[len(calls)]
+        calls.append(1)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer and {"cast": [{"id": "tmdb:1", "name": "Ann", "roles": ["R"]}]}
+
+    w.activate(lambda *_: None, lambda *_: None, loader)
+    w._open_cast()
+    assert "Cast unavailable for this title" in [c.text for c in labels(w)]
+    for count in (2, 2):  # a good list is not asked for again
+        w._on_action(10)
+        w._open_cast()
+        assert len(calls) == count and w.cast[0]["name"] == "Ann"
+    w._cast_stale = True  # more credits came meanwhile
+    for count in (3, 4, 5, 5):
+        w._on_action(10)
+        w._open_cast()
+        assert len(calls) == count and w.cast[0]["name"] == "Ann"
+
+
+def test_the_style_key_keeps_faces_where_it_does_not_fit(overlay, monkeypatch):
+    saved = []
+    monkeypatch.setattr(overlay.xbmcaddon.Addon, "setSetting", lambda _self, *value: saved.append(value))
+    w = faces(overlay, [face_person("P%d" % i, (60 + 200 * i, 300, 120, 150), pid=10 + i) for i in range(9)])
+    assert w.settings["panel_style"] == "faces" and w.style == "bottom"
+    w._cycle_style()
+    assert not saved and w.settings["panel_style"] == "faces" and "fit this frame" in w._notice[2]

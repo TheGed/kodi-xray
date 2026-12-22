@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hmac
@@ -19,6 +20,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
+from starlette.routing import get_route_path
 
 from xray import __version__
 from xray.server_auth import DeviceGrants
@@ -79,6 +82,8 @@ LAST_AUTH = [time.monotonic()]  # last authenticated request (engine --idle-exit
 
 
 def require_auth(request: Request, authorization: str | None = Header(default=None)) -> None:
+    if request.scope.get("xray.authorized"):
+        return  # checked before the body was read (request_logging)
     settings = services().settings
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="bearer token required")
@@ -93,6 +98,7 @@ def require_auth(request: Request, authorization: str | None = Header(default=No
             grants.note_activity(supplied, request.client.host if request.client else "")
     if not accepted:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid bearer token")
+    request.scope["xray.authorized"] = True
     LAST_AUTH[0] = time.monotonic()
 
 
@@ -102,14 +108,46 @@ app = FastAPI(title="Kodi X-Ray", version=__version__, docs_url=None, redoc_url=
 install_routes(app)
 
 
+OPEN_PATHS = {"/api/v1/health", "/api/v1/ready"}
+DISCARDED_MAX = 24 << 20  # the largest request Kodi sends: a 16 MiB picture in Base64
+DISCARD_SEC = 10.0  # its device may be gone
+
+
+async def _discard_body(request: Request) -> None:
+    """Read and dropped, never kept: a Kodi still sending its picture would see a lost connection
+    instead of the 401 that tells it to link again."""
+    async def discard() -> None:
+        left = DISCARDED_MAX
+        async for chunk in request.stream():
+            left -= len(chunk)
+            if left < 0:
+                return
+
+    try:
+        await asyncio.wait_for(discard(), DISCARD_SEC)
+    except (ClientDisconnect, asyncio.TimeoutError):
+        pass
+
+
 @app.middleware("http")
 async def request_logging(request: Request, call_next):
     request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
     started = time.monotonic()
     response = None
     try:
+        path = get_route_path(request.scope)  # as the routes see it (behind a proxy's own prefix too)
+        if path.startswith("/api/") and path.rstrip("/") not in OPEN_PATHS:
+            # Before the body: FastAPI reads all of it first, so anyone on the network could fill
+            # the server's memory without a token.
+            try:
+                await run_in_threadpool(require_auth, request, request.headers.get("authorization"))
+            except HTTPException as exc:
+                await _discard_body(request)
+                response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
+                                        headers={"Connection": "close"})
+                return response
         response = await call_next(request)
-        if request.url.path.startswith("/setup/") and response.status_code in (200, 202):
+        if path.startswith("/setup/") and response.status_code in (200, 202):
             LAST_AUTH[0] = time.monotonic()
         return response
     finally:

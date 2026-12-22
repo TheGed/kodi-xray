@@ -330,3 +330,82 @@ def test_new_urls_during_final_attempt_get_their_own_budget(tmp_path):
     db.finish_gallery_job(job["id"], "failed", claim=job)
     fresh = db.claim_gallery_job()
     assert fresh["attempts"] == 0 and fresh["urls_json"] == '["new"]'
+
+
+@pytest.mark.parametrize("first", ["Kodi's photo", "nothing"])
+@pytest.mark.parametrize("failure,again", [
+    (httpx.ConnectTimeout("slow"), True), (429, True), (503, True), ("dns", True), (404, False), ("no picture", False)])
+def test_photos_whose_site_did_not_answer_are_asked_for_again(tmp_path, first, failure, again):
+    """TMDb's API answered but its pictures did not: four tries in seconds, then never again."""
+    import socket
+
+    if isinstance(failure, int):
+        failure = httpx.HTTPStatusError("x", request=None, response=httpx.Response(failure))
+    elif isinstance(failure, str):
+        cause, failure = failure, RuntimeError(failure)
+        failure.__cause__ = socket.gaierror() if cause == "dns" else None
+    db, asked = _db(tmp_path), []
+    builder = _builder(db, asked)
+    whole = builder._download_batches
+    media = db.upsert_media("k", "kodi-screen", 0.0, {})
+    if first != "nothing":
+        db.enqueue_gallery(media, db.upsert_person("kodi:a", "A"), KODI)
+        assert builder.run_one()
+
+    def down(_urls, _left, failures):
+        failures.append(failure)
+        return iter(())
+
+    builder._download_batches = down
+    person = _tmdb_cast(db, media)
+    while builder.run_one():
+        pass
+    before = db.count_embeddings(person, "m", "v")
+    assert before == (first != "nothing")
+    builder._download_batches = whole
+    _tmdb_cast(db, media)
+    assert not builder.run_one()  # not at every press
+    with db.connect() as connection:
+        connection.execute("UPDATE gallery_jobs SET updated_at=updated_at-?", (Database.ASK_RETRY + 1,))
+    _tmdb_cast(db, media)
+    assert builder.run_one() == again
+    assert (db.count_embeddings(person, "m", "v") > before) == again
+
+
+def test_a_failed_photo_of_kodis_never_holds_up_tmdbs(tmp_path):
+    db, asked = _db(tmp_path), []
+    builder = _builder(db, asked)
+    whole, media = builder._download_batches, db.upsert_media("k", "kodi-screen", 0.0, {})
+    person = db.upsert_person("kodi:a", "A")
+    fail = {"b"}
+
+    def partly(urls, _left, failures):
+        for url in urls:
+            if url[-5] in fail:
+                failures.append(httpx.ConnectTimeout("slow"))
+            else:
+                yield url, np.zeros((9, 9, 3), np.uint8)
+
+    builder._download_batches = partly
+    two = [IMAGES + "original/a.jpg", IMAGES + "original/b.jpg"]
+    db.enqueue_gallery(media, person, two)
+    assert builder.run_one() and db.count_embeddings(person, "m", "v") == 1
+    later = "UPDATE gallery_jobs SET updated_at=updated_at-7200"
+    with db.connect() as connection:
+        connection.execute(later)
+    db.enqueue_gallery(media, person, two)  # an hour later the other one works: then it is over
+    fail.clear()
+    assert builder.run_one() and db.count_embeddings(person, "m", "v") == 2
+    with db.connect() as connection:
+        connection.execute(later)
+    db.enqueue_gallery(media, person, two)
+    assert not builder.run_one() and not asked
+
+    other = db.upsert_person("kodi:b", "B")
+    fail.add("b")
+    db.enqueue_gallery(media, other, two)
+    assert builder.run_one()
+    db.upsert_person("tmdb:2", "B", ["kodi:b"])  # seconds later, not an hour
+    db.enqueue_gallery(media, other, two)
+    builder._download_batches = whole
+    assert builder.run_one() and asked == ["tmdb:2"]

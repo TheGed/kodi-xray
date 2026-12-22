@@ -5,12 +5,25 @@ versions are in pyproject's ranges.
 
 Only the standard library: it runs before anything else is installed."""
 import hashlib
+import http.client
 import pathlib
 import platform
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
+
+
+def fetch(url, timeout):
+    for wait in (5, 20, 60, 0):  # a site can be away for a moment (504 on 2026-12-21)
+        try:
+            return urllib.request.urlopen(url, timeout=timeout).read()
+        except (OSError, http.client.HTTPException):
+            if not wait:
+                raise
+            time.sleep(wait)
+
 
 here = pathlib.Path(__file__).resolve().parent
 machine = platform.machine().lower()
@@ -38,7 +51,7 @@ if not release or len(pins) != 2:
 folder = pathlib.Path(tempfile.mkdtemp())
 for name, sha256 in pins:
     url = f"https://github.com/TheGed/kodi-xray/releases/download/{release}/{name}"
-    data = urllib.request.urlopen(url, timeout=300).read()
+    data = fetch(url, 300)
     if hashlib.sha256(data).hexdigest() != sha256:
         sys.exit(f"checksum mismatch: {name}")
     (folder / name).write_bytes(data)

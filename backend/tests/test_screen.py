@@ -547,6 +547,37 @@ def test_raw_and_json_frames_share_the_picture_identity_and_cache(client):
     assert other.json()["cache_hit"] is False
 
 
+def test_no_body_is_kept_without_a_token(client, monkeypatch):
+    """FastAPI reads a JSON body whole before its own token check: anyone could fill the memory."""
+    import asyncio
+    import xray.api.app as app_module
+
+    http, _svc = client
+    read, answers, piece = [], [], bytes(1 << 20)  # endless
+    monkeypatch.setattr(app_module.Request, "body", lambda _self: pytest.fail("read whole"))
+    monkeypatch.setattr(app_module, "DISCARD_SEC", 0.05)
+    for path, prefix in (("/api/v1/xray", ""), ("/api/v1/xray/frame", ""), ("/api/v1/xray/frame/raw", ""),
+                         ("/proxy/api/v1/session/start", "/proxy"), ("/api/v1/video/open", "gone")):
+        for headers in ([], [(b"authorization", b"Bearer wrong")]):
+            async def receive():
+                if prefix == "gone":  # its device lost its power: nothing more comes
+                    await asyncio.sleep(30)
+                read.append(path)
+                return {"type": "http.request", "body": piece, "more_body": True}
+
+            async def send(message):
+                answers.append(message.get("status"))
+
+            asyncio.run(app_module.app({
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                "path": path, "raw_path": path.encode(), "query_string": b"",
+                "root_path": prefix if prefix != "gone" else "", "headers": headers,
+                "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 1)}, receive, send))
+    assert answers.count(401) == 10 and len(read) == 8 * 25  # dropped piece by piece, up to a limit
+    for path in ("/api/v1/health", "/api/v1/health/", "/health"):
+        assert http.get(path).status_code == 200  # still open to anyone
+
+
 def test_raw_frame_keeps_the_checks_of_the_json_frame(client):
     http, svc = client
     path, headers, body = addon_request("/api/v1/xray/frame/raw", raw_payload())

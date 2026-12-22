@@ -179,8 +179,7 @@ class GalleryBuilder:
             identifiers = self.database.person_external_ids(int(job["person_id"]))
             on_tmdb = any(identifier.startswith("tmdb:") for identifier in identifiers)
             if existing >= wanted:
-                if on_tmdb:
-                    self.database.set_photos_asked(int(job["person_id"]), True)  # nothing left to ask for
+                self.database.set_photos_asked(int(job["person_id"]), True, on_tmdb)  # nothing left to ask for
                 self.database.finish_gallery_job(int(job["id"]), claim=job)
                 return True
             # Most people have fewer than `wanted` photos on TMDb, so they never "fill up": without
@@ -212,7 +211,7 @@ class GalleryBuilder:
             urls = list(picked.values())
             needs_portrait = not person.get("portrait_path")
             successes = 0
-            failures: list[str] = []
+            failures: list[Exception] = []
             for url, image in self._download_batches(urls, lambda: wanted - existing - successes, failures):
                 if existing + successes >= wanted:
                     break
@@ -237,10 +236,13 @@ class GalleryBuilder:
                     claim=job,
                 )
                 successes += 1
-            if on_tmdb:  # only now: a job cut off half way (Kodi closed) is not one that was asked
-                self.database.set_photos_asked(int(job["person_id"]), answered)
+            # Only now: a job cut off half way (Kodi closed) is not one that was asked. A photo whose
+            # site did not answer counts as no answer: asked again an hour later, or this title kept
+            # what it had for good (four tries take seconds).
+            answered = answered and not any(self._unreachable(failure) for failure in failures)
+            self.database.set_photos_asked(int(job["person_id"]), answered, on_tmdb)
             if existing + successes == 0:
-                raise RuntimeError(failures[0] if failures else "no valid reference faces were available")
+                raise RuntimeError(str(failures[0]) if failures else "no valid reference faces were available")
             self.database.finish_gallery_job(int(job["id"]), claim=job)
         except Exception as exc:
             self.database.finish_gallery_job(int(job["id"]), str(exc), claim=job)
@@ -309,9 +311,16 @@ class GalleryBuilder:
                     try:
                         image = future.result()
                     except Exception as exc:  # one bad image must not fail the actor
-                        failures.append(str(exc))
+                        failures.append(exc)
                         continue
                     yield url, image
+
+    @staticmethod
+    def _unreachable(failure: Exception) -> bool:
+        """The site did not answer; not a photo that is gone or unusable."""
+        if isinstance(failure, httpx.HTTPStatusError):
+            return failure.response.status_code == 429 or failure.response.status_code >= 500
+        return isinstance(failure, httpx.TransportError) or isinstance(failure.__cause__, socket.gaierror)
 
     def _download_limited(self, url: str) -> np.ndarray:
         with self._downloads:  # over all people fetched at once

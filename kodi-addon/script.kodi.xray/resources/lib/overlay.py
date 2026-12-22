@@ -3548,15 +3548,18 @@ class OverlayWindow:
     def _open_cast(self):
         if (self.cast is None or getattr(self, "_cast_stale", False)) and self.cast_loader:
             # Defer replacement until the viewer leaves the active page and reopens it.
-            self._cast_stale = False
             try:
                 loaded = self.cast_loader() or []
             except Exception as exc:  # backend down: show "Cast unavailable"
                 xbmc.log("Kodi X-Ray: cast list failed: {}".format(exc), xbmc.LOGWARNING)
                 loaded = []
             # engine-v8 answers {"cast", "scope", "series", ...}; older engines a bare list
-            self.cast_info = loaded if isinstance(loaded, dict) else {"cast": loaded}
-            self.cast = list(self.cast_info.get("cast") or [])
+            info = loaded if isinstance(loaded, dict) else {"cast": loaded}
+            self._cast_stale = not info.get("cast")  # nothing came: asked again at the next opening
+            if self._cast_stale and self.cast:
+                info = self.cast_info  # the list it had stays
+            self.cast_info = info
+            self.cast = list(info.get("cast") or [])
             self.cast_list = "main"
         elif self.cast_list == "series" and self.cast_info:
             self.cast_list = "main"  # opening All cast again starts on the default list
@@ -3607,15 +3610,15 @@ class OverlayWindow:
                 break
             # The key did something: say why the style stays (cards beside every face don't fit).
             self.notice("Faces style doesn\u2019t fit this frame")
+        if style == current:  # Faces doesn't fit here: it stays the choice for the next frame
+            if focus is not None:
+                self._select(focus)
+            return
         self.settings["panel_style"] = style
         try:
             xbmcaddon.Addon().setSetting("panel_style", style)
         except RuntimeError:
             pass
-        if style == current:
-            if focus is not None:
-                self._select(focus)
-            return
         self.style = style
         self._pages = {"cast": 0, "crew": 0}
         # The key moves the panel anyway: each style takes its own best place, top or bottom.

@@ -30,8 +30,9 @@ jobs:
       - id: tags
         run: |
           image=ghcr.io/${GITHUB_REPOSITORY,,}
-          tags="$image:latest"
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tags="$tags,$image:${GITHUB_REF_NAME}"; fi
+          # Servers follow :latest, and Kodi reads the engine's number: only a release has one.
+          if [[ "$GITHUB_REF" == refs/tags/engine-v* ]]; then tags="$image:latest,$image:${GITHUB_REF_NAME}"
+          else tags="$image:test"; fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v7
         with:

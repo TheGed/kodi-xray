@@ -6,6 +6,31 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.6.2, engine 33, Windows server 33
+
+A full review of the add-on and engine fixed issues with home server connections, missing cast photos, and X-Ray when the engine updates or Kodi takes longer to pause.
+
+- An External engine keeps responding if a Kodi device loses power or its network connection
+  during a request. The engine still sleeps and wakes as usual.
+- An External engine checks that a device is linked before it accepts any data from it.
+- If a photo site doesn’t respond, engine 33 retries the missing cast photos when you reopen the
+  movie or TV show at least an hour later. Previously, those photos could stay missing.
+- Actors with the same name in a movie or TV show now keep their own photos.
+- If the Internal engine updates while X-Ray is looking for faces, X-Ray retries with the new
+  engine. Previously, the panel stayed on "Finding faces". If the engine fails to start, X-Ray
+  tries again each time you press X-Ray. The engine keeps running while an update waits for the
+  video to end.
+- With Video file, X-Ray waits for Kodi to pause the video before looking for faces.
+- If you change a setting in the Web UI while the start page is open on the TV, opening Settings
+  on the TV keeps the new value.
+- If All Cast fails to load, X-Ray tries again the next time you open it. A list that has already
+  loaded stays available.
+- Faces stays selected even when there isn’t room for it in the picture. The panel returns after
+  you leave a person page, however long it was open.
+- F1 to F4 and the colour buttons already have functions in the panel, so you can no longer assign
+  them as extra keys for the panel style or Match details.
+- Kodi closes faster on Linux and Android when an engine download gets stuck.
+
 ## Add-on 1.6.1, engine 32, Windows server 32
 
 X-Ray now uses character photos from other movies and TV shows in the same franchise, and leading actors get up to five TMDb photos again.

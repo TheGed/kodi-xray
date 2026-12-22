@@ -130,3 +130,12 @@ def test_windows_listener_closes_stdin_before_waiting_at_shutdown(monkeypatch, f
     child.wait.assert_called_once_with(timeout=10)
     child.terminate.assert_not_called()
     listening.close.assert_called_once_with()
+
+
+def test_a_server_falls_asleep_although_a_request_never_ends():
+    """A device that lost its power mid-request held the engine up, and nobody was answered."""
+    asked = argparse.Namespace(log_file="", inherit_socket="stdin")
+    assert 0 < engine.server_options(asked, {})["timeout_graceful_shutdown"] <= 30
+    always = argparse.Namespace(log_file="x", inherit_socket="")
+    assert engine.server_options(always, {"ssl_keyfile": "k"}) == {
+        "log_config": None, "ssl_keyfile": "k", "proxy_headers": False}

@@ -511,14 +511,15 @@ def test_shutdown_order_and_trace_disarm(service, monkeypatch, fail):
     c.close_overlay = step("panel")
     c.workers = {Thread()}
     monkeypatch.setattr(controller, "close_all", step("close_all"))
+    monkeypatch.setattr(controller, "end_download", step("download"))
     monkeypatch.setattr(controller.FILES, "stop", step("files"))
     monkeypatch.setattr(controller, "_arm_shutdown_trace", lambda: calls.append("arm") or "trace")
     monkeypatch.setattr(controller, "_disarm_shutdown_trace", lambda handle: calls.append(("disarm", handle)))
     monkeypatch.setattr(controller.xbmc, "log", log)
     controller._shutdown(c)
     assert [x for x in calls if x != "log"] == [
-        "arm", "panel", "terminate", "files", "close_all", "join", "stop", ("disarm", "trace")]
-    assert calls.count("log") == 6  # panel, keys, engine, files, requests, done
+        "arm", "panel", "terminate", "files", "close_all", "download", "join", "stop", ("disarm", "trace")]
+    assert calls.count("log") == 7  # panel, keys, engine, files, requests, download, done
     assert controller.HOME is None and controller.STOP.is_set()
     c._set_state("ready", active=False, count=0)  # a late panel callback: no error
 
@@ -685,6 +686,15 @@ def test_style_key_texts(keymap):
 def test_mouse_move_is_not_a_blocked_key(keymap):
     assert 107 not in keymap.KODI_ACTIONS
     assert keymap.panel_key_problem("score", 0xF096, 107) is None
+
+
+@pytest.mark.parametrize("which", ["style", "score"])
+def test_the_panels_own_keys_are_not_taken_as_an_extra_key(keymap, monkeypatch, which):
+    """F1-F4 and the colour buttons keep their panel action: as the extra key they did something else."""
+    monkeypatch.setattr(keymap, "current_key", lambda: None)
+    for code, action in ((0xF090, 0), (0xF091, 0), (0xF092, 0), (0xF093, 0), (0, 215), (0, 218)):
+        assert "already moves, opens or closes the panel" in keymap.panel_key_problem(which, code, action)
+    assert keymap.panel_key_problem(which, 0xF094, 0) is None  # F5
 
 
 def test_stored_names_are_refreshed(keymap, kodi):

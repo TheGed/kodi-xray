@@ -49,7 +49,7 @@ class FakeDb:
     def finish_gallery_job(self, job_id, error=None, *, claim):
         self.finished = (job_id, error)
 
-    def set_photos_asked(self, _pid, _answered):
+    def set_photos_asked(self, _pid, _answered, _on_tmdb=True):
         pass
 
 

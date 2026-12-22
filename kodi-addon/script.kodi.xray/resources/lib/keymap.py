@@ -130,6 +130,8 @@ def panel_key_problem(which, code, action_id):
     name = key_name(code)[1]
     if name and name == current_key():
         return "That is your X-Ray key. Choose another one."
+    if name in ("F1", "F2", "F3", "F4") or action_id in (215, 216, 217, 218):  # overlay.TAB_KEYS
+        return "That key already moves, opens or closes the panel. Choose another one."
     try:
         import xbmcaddon
 

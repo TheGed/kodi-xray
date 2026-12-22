@@ -239,15 +239,8 @@ def main() -> None:
         threading.Thread(target=idle, name="idle-exit", daemon=True).start()
 
     try:
-        # With --log-file uvicorn's own messages go to the same file (log_config=None keeps our handlers).
-        extra = {"log_config": None} if args.log_file else {}
-        extra.update(tls)
-        extra["proxy_headers"] = False  # Forwarded headers cannot establish a secure device connection.
+        extra = server_options(args, tls)
         if args.inherit_socket:
-            if os.name == "nt":
-                # A Windows socket joins one I/O completion port for life: the first engine's
-                # proactor loop would leave it unusable for the next (WinError 87 at the second wake).
-                extra["loop"] = "asyncio:SelectorEventLoop"
             server = uvicorn.Server(uvicorn.Config(app, workers=1, access_log=False, log_level="warning", **extra))
             server_holder.append(server)
             server.run(sockets=[listening])
@@ -258,6 +251,23 @@ def main() -> None:
         stop.set()
     if args.inherit_socket:
         os._exit(0)  # asleep until the next request: the gallery's threads and kept videos go too
+
+
+def server_options(args: argparse.Namespace, tls: dict) -> dict:
+    """uvicorn's settings beside the address and the log level."""
+    # With --log-file uvicorn's own messages go to the same file (log_config=None keeps our handlers).
+    extra = {"log_config": None} if args.log_file else {}
+    extra.update(tls)
+    extra["proxy_headers"] = False  # Forwarded headers cannot establish a secure device connection.
+    if args.inherit_socket:
+        # Falling asleep: a request whose device went away half way (power, Wi-Fi) never ends, and
+        # until the engine has ended nobody is answered (87 s and counting, 2026-12-22).
+        extra["timeout_graceful_shutdown"] = 10
+        if os.name == "nt":
+            # A Windows socket joins one I/O completion port for life: the first engine's
+            # proactor loop would leave it unusable for the next (WinError 87 at the second wake).
+            extra["loop"] = "asyncio:SelectorEventLoop"
+    return extra
 
 
 def take_socket(how: str) -> socket.socket:

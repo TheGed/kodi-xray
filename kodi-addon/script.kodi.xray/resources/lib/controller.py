@@ -21,7 +21,7 @@ from .automatic import Preference
 from .connection import Checks
 from .api import RAW_FRAME, ApiError, FrameImage, XRayApi, close_all
 from .keymap import current_key, install_default_key, set_panel_keys, sync_key_name
-from .engine import (MONITOR, STOP, Engine, download_engine, engine_asset, engine_version_number, installed_version,
+from .engine import (MONITOR, STOP, Engine, download_engine, end_download, engine_asset, engine_version_number, installed_version,
                      internal_usable, stopping)
 from .fileserver import FileServer, kodi_address
 from .kodi import (
@@ -554,6 +554,19 @@ class Controller:
             else:
                 self._request_scene()
 
+    def _ask_new_engine(self, state):
+        """An update replaced the engine during a press: the old one's answer never comes."""
+        if state["last"] is not None:
+            self._show(state["last"])
+        elif self.engine_starting:
+            self.retry_generation, self.retry_pending = self.generation, True
+            self._progress = state["next_at"] = None  # the old engine's step
+            self._time_stage("retry_wait")
+            self._step("Restarting the Internal engine\u2026")
+        else:
+            self._set_state("unavailable", active=False, count=0)
+            self._problem(self.engine_message or "Internal engine is not ready. Try again.")
+
     def _start_analysis_timing(self, generation, requested_at):
         self._analysis_requested = generation, requested_at
         self._analysis_timing = (_AnalysisTiming(generation, requested_at)
@@ -631,8 +644,8 @@ class Controller:
     def _ping_engine(self):
         """Every 30 s: keeps an engine-v6 alive and notices a dead or replaced engine."""
         if not self.engine_live or self.engine_starting or self.engine_mode() != "internal" \
-                or self.engine_failures >= 2 or HOME.getProperty("XRay.Downloading"):
-            return  # downloading: on Windows the update ends the engine on purpose to swap it
+                or self.engine_failures >= 2:
+            return
         now = time.monotonic()
         if now < self.next_ping:
             return
@@ -741,6 +754,7 @@ class Controller:
         self.close_overlay()
         if not manual and not self._bool_setting("auto_pause", False):
             return
+        self._pause_wait = None
         self.generation += 1
         # As a press (Neon gate #6): what this closed can still be on screen, and the attempt log.
         self._capture_settle = self.generation if closing else None
@@ -1142,14 +1156,14 @@ class Controller:
             # Back on the video (Back from the page, however quick: the owner was back within a
             # second, before the page was ever seen here): the panel as it was.
             self.return_watch = None
-            self._reopen = watch.get("panel")
+            self._reopen_soon(watch)
             return
         if not watch["seen"] and age > 20:
             # The person page never opened (add-on error, nothing found): back to the video.
             self.return_watch = None
             if not xbmc.getCondVisibility("Window.IsActive(fullscreenvideo)"):
                 xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
-            self._reopen = watch.get("panel")
+            self._reopen_soon(watch)
             return
         in_page = (xbmc.getCondVisibility("Window.IsActive(videos)")
                    and xbmc.getInfoLabel("Container.FolderPath").startswith(watch["prefix"]))
@@ -1160,10 +1174,15 @@ class Controller:
             # and to the panel as it was (the owner, 2026-12-12: "our UI shouldn't go").
             self.return_watch = None
             xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
-            self._reopen = watch.get("panel")
+            self._reopen_soon(watch)
 
+    _pause_wait = None  # (generation, until when): a press waits for Kodi to pause
     _reopen = None
-    REOPEN_WAIT = 10.0
+    REOPEN_WAIT = 10.0  # from the way back on, however long the page was open
+
+    def _reopen_soon(self, watch):
+        panel = watch.get("panel")
+        self._reopen = dict(panel, at=time.monotonic()) if panel else None
 
     def _reopen_tick(self):
         """Show the panel again once the paused video is back on screen."""
@@ -1264,7 +1283,10 @@ class Controller:
             if defer:
                 self.engine_signature = None  # a healthy idle engine stays asleep through updates
             else:
+                waiting = self._analysing if self.engine_mode() == "internal" and self._active_analysis() else None
                 self.start_engine(force=True)  # verify the replacement, including its models
+                if waiting:
+                    self._ask_new_engine(waiting)
         # 1.3.2: a queued session failure or reply can still change this wait.
         wait = self._analysing
         drain_first = (wait and wait.get("phase") in ("credits", "legacy")
@@ -1289,7 +1311,8 @@ class Controller:
         if again:
             self.manual_trigger()
         self._ping_engine()
-        if self.overlay:
+        if self.overlay and not (self._pause_wait and self._pause_wait[0] == self.generation):
+            # (Video file's dock is up before Kodi has paused: _pause_ready keeps or closes it)
             if self._adapter is None:
                 self._adapter = load_adapter()
             if not xbmc.getCondVisibility(self._adapter.visibility_condition()):
@@ -1324,8 +1347,10 @@ class Controller:
                     self._engine_reset()
                     if self.engine_wait_failed:
                         self._engine_ready(True)  # a late start needs the session or an idle deadline
-                elif result == "busy":
-                    pass  # answered too slowly: busy analysing, not gone
+                elif result == "busy" or HOME.getProperty("XRay.Downloading"):
+                    # Answered too slowly: busy analysing, not gone. Downloading: on Windows the update
+                    # ends the engine on purpose to swap it (still asked, or it stops as idle mid-film).
+                    pass
                 else:
                     # A successful restart invalidates the old reply. Resolve the
                     # waiting press even if the health check noticed the loss first.
@@ -2129,6 +2154,8 @@ class Controller:
             # The engine reads the frame from the file: asked from the next service step, so the
             # paused position is final (pause() would close the dock).
             self.due_at = time.monotonic()
+            if not xbmc.getCondVisibility("Player.Paused"):
+                self._pause_wait = (generation, self.due_at + 1.5)  # an answer before the pause is dropped
             self._set_state("waiting", active=False, count=0)
             return
         # 1.3.2: both screen paths need the actual pause, including explicit Surface capture.
@@ -2164,6 +2191,9 @@ class Controller:
             self._suppress_pause = False
             if self._press == generation:
                 self._press = None  # given up: a later seek does not ask again
+            if generation == self.generation and self._analysing_overlay():
+                self.close_overlay()  # Video file: its dock is up since the key
+                self._set_state("idle", active=False, count=0)
             return False
         if not xbmc.getCondVisibility("Player.Paused"):
             self.due_at = now + 0.05
@@ -2646,7 +2676,7 @@ class Controller:
             if self._analysing and self._analysing["last"] is not None:
                 self._show(self._analysing["last"])
                 return
-            if self.engine_starting or (not self.engine_message and self._restart_engine("not ready", quiet=True)):
+            if self.engine_starting or self._restart_engine("not ready", quiet=True):
                 self.retry_generation, self.retry_pending = self.generation, True
                 self._time_stage("retry_wait")
                 self._step("Starting the Internal engine…")
@@ -2982,7 +3012,7 @@ class Controller:
             self._progress = None
             if getattr(overlay, "cancelled", False) or (pending and pending["generation"] == self.generation):
                 self.generation += 1  # Back while the faces were checked: that answer is not shown
-                self.due_at = None  # the Video file dock can close before its first request
+                self.due_at = self._pause_wait = None  # the Video file dock can close before its first request
                 self.retry_pending = False
             self._set_state("ready", active=False, count=0)
 
@@ -3279,7 +3309,8 @@ def _shutdown(controller):
                            ("keys", lambda: set_panel_keys(False)),  # Kodi's colour buttons back
                            ("engine", ENGINE.terminate),  # also ends requests to the local engine at once
                            ("files", FILES.stop),
-                           ("requests", close_all)):      # and to an external server
+                           ("requests", close_all),       # and to an external server
+                           ("download", end_download)):
             try:
                 step()
             except BaseException:

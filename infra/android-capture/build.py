@@ -2,10 +2,12 @@
 import argparse
 import base64
 import hashlib
+import http.client
 import io
 import os
 from pathlib import Path
 import subprocess
+import time
 import zipfile
 from urllib.request import urlopen
 
@@ -29,8 +31,14 @@ PINS = {'android.jar': 'd53c940da56e816deb259c3b43b667b43d82d8615029ee10fa5bff64
 
 
 def fetch(url):
-    with urlopen(url, timeout=90) as response:
-        return response.read()
+    for wait in (5, 20, 60, 0):  # a site can be away for a moment
+        try:
+            with urlopen(url, timeout=90) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException):
+            if not wait:
+                raise
+            time.sleep(wait)
 
 
 def prepare(tools):

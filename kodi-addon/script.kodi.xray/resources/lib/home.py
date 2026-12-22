@@ -191,7 +191,7 @@ def finish_setup(addon, step):
             # An installed engine that answers without its models is downloaded again, not "up to date".
             install_engine(force=os.path.isfile(default_engine_path()))  # the service restarts it afterwards
     elif step in ("server", "start_failed"):
-        return _open_settings(addon)
+        return _open_settings()
     return False
 
 
@@ -236,8 +236,11 @@ def run_settings_action(action):
         action = take_settings_action()
 
 
-def _open_settings(addon):
+def _open_settings():
     """True when Kodi's Services settings were opened: the start page then closes (Neon gate #2)."""
+    # Not the start page's own: Settings saves every value of the Addon it is opened with, and a
+    # phone can have changed some since that page came up.
+    addon = xbmcaddon.Addon()
     previous = checks.credentials(addon)
     web_ui = addon.getSetting("web_ui") != "false"
     addon.openSettings()
@@ -420,7 +423,7 @@ def _show():
         elif choice == "help":
             xbmcgui.Dialog().textviewer("How to use X-Ray", HELP.format(key=key or "not set"))
         elif choice == "settings":
-            if _open_settings(addon):
+            if _open_settings():
                 return  # Kodi's Services settings are open: the start page never sits on them
             wait_for_start = True
         elif choice == "storage":

@@ -6,13 +6,16 @@ on:
   push:
     tags: ["engine-v*"]
 permissions:
-  contents: write
+  contents: read
+# The release gets its files at the very end, all at once (publish): until then the add-on offers
+# the previous engine. On 2026-12-21 one failed download left engine-v32 with only its Windows file.
 jobs:
   # Linux engines: x86-64, and aarch64 (LibreELEC 12+ on Raspberry Pi 4/5, CoreELEC
   # Amlogic-no) built natively on GitHub's ARM runner. Each one must pass the smoke test
   # (start, /health, recognise a known face; no secrets) before it is attached.
   linux:
     strategy:
+      fail-fast: false  # the other one is not built again when one job is run again
       matrix:
         include:
           - arch: x86_64
@@ -32,12 +35,12 @@ jobs:
           mkdir smoke && tar -C smoke -xzf out/xray-engine-linux-${{ matrix.arch }}.tar.gz
           python3 -I infra/engine/smoke_test.py smoke/xray-engine/xray-engine
       - run: cd out && sha256sum xray-engine-linux-${{ matrix.arch }}.tar.gz > xray-engine-linux-${{ matrix.arch }}.tar.gz.sha256
-      - uses: softprops/action-gh-release@v3
+      - uses: actions/upload-artifact@v7
         with:
-          make_latest: false
-          files: |
-            out/xray-engine-linux-${{ matrix.arch }}.tar.gz
-            out/xray-engine-linux-${{ matrix.arch }}.tar.gz.sha256
+          name: engine-linux-${{ matrix.arch }}
+          path: out/xray-engine-linux-*
+          if-no-files-found: error
+          compression-level: 0
   windows-x86_64:
     runs-on: windows-latest
     steps:
@@ -58,9 +61,26 @@ jobs:
           New-Item -ItemType Directory smoke | Out-Null
           tar -C smoke -xzf out/xray-engine-windows-x86_64.tar.gz
           python -I infra/engine/smoke_test.py smoke/xray-engine/xray-engine.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-windows-x86_64
+          path: out/xray-engine-windows-*
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: [linux, windows-x86_64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: engine-*
+          path: out
+          merge-multiple: true
+      - run: cd out && test "$(ls | wc -l)" = 6 && sha256sum -c ./*.sha256
       - uses: softprops/action-gh-release@v3
         with:
           make_latest: false
-          files: |
-            out/xray-engine-windows-x86_64.tar.gz
-            out/xray-engine-windows-x86_64.tar.gz.sha256
+          fail_on_unmatched_files: true
+          files: out/xray-engine-*

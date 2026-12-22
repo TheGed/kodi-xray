@@ -17,7 +17,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils && rm 
  && python -I infra/deps/install_wheels.py \
  && pip install . pyinstaller==6.*
 RUN python - <<'PY'
-import hashlib, pathlib, urllib.request
+import hashlib, http.client, pathlib, time, urllib.request
+def fetch(url, timeout):
+    for wait in (5, 20, 60, 0):  # a site can be away for a moment (504 on 2026-12-21)
+        try:
+            return urllib.request.urlopen(url, timeout=timeout).read()
+        except (OSError, http.client.HTTPException):
+            if not wait:
+                raise
+            time.sleep(wait)
 models = {
     "face_detection_yunet_2023mar.onnx": (
         "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
@@ -28,7 +36,7 @@ models = {
 }
 target = pathlib.Path("/src/models"); target.mkdir()
 for name, (url, sha) in models.items():
-    data = urllib.request.urlopen(url, timeout=60).read()
+    data = fetch(url, 60)
     assert hashlib.sha256(data).hexdigest() == sha, name
     (target / name).write_bytes(data)
 PY
