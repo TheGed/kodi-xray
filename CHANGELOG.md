@@ -6,6 +6,12 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.7.0.2
+
+- When Kodi knows the release date, X-Ray Info shows how old someone was when the movie came out or
+  the episode aired. For example, it might say “Age 32 when it came out”.
+- Age now appears before a shorter birth date, so long month names no longer cut off the age.
+
 ## Add-on 1.7.0.1
 
 - On a phone, tablet or any screen that isn’t 16:9, the outlines and cards in Faces now line up with

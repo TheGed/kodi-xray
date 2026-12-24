@@ -3171,19 +3171,52 @@ class OverlayWindow:
     def _age(born, until):
         return until.year - born.year - ((until.month, until.day) < (born.month, born.day))
 
+    def _age_then(self, data):
+        """How old the person was when the movie or episode came out, None when that can't be told:
+        no dates, or it came out before their birth or after their death."""
+        born, died = self._date(data.get("birthday")), self._date(data.get("deathday"))
+        released = self._date(data.get("released"))
+        if not born or not released or not born <= released <= (died or datetime.date.today()):
+            return None
+        return self._age(born, released)
+
     def _info_dates(self, data):
-        """"Born 10 July 1977 · Age 49"; for someone who has died "Born …" and "1932–2016 · Died Aged 83".
+        """"Age 49 · Born 10 Jul 1977" and "Age 38 when it came out" (owner, 2026-12-24: the age first, so
+        a long month never cuts it off); for someone who has died "1932–2016 · Died Aged 83" first.
         Never an age without a birth date."""
         born, died = self._date(data.get("birthday")), self._date(data.get("deathday"))
         day = lambda d: "{} {} {}".format(d.day, self.MONTHS[d.month - 1], d.year)
+        then = self._age_then(data)
+        if then is not None:
+            when = ["Age {} when {}".format(then, what) for what in
+                    (("the episode aired", "it aired") if data.get("episode") else ("it came out",))]
+            when = next((text for text in when if self._text_width(text, "font12") <= self.I_TEXT_W), when[-1])
+            life = "{}\u2013{} \u00b7 Died Aged {}".format(born.year, died.year, self._age(born, died)) if died \
+                else self._age_now(born)
+            return [life, when]
         if born and died:
             return ["Born " + day(born), "{}\u2013{} \u00b7 Died Aged {}".format(born.year, died.year,
                                                                                  self._age(born, died))]
         if died:
             return ["Died " + day(died)]
         if born:
-            return ["Born {} \u00b7 Age {}".format(day(born), self._age(born, datetime.date.today()))]
+            return [self._age_now(born)]
         return []
+
+    def _age_now(self, born):
+        return "Age {} \u00b7 Born {} {} {}".format(self._age(born, datetime.date.today()), born.day,
+                                                  self.MONTHS[born.month - 1][:3], born.year)
+
+    def _info_dates_short(self, data):
+        """The dates in one line, for a name or role that needs the room."""
+        lines, then = self._info_dates(data), self._age_then(data)
+        if then is None:
+            return lines[-1:]
+        if data.get("deathday"):
+            return lines[:1]
+        return ["Age {} \u00b7 {} when it {}".format(
+            self._age(self._date(data["birthday"]), datetime.date.today()), then,
+            "aired" if data.get("episode") else "came out")]
 
     def _bio_lines(self, text, width, font, max_lines):
         """The opening of the biography: whole sentences when they fill most of the box, else cut at
@@ -3284,21 +3317,22 @@ class OverlayWindow:
         role = item.get("role") or ""
         title = self.settings.get("now_title") or ""
         joined = " \u00b7 ".join(part for part in (role, title) if part)
-        dates = self._info_dates(data)
-        room = (self.I_BUTTON[1] - 8) - (y + 6) - 32 * len(dates)
+        room = self.I_BUTTON[1] - 8 - y
         if self._text_width(joined, "font12") <= tw:
             role_lines = [joined] if joined else []
         else:  # the role, then the title on a line of its own (never split mid-title when it fits)
             role_lines = [line for part in (role, title) if part for line in self._wrap(part, tw, "font12")]
-        role_lines = role_lines[:max(1, min(2, room // 32))]
-        y += 6
-        for line in role_lines:
-            label(tx, y, tw, 32, line, "font12", b["secondary"], exact=True)
-            y += 32
-        y += 6
-        for line in dates:
-            label(tx, y, tw, 32, line, "font12", b["secondary"], exact=True)
-            y += 32
+        full, short = self._info_dates(data), self._info_dates_short(data)
+        for count, dates, gap, line_h in ((2, full, 6, 32), (2, full, 3, 29),  # four lines: closer together
+                                          (2, short, 6, 32), (2, short, 3, 29),  # a long name: one line of dates
+                                          (1, short, 6, 32), (1, short, 3, 29)):
+            if 2 * gap + line_h * (len(role_lines[:count]) + len(dates)) <= room:
+                break
+        for lines in (role_lines[:count], dates):
+            y += gap
+            for line in lines:
+                label(tx, y, tw, line_h, line, "font12", b["secondary"], exact=True)
+                y += line_h
         # The Open button: the person page chosen in the settings
         open_button = self.settings.get("info_open")
         bx, by, bw, bh = self.I_BUTTON

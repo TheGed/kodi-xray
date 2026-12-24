@@ -211,13 +211,13 @@ The score is how similar the face on screen is to the actor's photos, not a prob
 
 | Part | Version | How it updates |
 |---|---|---|
-| Kodi add-on | **1.7.0.1** | Through the Kodi X-Ray Repository |
+| Kodi add-on | **1.7.0.2** | Through the Kodi X-Ray Repository |
 | Engine and Docker image | **36** | Internal engine: by itself while nothing plays. Docker: pull the new image and recreate the containers |
 | Windows server | **36** | Open **Kodi X-Ray Server → Updates → Check for Updates** |
 
 **Check for Updates and See Changelog** on the start page shows what changed and asks Kodi to check its repositories if an update is available.
 
-**1.7.0.1** · On Android, X-Ray can now run without a home server using the Internal engine, and Screen capture now works in Kodi 21 too. In Faces, outlines line up with the faces on phones. [Full changelog](CHANGELOG.md).
+**1.7.0.2** · X-Ray Info shows how old someone was when the movie came out or the episode aired. Long birth dates no longer cut off their age. On Android, X-Ray can now run without a home server using the Internal engine, and Screen capture now works in Kodi 21 too. In Faces, outlines line up with the faces on phones. [Full changelog](CHANGELOG.md).
 
 If you’re upgrading from before 1.4.0, update the server and all Kodi devices together. Run First Setup once on each device. Your preferences stay in place.
 

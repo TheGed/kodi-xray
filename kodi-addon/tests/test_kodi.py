@@ -286,3 +286,17 @@ def test_a_stream_is_asked_about_once_until_its_labels_change(kodi, monkeypatch)
     labels["VideoPlayer.DBID"] = "3"
     kodi.current_media(), kodi.current_media()
     assert len(asked) == 7
+
+
+@pytest.mark.parametrize("item, expected", [
+    ({"type": "movie", "premiered": "2015-10-02", "firstaired": ""}, ("2015-10-02", False)),
+    ({"type": "episode", "showtitle": "Silo", "premiered": "2023-05-05", "firstaired": "2026-07-03"}, ("2026-07-03", True)),
+    ({"type": "unknown", "showtitle": "Silo", "firstaired": "2026-07-03"}, ("2026-07-03", True)),  # an add-on stream
+    ({"type": "movie", "premiered": "2015-01-01"}, None),  # Kodi's date when only the year is known
+    ({"type": "episode", "firstaired": "2010-01-01"}, ("2010-01-01", True)),
+    ({"type": "movie", "premiered": ""}, None), ({"type": "movie", "premiered": "2015"}, None), ({}, None),
+])
+def test_release_date_of_the_playing_video(kodi, monkeypatch, item, expected):
+    monkeypatch.setattr(kodi, "json_rpc", pov_rpc(item))
+    kodi.forget_item()
+    assert kodi.release_date() == expected

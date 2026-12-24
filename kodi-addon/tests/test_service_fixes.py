@@ -2261,6 +2261,9 @@ def test_person_info_asks_the_engine_without_the_title_playing(service, kodi, mo
     c.engine_live = True
     assert c.load_person_info("tmdb:5294", "Chiwetel Ejiofor") == {"name": "Chiwetel Ejiofor"}
     assert asked == ["/api/v1/people/tmdb:5294/info?name=Chiwetel+Ejiofor&exclude=movie%3A286217"]
+    monkeypatch.setattr(controller, "release_date", lambda: ("2015-10-02", False))
+    assert c.load_person_info("tmdb:5294", "Chiwetel Ejiofor") == {
+        "name": "Chiwetel Ejiofor", "released": "2015-10-02", "episode": False}
 
     class Old(Api):
         def get(self, path):

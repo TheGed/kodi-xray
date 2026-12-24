@@ -40,6 +40,7 @@ from .kodi import (
     playback_position,
     playing_item,
     picture_source,
+    release_date,
     surface_color,
 )
 from .overlay import PANEL_PROPERTY, create_overlay
@@ -1080,7 +1081,9 @@ class Controller:
         path = "/api/v1/people/{}/info?{}".format(
             urllib.parse.quote(str(person_id or "-"), safe=":"), urllib.parse.urlencode(query))
         try:
-            return api.get(path)
+            data = api.get(path)
+            released = release_date() if data else None
+            return dict(data, released=released[0], episode=released[1]) if released else data
         except ApiError as exc:
             xbmc.log("Kodi X-Ray: person info unavailable: {}".format(exc), xbmc.LOGINFO)
             return None

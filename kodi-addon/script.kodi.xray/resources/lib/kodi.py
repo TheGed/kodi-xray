@@ -93,10 +93,22 @@ def playing_item(player_id):
         return item
     item = json_rpc("Player.GetItem", {"playerid": player_id, "properties": [
         "file", "title", "year", "showtitle", "season", "episode", "uniqueid", "cast", "director", "writer",
+        "premiered", "firstaired",
     ]}).get("item", {})
     if item and not item.get("id") and labels == _item_labels():  # not in the library, unchanged meanwhile
         _STREAM[0] = labels, item
     return item
+
+
+def release_date():
+    """(the playing video's release date as Kodi has it, whether it is an episode), or None."""
+    player_id = active_video_player_id()
+    item = playing_item(player_id) if player_id is not None else {}
+    episode = item.get("type") == "episode" or bool(item.get("showtitle"))
+    date = str(item.get("firstaired" if episode else "premiered") or "")[:10]
+    if len(date) < 10 or (not episode and date.endswith("-01-01")):  # 1 January: only the year is known
+        return None
+    return date, episode
 
 
 def forget_item():

@@ -2276,7 +2276,7 @@ def test_info_card_shows_bio_age_known_for_and_focuses_the_open_button(overlay):
     assert calls["loader"] == [("tmdb:2", "Chiwetel Ejiofor")] and window.view == "info"
     texts = [t.text for t in labels(window)]
     age = overlay.OverlayWindow._age(overlay.datetime.date(1977, 7, 10), overlay.datetime.date.today())
-    assert "Born 10 July 1977 \u00b7 Age {}".format(age) in texts
+    assert "Age {} \u00b7 Born 10 Jul 1977".format(age) in texts
     assert "Vincent Kapoor" in texts and "The Martian (2015)" in texts
     bio = [t for t in labels(window) if t.x == window.I_BIO_X and window.I_PHOTO[1] < t.y < window.I_BIO_HINT[1]]
     assert len(bio) == window.I_BIO_LINES  # a long biography: the first five lines, the rest by scrolling
@@ -2355,6 +2355,53 @@ def test_info_dates_for_someone_who_died(overlay):
         "Born 26 February 1932", "1932\u20132016 \u00b7 Died Aged 84"]
     assert window._info_dates({"deathday": "2016-03-20"}) == ["Died 20 March 2016"]
     assert window._info_dates({}) == []
+
+
+def _today(overlay, monkeypatch):
+    class Date(overlay.datetime.date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 24)
+
+    monkeypatch.setattr(overlay.datetime, "date", Date)
+
+
+def test_info_says_how_old_the_person_was_then(overlay, monkeypatch):
+    """Owner, 2026-12-24: the age first (a long month cut it off) and the age when the movie came out."""
+    _today(overlay, monkeypatch)
+    dates = lambda **data: overlay.OverlayWindow()._info_dates(data)
+    glover = dict(birthday="1983-09-25", released="2015-10-02")
+    assert dates(**glover) == ["Age 43 \u00b7 Born 25 Sep 1983", "Age 32 when it came out"]
+    assert dates(**dict(glover, episode=True))[1] in (
+        "Age 32 when the episode aired", "Age 32 when it aired")  # the shorter one when it doesn't fit
+    assert dates(**dict(glover, released="2015-09-24"))[1] == "Age 31 when it came out"  # a day before the birthday
+    assert dates(birthday="1932-02-26", deathday="2016-03-20", released="1972-03-24") == [
+        "1932\u20132016 \u00b7 Died Aged 84", "Age 40 when it came out"]
+    # Never an age that can't be: out after the person died, before the birth, or not out yet; no date
+    assert dates(birthday="1979-04-04", deathday="2008-01-22", released="2008-07-16") == [
+        "Born 4 April 1979", "1979\u20132008 \u00b7 Died Aged 28"]
+    for released in ("1980-01-01", "2027-05-01", None, "2015"):
+        assert dates(**dict(glover, released=released)) == ["Age 43 \u00b7 Born 25 Sep 1983"]
+    assert dates(released="2015-10-02") == []
+
+
+@pytest.mark.parametrize("name", ["Donald Glover", "Mary Elizabeth Winstead-Macdonald the Younger"])
+@pytest.mark.parametrize("extra", [{}, {"episode": True}, {"deathday": "2020-01-01"}])
+def test_info_ages_fit_between_the_name_and_the_button(overlay, monkeypatch, name, extra):
+    _today(overlay, monkeypatch)
+    window, _ = info_panel(overlay, dict(INFO, name=name, birthday="1983-09-25", released="2015-10-02", **extra))
+    open_on(window, "Chiwetel Ejiofor")
+    column = [t for t in labels(window) if t.x == window.I_TEXT_X and window.I_PHOTO[1] - 4 <= t.y < window.I_BUTTON[1]]
+    assert all(window._text_width(t.text, t.font) <= window.I_TEXT_W for t in column)
+    assert max(t.y + t.h for t in column) <= window.I_BUTTON[1] - 8
+    for a, b in itertools.combinations(column, 2):
+        assert not overlaps(a, b), (a.text, b.text)
+    texts = [t.text for t in column]
+    assert "Vincent Kapoor" in texts
+    if name == "Donald Glover":
+        assert "The Martian (2015)" in texts and any(t.startswith("Age 32 when") for t in texts)
+    elif not extra:
+        assert "Age 43 \u00b7 32 when it came out" in texts
 
 
 def test_four_faces_get_the_faces_style(overlay):
