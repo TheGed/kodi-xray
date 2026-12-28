@@ -900,10 +900,7 @@ def test_low_score_face_is_returned_as_possible_match(tmp_path):
     _settings, database, analyzer = build(tmp_path)
     request = frame_request(file=STREAM)
     media_id, _ = analyzer.register_screen_media(request.media)
-    person = database.upsert_person("tmdb:3084", "Marlon Brando")
-    database.set_roles(media_id, person, ["Don Vito Corleone"])
-    # cos = 0.30: below the 0.48 default threshold, above the 0.20 floor.
-    database.add_embedding(person, np.asarray([0.3, 0.9539392], dtype=np.float32), "test-model", "1", "t", 1.0)
+    two_actors(database, media_id, 0.3, 0.1)  # below the 0.48 default threshold, 20 points ahead of the next
     result = analyzer.analyze_frame(request, png())
     assert [p["actor"]["name"] for p in result["people"]] == ["Marlon Brando"]
     assert result["people"][0]["accepted"] is False
@@ -1050,7 +1047,9 @@ def two_actors(database, media_id, best, second):
         database.add_embedding(person, vector, "test-model", "1", "t", 1.0)
 
 
-@pytest.mark.parametrize("best, second, possible", [(0.29, 0.20, True), (0.29, 0.22, False), (0.26, 0.10, False)])
+@pytest.mark.parametrize("best, second, possible", [
+    (0.33, 0.23, True), (0.33, 0.25, False),  # engine 37: 0.33 alone says nothing among 80 people
+    (0.40, 0.37, True), (0.28, 0.13, True), (0.28, 0.15, False), (0.26, 0.05, False)])
 def test_possible_below_the_threshold_needs_a_clear_lead(tmp_path, best, second, possible):
     _settings, database, analyzer = build(tmp_path)
     request = frame_request(file=STREAM)
@@ -1068,8 +1067,8 @@ def test_possible_below_the_threshold_needs_a_second_actor_for_the_margin(tmp_pa
     media_id, _ = analyzer.register_screen_media(request.media)
     person = database.upsert_person("tmdb:3084", "Marlon Brando")
     database.set_roles(media_id, person, ["Don Vito Corleone"])
-    # cos = 0.28: below possible_threshold; alone in the gallery there is no lead to measure.
-    database.add_embedding(person, np.asarray([0.28, (1 - 0.28 ** 2) ** 0.5], dtype=np.float32),
+    # cos = 0.34: below the threshold; alone in the gallery there is no lead to measure.
+    database.add_embedding(person, np.asarray([0.34, (1 - 0.34 ** 2) ** 0.5], dtype=np.float32),
                            "test-model", "1", "t", 1.0)
     result = analyzer.analyze_frame(request, png())
     assert result["people"] == [] and result["unknown_faces"] == 1
@@ -1501,6 +1500,42 @@ def test_a_name_only_kodi_gave_joins_the_actor_known_from_another_title(tmp_path
     with database.connect() as connection:
         assert connection.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 1
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_two_records_an_accent_made_of_one_actor_become_one(tmp_path):
+    """Databases before engine 37 hold both: without the join the new, common entry was skipped as ambiguous."""
+    from xray.metadata.providers import PersonMetadata
+
+    _, database, analyzer = build(tmp_path)
+    old, new = (database.upsert_media(key, "kodi-screen", 0, {"media_type": "episode", "show_unique_ids": {"imdb": show}})
+                for key, show in (("e1", "tt1"), ("e2", "tt2")))
+    first = database.upsert_person("kodi:a", "Ismael Cruz Cordova", ["tmdb:1100144"])
+    twin = database.upsert_person("tvmaze:20431", "Ismael Cruz C\u00f3rdova")
+    for person, photo in ((first, "a"), (twin, "b")):
+        database.set_roles(old, person, ["Arondir"])
+        database.add_embedding(person, np.ones(128), "m", "1", f"https://x/{photo}.jpg", 1.0)
+    analyzer.sync_metadata_cast(new, [PersonMetadata("tmdb:1100144", "Ismael Cruz Cordova", ["Arondir"],
+                                                     external_aliases=["tvmaze:20431"])])
+    assert {row["person_id"] for media in (old, new) for row in database.gallery_for_media(media, "m", "1")} == {first}
+    assert len(database.embedding_sources(first, "m", "1")) == 2 and len(database.media_cast("e2")) == 1
+    with database.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 1
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("known, both, joined", [
+    ("tmdb:1", True, True), ("tmdb:1", False, False), ("tvmaze:1", True, True), ("kodi:9", True, False)])
+def test_a_kodi_twin_of_other_titles_joins_only_where_the_actor_is_known_too(tmp_path, known, both, joined):
+    _, database, _ = build(tmp_path)
+    first, media = (database.upsert_media(key, "kodi-screen", 0, {"media_type": "movie", "unique_ids": {"tmdb": key}})
+                    for key in ("1", "2"))
+    actor, twin = database.upsert_person(known, "Zo\u00eb Smith"), database.upsert_person("kodi:1", "Zoe Smith")
+    for title, people in ((first, (actor, twin) if both else (twin,)), (media, (actor, twin))):
+        for person in people:
+            database.set_roles(title, person, ["Ann"])
+    with database.connect() as db:
+        assert database.join_kodi_credit(media, known, ["kodi:1"], connection=db) is joined
+    assert len(database.media_cast("2")) == (1 if joined else 2)
 
 
 def test_joining_a_kodi_name_keeps_the_episodes_own_credit_and_the_photo_already_read(tmp_path):

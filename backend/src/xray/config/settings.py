@@ -66,19 +66,21 @@ class RecognitionSettings(BaseModel):
     model_version: str = "2021dec"
     detector_threshold: float = Field(0.45, ge=0, le=1)
     match_threshold: float = Field(0.48, ge=-1, le=1)
-    # Screen mode: below the threshold, still offer the closest cast member as
-    # a "possible" match (flagged accepted=false) when it is at least this close.
-    possible_threshold: float = Field(0.30, ge=-1, le=1)
-    # Below possible_threshold, a closest match still counts as possible when it
-    # stands out from the second-closest actor by possible_margin (no coin flips).
-    # Owner 2026-12-17: 0.27 and a lead of 8 points. Labelled film frames had no right
-    # card in 0.24-0.30; the four known wrong ones (Eman Esfandi, a hand) sat there.
+    # Screen mode: below the threshold, still offer the closest cast member as a "possible"
+    # match (flagged accepted=false) when it is at least possible_floor close, and its
+    # similarity and its lead over the second-closest actor add up to possible_total.
+    # Engine 37 (owner, 2026-12-29): 0.30 used to be enough whatever the lead. With 80 people of
+    # up to five photos some stranger reaches 0.30 on 42 faces of 100 (11 with 20 people of one
+    # photo). On 1,732 film frames wrong cards went from 145 to 23, right ones from 67 to 47.
     possible_floor: float = Field(0.27, ge=-1, le=1)
-    possible_margin: float = Field(0.08, ge=0, le=2)
+    possible_total: float = Field(0.42, ge=-1, le=3)
     # Engine 30: the length of SFace's vector before normalising tells a clear face from a hand, a
     # microphone or a back of a head. Below this no "possible" name is offered and no role photo is
     # compared. Measured for this model only: of 122 boxes with no face 110 were below, of 201 faces 11.
     clear_face: float = Field(6.5, ge=0)
+    # Engine 37: an unclear face is only a sure match from here. Of 10 such matches 6 were wrong,
+    # ornaments and a back of a head among them, all at 0.40 or less; one right one (0.36) is lost.
+    unclear_match: float = Field(0.42, ge=-1, le=1)
     # Engine 30: a name that only a role photo gives needs a little of the actor in it (their own
     # photos), or a role photo that fits this well by itself (a mask, Gollum). On 1,469 frames of
     # eight films: 104 right names and no wrong one, against 109 and 39 with one pool of photos.

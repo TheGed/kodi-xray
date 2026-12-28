@@ -689,6 +689,27 @@ def test_tmdb_person_info_checks_id_from_search_result(tmp_path, monkeypatch):
     assert provider.person_info(None, name="Actor") is None
 
 
+def test_a_name_with_and_without_its_accents_is_one_person():
+    """The Rings of Power on CB1, 2026-12-28: a right 62% was only Possible, his own twin was the runner-up."""
+    from xray.metadata.providers import PersonMetadata, _merge_cast
+
+    merged = _merge_cast([PersonMetadata("tmdb:1100144", "Ismael Cruz Cordova", ["Arondir"], ["https://a/1.jpg"])],
+                         [PersonMetadata("tvmaze:20431", "Ismael Cruz C\u00f3rdova", ["Arondir"], ["https://b/2.jpg"])])
+    assert [(p.external_id, p.image_urls, p.external_aliases) for p in merged] == [
+        ("tmdb:1100144", ["https://a/1.jpg", "https://b/2.jpg"], ["tvmaze:20431"])]
+
+
+def test_marks_that_make_another_letter_or_another_person_keep_people_apart():
+    from xray.metadata.providers import PersonMetadata, _merge_cast
+    from xray.metadata.tvdb import fold
+
+    assert fold("Ismael Cruz C\u00f3rdova") == fold("ISMAEL Cruz Co\u0301rdova") == "ismaelcruzcordova"
+    assert fold("\u30ab\u30c8\u30a6") != fold("\u30ac\u30c8\u30a6")  # Kato, Gato
+    assert fold("\u0439") != fold("\u0438") and fold("\uae40") == fold("\u1100\u1175\u11b7") and fold("---") == ""
+    merged = _merge_cast([PersonMetadata("tvmaze:1", "Zoe Smith"), PersonMetadata("tvmaze:2", "Zo\u00eb Smith")], [])
+    assert [person.external_id for person in merged] == ["tvmaze:1", "tvmaze:2"]
+
+
 def test_two_actors_of_one_name_stay_two_people():
     from xray.metadata.providers import PersonMetadata, _merge_cast
 

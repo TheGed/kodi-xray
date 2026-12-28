@@ -31,7 +31,7 @@ logger = logging.getLogger("xray.analyzer")
 
 # Part of the analysis cache key: a paused frame is analysed again after an
 # engine update instead of returning a result made with the old rules.
-ANALYZER_VERSION = "11"  # engine 30: role photos, Possible needs a clear face (10: below 0.30 it needs 0.27 and an 8-point lead)
+ANALYZER_VERSION = "12"  # engine 37: Possible needs a lead, an unclear face a better score (11: role photos)
 # Size of the quick look at a turned frame (someone lying down) before its full-size detection.
 TURNED_PROBE_SCALE = 0.5
 # How long an unchanged title and cast (same request data) skips its database writes.
@@ -371,7 +371,7 @@ class SceneAnalyzer:
                 match.candidate, match.best, match.margin, match.accepted, face.detector_confidence, clearness,
                 " role" if as_role else "", " rotated" if view is not face else "",
             )
-            if match.accepted and match.person is not None and not small:
+            if match.accepted and match.person is not None and not small and (clear or match.best >= rec.unclear_match):
                 people.append(self._person(view, match, frame.shape))
             elif weak:
                 # Only a future confident match could make this detection visible.
@@ -425,14 +425,12 @@ class SceneAnalyzer:
         return response
 
     def _possible(self, match: MatchResult) -> bool:
-        """Close enough to offer as "possible": a clear score, or a lower one that
-        stands out from the second-closest actor (0.26 vs 0.25 is noise). With a single
-        actor in the gallery there is no second one (second = -1): no margin to trust."""
+        """Close enough to offer as "possible": it stands out from the second-closest actor, the
+        more so the lower it is (0.33 vs 0.32 is noise). With a single actor in the gallery there
+        is no second one (second = -1): no lead to trust."""
         rec = self.settings.recognition
-        if match.best >= rec.possible_threshold:
-            return True
-        return (match.best >= rec.possible_floor and match.second > -1.0
-                and match.margin >= rec.possible_margin)
+        lead = match.margin if match.second > -1.0 else 0.0
+        return match.best >= rec.possible_floor and match.best + lead >= rec.possible_total
 
     def _frame_faces(self, frame: np.ndarray):
         """(face to align, the same face in frame coordinates, image it belongs to).
@@ -662,7 +660,8 @@ class SceneAnalyzer:
         listed = {row["id"] for row in own}
         # Kodi's library lists an episode's people under kodi: ids, TMDb under tmdb: ids: the same
         # person is matched by name too, so nobody is in the gallery (or the list) twice.
-        by_name = {_normalize_name(row["name"]): row["id"] for row in own}
+        # Two TMDb numbers are two people, whatever their names.
+        by_name = {_normalize_name(row["name"]): row["id"] for row in own if not row["id"].startswith("tmdb:")}
         order, twins = [], []
         added = 0
         with self.database.connect() as connection:  # one for all, as in _sync_cast

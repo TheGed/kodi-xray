@@ -778,10 +778,12 @@ def test_a_role_photo_alone_never_gives_less_than_a_sure_match(db, tmp_path, rec
     assert press(db, tmp_path, recognizer) == []
 
 
-def test_possible_needs_a_clear_face_and_a_sure_match_does_not(db, tmp_path):
+def test_an_unclear_face_is_no_possible_and_only_a_good_match(db, tmp_path):
     assert press(db, tmp_path, Press(look(0.33, 0.0))) == [("Heath Ledger", False)]
     assert press(db, tmp_path, Press(look(0.33, 0.0), clearness=6.4)) == []
     assert press(db, tmp_path, Press(look(0.9, 0.0), clearness=4.0)) == [("Heath Ledger", True)]
+    assert press(db, tmp_path, Press(look(0.41, 0.0))) == [("Heath Ledger", True)]
+    assert press(db, tmp_path, Press(look(0.41, 0.0), clearness=5.1)) == []  # an ornament, a back of a head
 
 
 # --- the photos of one person, as the add-on lists them (engine 31) -----------

@@ -20,7 +20,7 @@ from xray import imageurls
 from xray.api.schemas import CastMember, MediaPayload
 from xray.config import Settings
 from xray.logsafe import redact
-from xray.metadata.tvdb import TvdbRoles
+from xray.metadata.tvdb import TvdbRoles, fold
 
 
 @dataclass
@@ -874,7 +874,8 @@ class CompositeMetadataProvider(MetadataProvider):
 
 
 def _normalize_name(value: str) -> str:
-    return "".join(character for character in value.casefold() if character.isalnum())
+    """Kodi's "Ismael Cruz Cordova" is TVmaze's "Ismael Cruz Córdova": one person, not two with one face."""
+    return fold(value)
 
 
 def _merge_cast(primary: list[PersonMetadata], secondary: list[PersonMetadata]) -> list[PersonMetadata]:
@@ -885,8 +886,8 @@ def _merge_cast(primary: list[PersonMetadata], secondary: list[PersonMetadata]) 
         matches = {names[name] for name in person_names if name in names}
         key = next(iter(matches)) if len(matches) == 1 else _normalize_name(person.name)
         known = merged.get(key)
-        if known and known.external_id != person.external_id and all(
-                value.startswith("tmdb:") for value in (known.external_id, person.external_id)):
+        if known and known.external_id != person.external_id and any(
+                known.external_id.startswith(site) and person.external_id.startswith(site) for site in ("tmdb:", "tvmaze:")):
             # Two people of one name in one title: their photos never mix. The other sources know
             # only the name; it stays the first billed's.
             key = person.external_id

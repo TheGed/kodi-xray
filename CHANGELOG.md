@@ -6,6 +6,20 @@ recognition engine is versioned as `engine-vN` and is also available as the
 (`server-vN`, installed with `KodiXRayServerSetup.exe`) uses the version number of the engine it
 includes. Server-only fixes add a second version number, as in `30.1`.
 
+## Add-on 1.7.0.3, engine 37, Windows server 37
+
+- X-Ray guesses less often. To show a **Possible** name, the top match now needs a clear lead over
+  the next cast member. Before, 30% similarity was enough even when several people scored about the
+  same, so X-Ray often gave names to strangers and people in crowds.
+- In our test of 1,732 movie frames, incorrect Possible names dropped from 145 to 23. X-Ray also
+  dropped 20 of the 67 correct Possible matches, mostly for faces in shadow, blurred faces, or faces
+  turned away. It kept all but one of the 911 correct sure matches.
+- In our test of 122 pictures of patterns, backs of heads, and other things that aren’t faces, X-Ray
+  used to show 5 names. It now shows none.
+- X-Ray now recognises an actor as the same person when one source spells their name with an accent
+  and another leaves it out. The difference could turn a good match into a Possible match.
+- The AV1 video decoder now uses dav1d 1.6.0.
+
 ## Add-on 1.7.0.2
 
 - When Kodi knows the release date, X-Ray Info shows how old someone was when the movie came out or

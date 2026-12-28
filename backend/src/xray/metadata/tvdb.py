@@ -28,8 +28,11 @@ def api_key() -> str:
 
 
 def fold(name: str) -> str:
-    """One spelling of a name for comparing sources: no accents, case or punctuation."""
-    return "".join(c for c in unicodedata.normalize("NFKD", name or "").casefold() if c.isalnum())
+    """One spelling of a name for comparing sources: no accents, case or punctuation. Only Latin letters
+    lose their marks: in kana and Cyrillic a mark makes another letter (Kato and Gato)."""
+    letters = unicodedata.normalize("NFC", name or "").casefold()
+    return "".join(c for letter in letters for c in (
+        unicodedata.normalize("NFKD", letter) if "LATIN" in unicodedata.name(letter, "") else letter) if c.isalnum())
 
 
 def address(image: str | None) -> str | None:

@@ -509,22 +509,26 @@ class Database:
                          connection: sqlite3.Connection) -> bool:
         """Kodi names its cast without ids. A name first seen here became a person of its own although
         TMDb's is known from another title: that one had its photos, this one only Kodi's single one.
-        TMDb's cast of this very title says they are one. Joined only while Kodi's person is in no other
-        title (a show counts as one): elsewhere the name can be somebody else's."""
+        TMDb's cast of this very title says they are one. Joined only while Kodi's person is in no title
+        (a show counts as one) without the known one: there the name can be somebody else's. Engine 37:
+        so is TVmaze's person, whom an accent in the name kept apart; its number is one person everywhere."""
         with connection:
             connection.execute("BEGIN IMMEDIATE")
             find = "SELECT person_id FROM person_aliases WHERE external_id=?"
             known = connection.execute(find, (external_id,)).fetchone()
             others = {row[0] for alias in aliases for row in connection.execute(find, (alias,))} - {known[0] if known else None}
-            if not known or not external_id.startswith("tmdb:") or len(others) != 1:
+            joins = {"tmdb": {"kodi", "tvmaze"}, "tvmaze": {"kodi"}}.get(external_id.partition(":")[0])
+            if not known or not joins or len(others) != 1:
                 return False
             keep, other = known[0], others.pop()
             title = self._media_role_title(connection, media_id)
-            if connection.execute(
-                "SELECT 1 FROM person_aliases WHERE person_id=? AND external_id NOT LIKE 'kodi:%'", (other,)).fetchone() \
-                    or connection.execute(
+            sites = {str(row[0]).partition(":")[0] for row in connection.execute(
+                "SELECT external_id FROM person_aliases WHERE person_id=?", (other,))}
+            if sites - joins or "kodi" in sites and connection.execute(
                         """SELECT 1 FROM roles r JOIN media m ON m.id=r.media_id WHERE r.person_id=? AND r.media_id!=?
-                           AND json_extract(m.metadata_json,'$.role_title') IS NOT ?""", (other, media_id, title)).fetchone():
+                           AND json_extract(m.metadata_json,'$.role_title') IS NOT ?
+                           AND NOT EXISTS (SELECT 1 FROM roles k WHERE k.person_id=? AND k.media_id=r.media_id)""",
+                        (other, media_id, title, keep)).fetchone():
                 return False
             stored = {imageurls.photo_key(row[0]) for row in connection.execute(
                 "SELECT source FROM embeddings WHERE person_id=?", (keep,))}
