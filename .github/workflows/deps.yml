@@ -1,6 +1,6 @@
 # Builds the slim OpenCV and PyAV wheels the engine and the server image install, and puts
-# them with their sha256 files in the release deps-v2 (or the tag given). Run by hand, once
-# per new OpenCV or PyAV version (infra/deps/versions.txt), then pin the new files in
+# them with their sha256 files in the release deps-v3 (or the tag given). Run by hand, once
+# per new OpenCV, PyAV or dav1d version (infra/deps/versions.txt), then pin the new files in
 # infra/deps/wheels.txt.
 #
 # The stock wheels each carry a full FFmpeg (OpenCV for its video reading, PyAV with encoders,
@@ -12,7 +12,7 @@ on:
     inputs:
       tag:
         description: Release to upload to
-        default: deps-v2
+        default: deps-v3
       from_run:
         description: Reuse the wheels of an earlier run (its id) instead of building them again
         default: ""
@@ -20,7 +20,7 @@ permissions:
   contents: write
   actions: read
 env:
-  TAG: ${{ inputs.tag || 'deps-v2' }}
+  TAG: ${{ inputs.tag || 'deps-v3' }}
 jobs:
   linux:
     if: inputs.from_run == ''
